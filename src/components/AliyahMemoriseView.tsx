@@ -67,9 +67,10 @@ import {
   diagnoseTajweedDiscrepancy,
   toArabicDigits
 } from '../services/tarteelSpeechEngine.ts';
-import { tarteelAudio, RECITER_PROFILES, ReciterProfile } from '../services/tarteelAudioEngine.ts';
+import { tarteelAudio, RECITER_PROFILES, ReciterProfile, getReciterProfileAudioUrls } from '../services/tarteelAudioEngine.ts';
 import { FALLBACK_PAGES, FallbackAyah } from '../data/quranFallbackData.ts';
 import { VoiceService } from '../services/voiceService.ts';
+import { NativeAudioBridge } from '../services/nativeAudioService.ts';
 import ConstructionBanner from './ConstructionBanner.tsx';
 
 export interface AyahWord {
@@ -93,6 +94,7 @@ export interface PageAyah {
   text: string;
   translation: string;
   audioUrl?: string;
+  fallbackUrls?: string[];
   juz: number;
   page: number;
   isRecited: boolean;
@@ -375,8 +377,6 @@ export default function AliyahMemoriseView({
 
   // 2. PARSE RAW AYAHS TO WORD STATE OBJECTS
   const parseAyahData = useCallback((rawAyahs: any[], transAyahs: any[], pageNum: number): PageAyah[] => {
-    const reciterCdn = RECITER_PROFILES.find(r => r.id === selectedQariId)?.cdnId || 'ar.alafasy';
-
     return rawAyahs.map((a: any, idx: number) => {
       const rawWords = a.text.trim().split(/\s+/).filter(Boolean);
       const words: AyahWord[] = rawWords.map((w: string, wIdx: number) => ({
@@ -388,15 +388,19 @@ export default function AliyahMemoriseView({
         status: idx === 0 && wIdx === 0 ? 'active' : 'unrecited'
       }));
 
+      const surahNumber = a.surah?.number || a.surahNumber || 1;
+      const candidateUrls = getReciterProfileAudioUrls(selectedQariId, surahNumber, a.numberInSurah, a.number);
+
       return {
         number: a.number,
         numberInSurah: a.numberInSurah,
-        surahNumber: a.surah?.number || a.surahNumber || 1,
+        surahNumber,
         surahName: a.surah?.name || a.surahName || 'الفاتحة',
         surahEnglishName: a.surah?.englishName || a.surahEnglishName || 'Al-Fatihah',
         text: a.text,
         translation: transAyahs[idx]?.text || a.translation || '',
-        audioUrl: `https://cdn.islamic.network/quran/audio/128/${reciterCdn}/${a.number}.mp3`,
+        audioUrl: candidateUrls[0],
+        fallbackUrls: candidateUrls,
         juz: a.juz || 1,
         page: pageNum,
         isRecited: false,
@@ -924,12 +928,67 @@ export default function AliyahMemoriseView({
   const toggleQariAudio = () => {
     if (isPlayingQari) {
       if (audioRef.current) audioRef.current.pause();
+      NativeAudioBridge.stopUrlNative();
       setIsPlayingQari(false);
-    } else {
-      if (!activeAyah?.audioUrl) return;
-      if (audioRef.current) audioRef.current.pause();
+      return;
+    }
 
-      const audio = new Audio(activeAyah.audioUrl);
+    if (!activeAyah) return;
+    const candidates = Array.from(new Set([
+      ...(activeAyah.audioUrl ? [activeAyah.audioUrl] : []),
+      ...(activeAyah.fallbackUrls || []),
+      ...getReciterProfileAudioUrls(selectedQariId, activeAyah.surahNumber, activeAyah.numberInSurah, activeAyah.number)
+    ])).filter(Boolean);
+
+    if (candidates.length === 0) return;
+    if (audioRef.current) audioRef.current.pause();
+    NativeAudioBridge.stopUrlNative();
+
+    const attemptNativePlayback = (idx: number) => {
+      const url = candidates[idx];
+      if (!url || !NativeAudioBridge.isAndroidNative()) {
+        setIsPlayingQari(false);
+        showToast("⚠️ Could not load reciter audio stream.");
+        return;
+      }
+      const started = NativeAudioBridge.playUrlNative(url, {
+        volume: 1.0,
+        onEnd: () => {
+          if (repeatMode === 'infinite') {
+            attemptNativePlayback(idx);
+          } else {
+            setIsPlayingQari(false);
+          }
+        },
+        onError: () => {
+          if (idx + 1 < candidates.length) {
+            attemptNativePlayback(idx + 1);
+          } else {
+            setIsPlayingQari(false);
+            showToast("⚠️ Could not load reciter audio stream.");
+          }
+        }
+      });
+      if (!started) {
+        if (idx + 1 < candidates.length) {
+          attemptNativePlayback(idx + 1);
+        } else {
+          setIsPlayingQari(false);
+          showToast("⚠️ Could not load reciter audio stream.");
+        }
+      } else {
+        setIsPlayingQari(true);
+      }
+    };
+
+    const playCandidate = (idx: number) => {
+      const url = candidates[idx];
+      if (!url) {
+        attemptNativePlayback(0);
+        return;
+      }
+
+      const audio = new Audio(url);
       audio.playbackRate = playbackSpeed;
       audioRef.current = audio;
 
@@ -943,12 +1002,23 @@ export default function AliyahMemoriseView({
         }
       };
       audio.onerror = () => {
-        setIsPlayingQari(false);
-        showToast("⚠️ Could not load reciter audio stream.");
+        if (idx + 1 < candidates.length) {
+          playCandidate(idx + 1);
+        } else {
+          attemptNativePlayback(0);
+        }
       };
 
-      audio.play().catch(() => setIsPlayingQari(false));
-    }
+      audio.play().catch(() => {
+        if (idx + 1 < candidates.length) {
+          playCandidate(idx + 1);
+        } else {
+          attemptNativePlayback(0);
+        }
+      });
+    };
+
+    playCandidate(0);
   };
 
   // 10. GOOGLE GEMINI PRO AI TAJWEED MASTERCLASS AUDIT

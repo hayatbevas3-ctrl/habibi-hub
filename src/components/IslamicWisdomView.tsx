@@ -309,6 +309,7 @@ export default function IslamicWisdomView({
             className="fixed inset-0 z-50 bg-black/90 backdrop-blur-xl flex items-center justify-center p-4 cursor-pointer"
           >
             <motion.div
+              data-keep-dark="true"
               initial={{ opacity: 0, scale: 0.85 }}
               animate={{ opacity: 1, scale: 1 }}
               exit={{ opacity: 0, scale: 0.85 }}
@@ -338,7 +339,7 @@ export default function IslamicWisdomView({
             src={quranMushafBg}
             alt=""
             aria-hidden="true"
-            className="absolute inset-0 w-full h-full object-cover opacity-20 pointer-events-none select-none"
+            className="absolute inset-0 w-full h-full object-cover opacity-10 dark:opacity-20 pointer-events-none select-none"
           />
           <div className="absolute inset-0 bg-gradient-to-r from-brand-depth/95 via-brand-depth/75 to-transparent pointer-events-none" />
           <div className="relative z-10 space-y-6">
@@ -360,7 +361,7 @@ export default function IslamicWisdomView({
               
               <h1 className="text-3xl sm:text-5xl font-black text-white italic tracking-tight flex items-center gap-3">
                 <span>Islamic</span>
-                <span className="text-transparent bg-clip-text bg-gradient-to-r from-emerald-400 via-teal-300 to-amber-300">Wisdom</span>
+                <span className="text-transparent bg-clip-text bg-gradient-to-r from-emerald-700 via-blue-700 to-amber-700 dark:from-emerald-400 dark:via-teal-300 dark:to-amber-300">Wisdom</span>
               </h1>
               
               <p className="text-xs sm:text-sm text-slate-300 font-medium leading-relaxed">
@@ -438,7 +439,7 @@ export default function IslamicWisdomView({
                   className="p-5 sm:p-6 rounded-2xl bg-gradient-to-br from-brand-sidebar/85 via-[#081b28]/80 to-brand-depth/95 border border-amber-400/20 hover:border-amber-400/40 shadow-xl space-y-4 flex flex-col justify-between group transition-all"
                 >
                   {item.imageUrl ? (
-                    <div className="relative h-52 w-full rounded-2xl overflow-hidden bg-slate-900 cursor-pointer" onClick={() => { recordWisdomView(item.id); setSelectedImageModal(item.imageUrl); }}>
+                    <div data-keep-dark="true" className="relative h-52 w-full rounded-2xl overflow-hidden bg-slate-900 cursor-pointer" onClick={() => { recordWisdomView(item.id); setSelectedImageModal(item.imageUrl); }}>
                       <img
                         src={item.imageUrl}
                         alt={item.title}
@@ -604,6 +605,7 @@ export default function IslamicWisdomView({
                   >
                     {item.imageUrl && (
                       <div 
+                        data-keep-dark="true"
                         className="relative h-44 w-full rounded-2xl overflow-hidden bg-slate-950 cursor-pointer"
                         onClick={() => { recordWisdomView(item.id); setSelectedImageModal(item.imageUrl); }}
                       >

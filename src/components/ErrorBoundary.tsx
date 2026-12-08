@@ -58,6 +58,11 @@ class ErrorBoundary extends Component<Props, State> {
             <div className="border-y border-white/10 py-4 text-[11px] font-mono text-red-400/90 overflow-auto max-h-48 text-left space-y-2">
                <p className="font-bold border-b border-white/5 pb-2 text-white">Error Logs:</p>
                <p className="break-words">{displayMessage}</p>
+               {displayMessage.toLowerCase().includes('quota exceeded') && (
+                 <p className="pt-2 text-[10px] text-amber-300 font-sans leading-relaxed">
+                   Daily Firestore free-tier quota exceeded. Quotas reset daily at midnight Pacific Time, or you can upgrade the project database plan in Firebase Console.
+                 </p>
+               )}
                {errorDetail && (
                  <div className="pt-2 text-[9px] text-slate-400 uppercase leading-normal">
                    <p>Operation: {errorDetail.operationType}</p>

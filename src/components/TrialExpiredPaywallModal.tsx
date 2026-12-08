@@ -1,4 +1,4 @@
-import React, { useState } from 'react';
+import React, { useState, useRef } from 'react';
 import { motion } from 'motion/react';
 import {
   Lock,
@@ -18,6 +18,7 @@ import {
   ExternalLink,
 } from 'lucide-react';
 import { trialService } from '../services/trialService.ts';
+import { NativeAudioBridge } from '../services/nativeAudioService.ts';
 import { PAYMENT_LINKS, redirectToPayTrust } from '../config/paymentLinks';
 
 interface TrialExpiredPaywallModalProps {
@@ -44,6 +45,18 @@ export default function TrialExpiredPaywallModal({
     message: '',
   });
   const [selectedPlan, setSelectedPlan] = useState<'vip' | 'standard'>('vip');
+  const [isShakingPromo, setIsShakingPromo] = useState(false);
+  const shakeTimerRef = useRef<number | null>(null);
+
+  const triggerPromoShake = () => {
+    NativeAudioBridge.playErrorSound();
+    if (shakeTimerRef.current) window.clearTimeout(shakeTimerRef.current);
+    setIsShakingPromo(false);
+    requestAnimationFrame(() => {
+      setIsShakingPromo(true);
+      shakeTimerRef.current = window.setTimeout(() => setIsShakingPromo(false), 460);
+    });
+  };
 
   const subStatus = trialService.getStatus(currentUser);
   const isSubscriptionExpired = subStatus.subscriptionExpired;
@@ -51,6 +64,7 @@ export default function TrialExpiredPaywallModal({
   const handleRedeemCode = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!promoCode.trim()) {
+      triggerPromoShake();
       setFeedback({
         type: 'error',
         message: 'Please enter your promo or activation code.',
@@ -69,9 +83,11 @@ export default function TrialExpiredPaywallModal({
           onUnlocked();
         }, 1200);
       } else {
+        triggerPromoShake();
         setFeedback({ type: 'error', message: res.message });
       }
     } catch (err: any) {
+      triggerPromoShake();
       setFeedback({ type: 'error', message: err?.message || 'Failed to redeem code.' });
     } finally {
       setIsSubmitting(false);
@@ -175,7 +191,7 @@ export default function TrialExpiredPaywallModal({
             <span className="text-[10px] text-slate-400">15-Char MH-... = 1 Month</span>
           </div>
 
-          <form onSubmit={handleRedeemCode} className="flex gap-2">
+          <form onSubmit={handleRedeemCode} className={`flex gap-2 rounded-xl transition-all ${isShakingPromo ? 'animate-shake-3d code-box-error-3d' : ''}`}>
             <input
               type="text"
               placeholder="e.g. MH-VIP-7K9P3M2X"
@@ -185,8 +201,8 @@ export default function TrialExpiredPaywallModal({
             />
             <button
               type="submit"
-              disabled={isSubmitting || !promoCode.trim()}
-              className="px-5 py-2.5 rounded-xl bg-amber-500 hover:bg-amber-400 text-black font-black text-xs uppercase tracking-wider transition-all disabled:opacity-50 flex items-center gap-1.5 shrink-0 active:scale-95 cursor-pointer shadow-md"
+              disabled={isSubmitting}
+              className="btn-3d btn-3d-aurora px-5 py-2.5 rounded-xl bg-amber-500 hover:bg-amber-400 text-black font-black text-xs uppercase tracking-wider transition-all disabled:opacity-50 flex items-center gap-1.5 shrink-0 cursor-pointer shadow-md"
             >
               <span>Unlock</span>
               <ArrowRight size={14} />
@@ -235,7 +251,7 @@ export default function TrialExpiredPaywallModal({
                 key={p.id}
                 type="button"
                 onClick={() => setSelectedPlan(p.id)}
-                className={`p-3 rounded-2xl border text-center transition-all cursor-pointer relative ${
+                className={`card-3d p-3 rounded-2xl border text-center transition-all cursor-pointer relative ${
                   selectedPlan === p.id
                     ? 'bg-amber-500/20 border-amber-400 shadow-lg shadow-amber-500/20'
                     : 'bg-white/5 border-white/10 hover:border-white/20'
@@ -257,7 +273,7 @@ export default function TrialExpiredPaywallModal({
             <button
               type="button"
               onClick={() => { void redirectToPayTrust(selectedPlan, currentUser); }}
-              className="w-full py-3.5 rounded-2xl bg-gradient-to-r from-amber-400 via-amber-300 to-amber-500 hover:brightness-110 text-black font-black text-xs uppercase tracking-widest transition-all shadow-xl shadow-amber-500/20 flex items-center justify-center gap-2 active:scale-95 cursor-pointer"
+              className="btn-3d btn-3d-aurora sheen-3d w-full py-3.5 rounded-2xl bg-gradient-to-r from-amber-400 via-amber-300 to-amber-500 hover:brightness-110 text-black font-black text-xs uppercase tracking-widest transition-all shadow-xl shadow-amber-500/20 flex items-center justify-center gap-2 cursor-pointer"
             >
               <ExternalLink size={16} />
               <span>

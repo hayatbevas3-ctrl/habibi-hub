@@ -136,7 +136,7 @@ export default function CardPaymentGatewayModal({
                 <button
                   type="button"
                   onClick={handleProceedToPayTrust}
-                  className="w-full py-4 rounded-2xl bg-gradient-to-r from-amber-400 via-amber-300 to-orange-500 hover:brightness-110 text-brand-depth font-black text-xs uppercase tracking-widest shadow-xl shadow-amber-400/25 transition-all flex items-center justify-center gap-2 cursor-pointer active:scale-95"
+                  className="btn-3d btn-3d-aurora sheen-3d w-full py-4 rounded-2xl bg-gradient-to-r from-amber-400 via-amber-300 to-orange-500 hover:brightness-110 text-brand-depth font-black text-xs uppercase tracking-widest shadow-xl shadow-amber-400/25 transition-all flex items-center justify-center gap-2 cursor-pointer"
                 >
                   <ExternalLink size={16} />
                   <span>Proceed to PayTrust ({paytrustConfig.price} USD)</span>

@@ -59,9 +59,9 @@ export const LANDMARK_CATEGORY_META: Record<
     label: 'Hotels & Stays',
     shortLabel: 'Hotels',
     emoji: '🏨',
-    color: '#3b82f6',
-    bgClass: 'bg-blue-500/15 border-blue-500/30',
-    textClass: 'text-blue-300',
+    color: '#0f172a',
+    bgClass: 'bg-slate-900/10 border-slate-900/25 dark:bg-slate-400/15 dark:border-slate-400/30',
+    textClass: 'text-slate-900 dark:text-slate-200',
   },
   restaurant: {
     label: 'Restaurants & Cafés',
@@ -1539,11 +1539,15 @@ export function materializeCuratedLandmarks(
   });
 }
 
+const MOSQUE_MULTILINGUAL_REGEX =
+  /masjid|mosque|masjed|mosqu[eé]e?|moschee|moskee|mezquita|mesquita|moschea|mecset|camii?|mescit|jamia|jame|jumma|juma|islamic\s*(cent|soc|assoc|found|comm)|muslim\s*(cent|soc|assoc|comm)|musalla|musholla|musolla|surau|langgar|pray(er)?\s*(room|hall)|msikiti|مسجد|جامع|مصلى|मस्जिद|মসজিদ|мечеть|清真寺|モスク|모스크/i;
+
 export function classifyOsmLandmark(tags: Record<string, string>): {
   category: LandmarkCategory;
   subLabel: string;
 } | null {
   const amenity = tags.amenity || '';
+  const building = tags.building || '';
   const tourism = tags.tourism || '';
   const leisure = tags.leisure || '';
   const shop = tags.shop || '';
@@ -1551,14 +1555,42 @@ export function classifyOsmLandmark(tags: Record<string, string>): {
   const publicTransport = tags.public_transport || '';
   const highway = tags.highway || '';
 
+  const allNames = [
+    tags.name,
+    tags['name:en'],
+    tags['name:ar'],
+    tags['name:fr'],
+    tags['name:es'],
+    tags['name:tr'],
+    tags['name:id'],
+    tags['name:ms'],
+    tags['name:ur'],
+    tags['name:bn'],
+    tags['name:ru'],
+    tags.official_name,
+    tags.alt_name,
+    tags.int_name,
+  ]
+    .filter(Boolean)
+    .join(' ');
+
+  const hasIslamicDenomination = /sunni|shia|shafi|hanafi|maliki|hanbali|ismaili|ibadi|sufi|ahmadiyya/i.test(
+    tags.denomination || ''
+  );
+
   if (
-    amenity === 'place_of_worship' &&
-    (tags.religion === 'muslim' ||
-      /masjid|mosque|masjed|mosqu[eé]e?|mezquita|camii|islamic\s*(cent|soc|assoc)|musalla|surau|jamia|jame|masdjid|مسجد/i.test(
-        tags.name || tags['name:en'] || ''
-      ))
+    building === 'mosque' ||
+    amenity === 'musalla' ||
+    tags.prayer_room === 'yes' ||
+    tags.muslim === 'yes' ||
+    (amenity === 'place_of_worship' &&
+      (tags.religion === 'muslim' || hasIslamicDenomination || MOSQUE_MULTILINGUAL_REGEX.test(allNames)))
   ) {
-    return { category: 'mosque', subLabel: 'Mosque / Prayer Hall' };
+    const isPrayerRoom = amenity === 'musalla' || tags.prayer_room === 'yes';
+    return {
+      category: 'mosque',
+      subLabel: isPrayerRoom ? 'Prayer Room / Musalla' : 'Mosque / Masjid',
+    };
   }
   if (
     tourism === 'hotel' ||
@@ -1641,34 +1673,45 @@ export async function fetchOsmLandmarksAround(
   lng: number,
   radiusKm = 3,
   distanceOrigin?: { lat: number; lng: number } | null,
-  options?: { includeExtras?: boolean; cityZone?: 'Makkah' | 'Madinah' | 'Local' | 'Global' }
+  options?: { includeExtras?: boolean; cityZone?: 'Makkah' | 'Madinah' | 'Local' | 'Global'; mosquesOnly?: boolean }
 ): Promise<{ items: SanctuaryLandmark[]; succeeded: boolean }> {
   const origin = distanceOrigin || { lat, lng };
-  const radiusMeters = Math.max(800, Math.min(25000, Math.round(radiusKm * 1000)));
+  const radiusMeters = Math.max(800, Math.min(50000, Math.round(radiusKm * 1000)));
+  const amenityRadius = Math.min(radiusMeters, 8000);
   const transitRadius = Math.min(radiusMeters, 3500);
   const includeExtras = options?.includeExtras ?? false;
+  const mosquesOnly = options?.mosquesOnly ?? false;
   const cityZone = options?.cityZone || 'Local';
 
-  const extraQuery = includeExtras
-    ? `\n  nwr(around:${radiusMeters},${lat},${lng})["shop"~"supermarket|convenience|hairdresser|bakery"];\n  nwr(around:${radiusMeters},${lat},${lng})["amenity"~"atm|bank|bureau_de_change"];`
-    : '';
+  const extraQuery =
+    includeExtras && !mosquesOnly
+      ? `\n  nwr(around:${amenityRadius},${lat},${lng})["shop"~"supermarket|convenience|hairdresser|bakery"];\n  nwr(around:${amenityRadius},${lat},${lng})["amenity"~"atm|bank|bureau_de_change"];`
+      : '';
+
+  const nonMosqueQuery = mosquesOnly
+    ? ''
+    : `
+  nwr(around:${amenityRadius},${lat},${lng})["tourism"~"hotel|motel|guest_house|hostel|apartment"];
+  nwr(around:${amenityRadius},${lat},${lng})["amenity"~"restaurant|fast_food|cafe|food_court|hospital|clinic|pharmacy|doctors|bus_station"];
+  nwr(around:${amenityRadius},${lat},${lng})["leisure"~"park|garden|recreation_ground"];
+  nwr(around:${transitRadius},${lat},${lng})["railway"~"station|halt|subway_entrance|tram_stop"];
+  nwr(around:${transitRadius},${lat},${lng})["public_transport"="station"];${extraQuery}`;
 
   const query = `[out:json][timeout:14];
 (
   nwr(around:${radiusMeters},${lat},${lng})["amenity"="place_of_worship"]["religion"="muslim"];
-  nwr(around:${radiusMeters},${lat},${lng})["amenity"="place_of_worship"]["name"~"mosque|masjid|masjed|camii|musalla|surau|islamic",i];
-  nwr(around:${Math.min(radiusMeters, 8000)},${lat},${lng})["tourism"~"hotel|motel|guest_house|hostel|apartment"];
-  nwr(around:${Math.min(radiusMeters, 8000)},${lat},${lng})["amenity"~"restaurant|fast_food|cafe|food_court|hospital|clinic|pharmacy|doctors|bus_station"];
-  nwr(around:${Math.min(radiusMeters, 8000)},${lat},${lng})["leisure"~"park|garden|recreation_ground"];
-  nwr(around:${transitRadius},${lat},${lng})["railway"~"station|halt|subway_entrance|tram_stop"];
-  nwr(around:${transitRadius},${lat},${lng})["public_transport"="station"];${extraQuery}
+  nwr(around:${radiusMeters},${lat},${lng})["building"="mosque"];
+  nwr(around:${radiusMeters},${lat},${lng})["amenity"="musalla"];
+  nwr(around:${Math.min(radiusMeters, 15000)},${lat},${lng})["prayer_room"="yes"];
+  nwr(around:${radiusMeters},${lat},${lng})["amenity"="place_of_worship"]["name"~"mosque|masjid|masjed|mosqu|moschee|mezquita|mesquita|camii|mescit|musalla|surau|jamia|juma|islamic|muslim|msikiti|مسجد|جامع|мечеть",i];${nonMosqueQuery}
 );
-out center 140;`;
+out center 200;`;
 
   const mirrors = [
     'https://overpass-api.de/api/interpreter',
     'https://overpass.kumi.systems/api/interpreter',
     'https://lz4.overpass-api.de/api/interpreter',
+    'https://maps.mail.ru/osm/tools/overpass/api/interpreter',
   ];
 
   let elements: any[] = [];
@@ -1677,7 +1720,7 @@ out center 140;`;
   for (const mirror of mirrors) {
     try {
       const controller = new AbortController();
-      const timer = setTimeout(() => controller.abort(), 6000);
+      const timer = setTimeout(() => controller.abort(), 6500);
       const res = await fetch(`${mirror}?data=${encodeURIComponent(query)}`, {
         signal: controller.signal,
       });
@@ -1703,7 +1746,8 @@ out center 140;`;
     const classified = classifyOsmLandmark(tags);
     if (!classified) continue;
 
-    const rawName = tags['name:en'] || tags.name || tags['name:ar'];
+    const rawName =
+      tags['name:en'] || tags.name || tags['int_name'] || tags.official_name || tags['name:ar'];
     const name = rawName || (classified.category === 'mosque' ? 'Neighborhood Mosque' : classified.subLabel);
     if (!name) continue;
 
@@ -1716,7 +1760,9 @@ out center 140;`;
     seen.add(dedupeKey);
 
     const distKm = haversineDistanceKm(origin.lat, origin.lng, elLat, elLng);
-    const addrParts = [tags['addr:street'], tags['addr:district'], tags['addr:city']].filter(Boolean);
+    const addrParts = [tags['addr:street'], tags['addr:district'], tags['addr:city'], tags['addr:country']].filter(
+      Boolean
+    );
 
     parsed.push({
       id: `osm_${el.type}_${el.id}`,
@@ -1747,63 +1793,322 @@ out center 140;`;
 export async function fetchNominatimMosquesFallback(
   lat: number,
   lng: number,
-  radiusKm = 18,
+  radiusKm = 25,
   distanceOrigin?: { lat: number; lng: number } | null,
   cityZone: 'Makkah' | 'Madinah' | 'Local' | 'Global' = 'Local'
 ): Promise<SanctuaryLandmark[]> {
   const origin = distanceOrigin || { lat, lng };
-  const latDelta = Math.max(0.05, Math.min(0.45, radiusKm / 111));
-  const cosLat = Math.max(0.25, Math.cos((lat * Math.PI) / 180));
+  const latDelta = Math.max(0.06, Math.min(0.65, radiusKm / 111));
+  const cosLat = Math.max(0.2, Math.cos((lat * Math.PI) / 180));
   const lngDelta = latDelta / cosLat;
   const viewbox = `${(lng - lngDelta).toFixed(4)},${(lat + latDelta).toFixed(4)},${(lng + lngDelta).toFixed(4)},${(lat - latDelta).toFixed(4)}`;
 
-  try {
-    const controller = new AbortController();
-    const timer = setTimeout(() => controller.abort(), 5000);
-    const res = await fetch(
-      `https://nominatim.openstreetmap.org/search?format=json&limit=15&q=${encodeURIComponent('mosque')}&bounded=1&viewbox=${viewbox}`,
-      {
-        signal: controller.signal,
-        headers: { Accept: 'application/json' },
+  const queries = ['mosque', 'masjid'];
+  const items: SanctuaryLandmark[] = [];
+  const seen = new Set<string>();
+
+  for (const term of queries) {
+    try {
+      const controller = new AbortController();
+      const timer = setTimeout(() => controller.abort(), 5000);
+      const res = await fetch(
+        `https://nominatim.openstreetmap.org/search?format=json&limit=20&q=${encodeURIComponent(term)}&bounded=1&viewbox=${viewbox}`,
+        {
+          signal: controller.signal,
+          headers: { Accept: 'application/json' },
+        }
+      );
+      clearTimeout(timer);
+      if (!res.ok) continue;
+      const data = await res.json();
+      if (!Array.isArray(data)) continue;
+
+      for (const row of data) {
+        const mLat = parseFloat(row.lat);
+        const mLng = parseFloat(row.lon);
+        if (!Number.isFinite(mLat) || !Number.isFinite(mLng)) continue;
+        const distKm = haversineDistanceKm(origin.lat, origin.lng, mLat, mLng);
+        if (distKm > Math.max(radiusKm * 1.5, 45)) continue;
+
+        const rawDisplay = String(row.display_name || '');
+        const title = String(row.name || rawDisplay.split(',')[0] || 'Mosque').trim();
+        const k = `${title.toLowerCase()}_${mLat.toFixed(3)}_${mLng.toFixed(3)}`;
+        if (seen.has(k)) continue;
+        seen.add(k);
+
+        items.push({
+          id: `nom_mosque_${row.place_id || k}`,
+          name: title,
+          category: 'mosque',
+          subLabel: 'Mosque / Prayer Hall',
+          lat: mLat,
+          lng: mLng,
+          address:
+            rawDisplay.split(',').slice(1, 4).join(',').trim() || `Mosque · ${formatDistanceShort(distKm)}`,
+          cityZone,
+          distanceKm: distKm,
+          walkingMinutes: Math.max(1, Math.round(distKm * 12)),
+          drivingMinutes: Math.max(1, Math.round(distKm * 2.4)),
+          hasJumuah: true,
+          hasWomensSection: true,
+        });
       }
-    );
-    clearTimeout(timer);
-    if (!res.ok) return [];
-    const data = await res.json();
-    if (!Array.isArray(data)) return [];
+      if (items.length >= 6) break;
+    } catch {
+      // Ignore Nominatim transient errors
+    }
+  }
 
-    const items: SanctuaryLandmark[] = [];
-    const seen = new Set<string>();
-    for (const row of data) {
-      const mLat = parseFloat(row.lat);
-      const mLng = parseFloat(row.lon);
-      if (!Number.isFinite(mLat) || !Number.isFinite(mLng)) continue;
-      const rawDisplay = String(row.display_name || '');
-      const title = String(row.name || rawDisplay.split(',')[0] || 'Mosque').trim();
-      const k = `${title.toLowerCase()}_${mLat.toFixed(3)}_${mLng.toFixed(3)}`;
-      if (seen.has(k)) continue;
-      seen.add(k);
+  items.sort((a, b) => a.distanceKm - b.distanceKm);
+  return items;
+}
 
-      const distKm = haversineDistanceKm(origin.lat, origin.lng, mLat, mLng);
-      items.push({
-        id: `nom_mosque_${row.place_id || k}`,
-        name: title,
-        category: 'mosque',
-        subLabel: 'Mosque / Prayer Hall',
-        lat: mLat,
-        lng: mLng,
-        address: rawDisplay.split(',').slice(1, 4).join(',').trim() || `Mosque · ${formatDistanceShort(distKm)}`,
-        cityZone,
+export async function fetchPhotonMosquesFallback(
+  lat: number,
+  lng: number,
+  radiusKm = 50,
+  distanceOrigin?: { lat: number; lng: number } | null,
+  cityZone: 'Makkah' | 'Madinah' | 'Local' | 'Global' = 'Local'
+): Promise<SanctuaryLandmark[]> {
+  const origin = distanceOrigin || { lat, lng };
+  const items: SanctuaryLandmark[] = [];
+  const seen = new Set<string>();
+  const terms = ['mosque', 'masjid'];
+
+  await Promise.all(
+    terms.map(async (term) => {
+      try {
+        const controller = new AbortController();
+        const timer = setTimeout(() => controller.abort(), 5000);
+        const res = await fetch(
+          `https://photon.komoot.io/api/?q=${encodeURIComponent(term)}&lat=${lat.toFixed(5)}&lon=${lng.toFixed(5)}&limit=20`,
+          { signal: controller.signal }
+        );
+        clearTimeout(timer);
+        if (!res.ok) return;
+        const json = await res.json();
+        const features = Array.isArray(json?.features) ? json.features : [];
+        for (const f of features) {
+          const coords = f?.geometry?.coordinates;
+          if (!Array.isArray(coords) || coords.length < 2) continue;
+          const mLng = Number(coords[0]);
+          const mLat = Number(coords[1]);
+          if (!Number.isFinite(mLat) || !Number.isFinite(mLng)) continue;
+
+          const props = f.properties || {};
+          const name = String(props.name || props.street || '').trim();
+          const osmValue = String(props.osm_value || '').toLowerCase();
+          const osmKey = String(props.osm_key || '').toLowerCase();
+          const isWorshipOrMosque =
+            osmValue === 'place_of_worship' ||
+            osmValue === 'mosque' ||
+            osmValue === 'musalla' ||
+            (osmKey === 'amenity' && osmValue === 'place_of_worship') ||
+            MOSQUE_MULTILINGUAL_REGEX.test(name);
+          if (!name || !isWorshipOrMosque) continue;
+
+          const distKm = haversineDistanceKm(origin.lat, origin.lng, mLat, mLng);
+          if (distKm > Math.max(radiusKm, 65)) continue;
+
+          const k = `${name.toLowerCase()}_${mLat.toFixed(3)}_${mLng.toFixed(3)}`;
+          if (seen.has(k)) continue;
+          seen.add(k);
+
+          const addr = [props.street, props.district || props.city || props.county, props.country]
+            .filter(Boolean)
+            .join(', ');
+
+          items.push({
+            id: `photon_mosque_${props.osm_id || k}`,
+            name,
+            category: 'mosque',
+            subLabel: 'Mosque / Prayer Hall',
+            lat: mLat,
+            lng: mLng,
+            address: addr || `Mosque · ${formatDistanceShort(distKm)}`,
+            cityZone,
+            distanceKm: distKm,
+            walkingMinutes: Math.max(1, Math.round(distKm * 12)),
+            drivingMinutes: Math.max(1, Math.round(distKm * 2.4)),
+            hasJumuah: true,
+            hasWomensSection: true,
+          });
+        }
+      } catch {
+        // Ignore Photon transient failures
+      }
+    })
+  );
+
+  items.sort((a, b) => a.distanceKm - b.distanceKm);
+  return items;
+}
+
+const GLOBAL_MOSQUES_CACHE_KEY = 'sanctuary_global_mosques_cache_v1';
+
+function readMosqueAreaCache(lat: number, lng: number, origin: { lat: number; lng: number }): SanctuaryLandmark[] {
+  if (typeof localStorage === 'undefined') return [];
+  try {
+    const raw = localStorage.getItem(GLOBAL_MOSQUES_CACHE_KEY);
+    if (!raw) return [];
+    const parsed = JSON.parse(raw) as Record<string, { ts: number; items: SanctuaryLandmark[] }>;
+    const bucketKey = `${lat.toFixed(1)}_${lng.toFixed(1)}`;
+    const entry = parsed?.[bucketKey];
+    if (!entry || !Array.isArray(entry.items)) return [];
+    // Keep cache usable up to 14 days
+    if (Date.now() - entry.ts > 14 * 24 * 60 * 60 * 1000) return [];
+    return entry.items.map((item) => {
+      const distKm = haversineDistanceKm(origin.lat, origin.lng, item.lat, item.lng);
+      return {
+        ...item,
         distanceKm: distKm,
         walkingMinutes: Math.max(1, Math.round(distKm * 12)),
         drivingMinutes: Math.max(1, Math.round(distKm * 2.4)),
-        hasJumuah: true,
-        hasWomensSection: true,
-      });
-    }
-    items.sort((a, b) => a.distanceKm - b.distanceKm);
-    return items;
+      };
+    });
   } catch {
     return [];
   }
 }
+
+function writeMosqueAreaCache(lat: number, lng: number, items: SanctuaryLandmark[]): void {
+  if (typeof localStorage === 'undefined' || items.length === 0) return;
+  try {
+    const raw = localStorage.getItem(GLOBAL_MOSQUES_CACHE_KEY);
+    const parsed: Record<string, { ts: number; items: SanctuaryLandmark[] }> = raw ? JSON.parse(raw) : {};
+    const bucketKey = `${lat.toFixed(1)}_${lng.toFixed(1)}`;
+    parsed[bucketKey] = {
+      ts: Date.now(),
+      items: items.slice(0, 60),
+    };
+    const keys = Object.keys(parsed);
+    if (keys.length > 12) {
+      keys.sort((a, b) => (parsed[b]?.ts || 0) - (parsed[a]?.ts || 0));
+      for (const oldKey of keys.slice(12)) {
+        delete parsed[oldKey];
+      }
+    }
+    localStorage.setItem(GLOBAL_MOSQUES_CACHE_KEY, JSON.stringify(parsed));
+  } catch {
+    // Ignore storage quota errors
+  }
+}
+
+export async function fetchNearbyMosquesGlobal(
+  lat: number,
+  lng: number,
+  options?: {
+    initialRadiusKm?: number;
+    maxRadiusKm?: number;
+    includeExtras?: boolean;
+    cityZone?: 'Makkah' | 'Madinah' | 'Local' | 'Global';
+    distanceOrigin?: { lat: number; lng: number } | null;
+    presetSeeds?: CuratedLandmarkSeed[];
+  }
+): Promise<{
+  items: SanctuaryLandmark[];
+  mosqueCount: number;
+  usedRadiusKm: number;
+  succeeded: boolean;
+  usedOfflineCache: boolean;
+}> {
+  const origin = options?.distanceOrigin || { lat, lng };
+  const initialRadius = Math.max(2, options?.initialRadiusKm ?? 6);
+  const maxRadius = Math.max(initialRadius, options?.maxRadiusKm ?? 50);
+  const cityZone = options?.cityZone || 'Local';
+  const includeExtras = options?.includeExtras ?? false;
+
+  const dedupeMerge = (lists: SanctuaryLandmark[][]): SanctuaryLandmark[] => {
+    const seen = new Set<string>();
+    const out: SanctuaryLandmark[] = [];
+    for (const list of lists) {
+      for (const item of list) {
+        const key = `${item.category}_${item.name.toLowerCase().trim().slice(0, 22)}_${item.lat.toFixed(3)}_${item.lng.toFixed(3)}`;
+        if (!seen.has(key)) {
+          seen.add(key);
+          const distKm = haversineDistanceKm(origin.lat, origin.lng, item.lat, item.lng);
+          out.push({
+            ...item,
+            distanceKm: distKm,
+            walkingMinutes: Math.max(1, Math.round(distKm * 12)),
+            drivingMinutes: Math.max(1, Math.round(distKm * 2.4)),
+          });
+        }
+      }
+    }
+    out.sort((a, b) => a.distanceKm - b.distanceKm);
+    return out;
+  };
+
+  const presetItems = materializeCuratedLandmarks(options?.presetSeeds || [], origin);
+  const nearbyCuratedGlobal = materializeCuratedLandmarks(
+    [...MAKKAH_CURATED_LANDMARKS, ...MADINAH_CURATED_LANDMARKS, ...getAllCuratedGlobalLandmarks()],
+    origin
+  ).filter((item) => item.distanceKm <= Math.max(maxRadius, 120));
+
+  let usedRadiusKm = initialRadius;
+  let succeeded = false;
+  let usedOfflineCache = false;
+  let collected: SanctuaryLandmark[] = dedupeMerge([presetItems, nearbyCuratedGlobal]);
+
+  // Step 1: Initial Overpass scan around coordinates
+  const step1 = await fetchOsmLandmarksAround(lat, lng, initialRadius, origin, {
+    includeExtras,
+    cityZone,
+  });
+  if (step1.succeeded) succeeded = true;
+  collected = dedupeMerge([collected, step1.items]);
+
+  // Step 2: Progressive radius expansion up to 20 km -> 50 km if fewer than 3 mosques found
+  const expansionSteps = [20, 50].filter((r) => r > initialRadius && r <= maxRadius);
+  for (const rKm of expansionSteps) {
+    if (collected.filter((i) => i.category === 'mosque').length >= 3) break;
+    usedRadiusKm = rKm;
+    const wider = await fetchOsmLandmarksAround(lat, lng, rKm, origin, {
+      includeExtras: false,
+      cityZone,
+      mosquesOnly: true,
+    });
+    if (wider.succeeded) succeeded = true;
+    collected = dedupeMerge([collected, wider.items]);
+  }
+
+  // Step 3: Photon + Nominatim fallback if < 3 mosques discovered via Overpass
+  if (collected.filter((i) => i.category === 'mosque').length < 3) {
+    const [photonMosques, nominatimMosques] = await Promise.all([
+      fetchPhotonMosquesFallback(lat, lng, Math.max(maxRadius, 55), origin, cityZone),
+      fetchNominatimMosquesFallback(lat, lng, Math.max(25, initialRadius * 3), origin, cityZone),
+    ]);
+    if (photonMosques.length > 0 || nominatimMosques.length > 0) succeeded = true;
+    collected = dedupeMerge([collected, photonMosques, nominatimMosques]);
+  }
+
+  // Step 4: Offline fallback cache or nearest global hubs if network failed / zero mosques
+  if (collected.filter((i) => i.category === 'mosque').length === 0) {
+    const cachedArea = readMosqueAreaCache(lat, lng, origin);
+    if (cachedArea.length > 0) {
+      collected = dedupeMerge([collected, cachedArea]);
+      usedOfflineCache = true;
+    } else {
+      const globalFallbackMosques = materializeCuratedLandmarks(
+        getAllCuratedGlobalLandmarks().filter((g) => g.category === 'mosque'),
+        origin
+      )
+        .sort((a, b) => a.distanceKm - b.distanceKm)
+        .slice(0, 5);
+      collected = dedupeMerge([collected, globalFallbackMosques]);
+    }
+  } else {
+    writeMosqueAreaCache(lat, lng, collected);
+  }
+
+  const mosqueCount = collected.filter((i) => i.category === 'mosque').length;
+  return {
+    items: collected,
+    mosqueCount,
+    usedRadiusKm,
+    succeeded,
+    usedOfflineCache,
+  };
+}
+

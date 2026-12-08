@@ -1,4 +1,4 @@
-import React, { useState, useEffect, useMemo } from 'react';
+import React, { useState, useEffect, useMemo, useRef } from 'react';
 import { useNavigate } from 'react-router-dom';
 import { motion, AnimatePresence } from 'motion/react';
 import { 
@@ -90,10 +90,12 @@ import {
   query,
   orderBy,
   serverTimestamp,
-  addDoc
+  addDoc,
+  limit,
+  getCountFromServer
 } from '../lib/sanctuaryStore.ts';
-import { auth } from '../lib/sanctuaryAuth.ts';
-import { restDbClient } from '../lib/restDbClient.ts';
+import { auth, onAuthStateChanged } from '../lib/sanctuaryAuth.ts';
+import firebaseConfig from '../../firebase-applet-config.json';
 import { STARTER_MARKET_LISTINGS } from '../data/marketData.ts';
 import { Listing } from './MarketView.tsx';
 import { handleFirestoreError, OperationType } from '../lib/utils.ts';
@@ -106,6 +108,7 @@ import { IslamicWisdomService, IslamicTeachingItem, DEFAULT_ISLAMIC_TEACHINGS, c
 import { StorageService } from '../services/storageService.ts';
 import { ReportService, PostReportItem, PREDEFINED_REPORT_REASONS } from '../services/reportService.ts';
 import { gatePassService, RedeemedPassRecord } from '../services/gatePassService.ts';
+import { NativeAudioBridge } from '../services/nativeAudioService.ts';
 import EditKhatamVideoModal from './EditKhatamVideoModal.tsx';
 import EditHaramainVideoModal from './EditHaramainVideoModal.tsx';
 import EditIslamicTeachingModal from './EditIslamicTeachingModal.tsx';
@@ -157,8 +160,12 @@ export default function AdminView({ currentUser, addHasanat }: AdminViewProps) {
   const [loading, setLoading] = useState<boolean>(true);
   const [searchTerm, setSearchTerm] = useState<string>('');
   const [roleFilter, setRoleFilter] = useState<'all' | 'admin' | 'user' | 'banned' | 'fire' | 'premium' | 'king'>('all');
-  const [activeTab, setActiveTab] = useState<'analytics' | 'users' | 'khatam_videos' | 'haramain_videos' | 'market_moderation' | 'market_and_wisdom' | 'post_reports' | 'islamic_wisdom' | 'firdaus_charity' | 'broadcast' | 'audit' | 'security'>('users');
+  const [activeTab, setActiveTab] = useState<'analytics' | 'users' | 'database' | 'khatam_videos' | 'haramain_videos' | 'market_moderation' | 'market_and_wisdom' | 'post_reports' | 'islamic_wisdom' | 'firdaus_charity' | 'broadcast' | 'audit' | 'security'>('users');
   const [userViewMode, setUserViewMode] = useState<'table' | 'grid'>('table');
+  const [firestoreStats, setFirestoreStats] = useState<Record<string, number> | null>(null);
+  const [firestoreUsers, setFirestoreUsers] = useState<SanctuaryUser[]>([]);
+  const [firestoreLoading, setFirestoreLoading] = useState<boolean>(false);
+  const [firestoreError, setFirestoreError] = useState<string | null>(null);
   const [selectedUserUids, setSelectedUserUids] = useState<string[]>([]);
   const [sortField, setSortField] = useState<'displayName' | 'email' | 'hasanat' | 'streak' | 'level' | 'role' | 'status' | 'createdAt'>('hasanat');
   const [sortOrder, setSortOrder] = useState<'asc' | 'desc'>('desc');
@@ -220,13 +227,13 @@ export default function AdminView({ currentUser, addHasanat }: AdminViewProps) {
       });
 
       setNewTeachingImageUrl(result.url);
-      setStoragePathAttached(result.path || 'sql-storage/islamic_teachings');
+      setStoragePathAttached(result.path || 'firestore/islamic_teachings');
       setStorageUploadSuccess(true);
       showActionFeedback(result.isCloudStorage
-        ? '✅ Sacred visual compressed & stored in Sanctuary SQL Cloud!'
-        : '✅ Visual compressed and attached to Sanctuary SQL document!'
+        ? '✅ Sacred visual compressed & stored in Sanctuary Cloud!'
+        : '✅ Visual compressed and attached to Sanctuary Firestore document!'
       );
-      logActivity('admin', 'Uploaded wisdom picture card (Compressed WebP -> SQL)', currentUser?.displayName || 'Admin', 'STORAGE UPLOAD');
+      logActivity('admin', 'Uploaded wisdom picture card (Compressed WebP -> Firestore)', currentUser?.displayName || 'Admin', 'STORAGE UPLOAD');
     } catch (err: any) {
       alert("Storage Upload Failed: " + (err.message || 'Unknown error'));
     } finally {
@@ -242,7 +249,7 @@ export default function AdminView({ currentUser, addHasanat }: AdminViewProps) {
       setNewTeachingImageUrl(dataUrl);
       setStoragePathAttached(null);
       setStorageUploadSuccess(false);
-      showActionFeedback("Sacred visual compressed for instant Firestore storage!");
+      showActionFeedback("Sacred visual compressed for Sanctuary Firestore storage!");
     } catch (err: any) {
       alert("Failed to process image: " + (err.message || 'Unknown error'));
     } finally {
@@ -281,9 +288,65 @@ export default function AdminView({ currentUser, addHasanat }: AdminViewProps) {
     }
   };
 
+  const fetchFirestoreDatabaseSnapshot = async () => {
+    setFirestoreLoading(true);
+    setFirestoreError(null);
+    try {
+      const collectionNames = [
+        'users',
+        'posts',
+        'stories',
+        'rooms',
+        'khatam_videos',
+        'haramain_videos',
+        'islamic_teachings',
+        'listings',
+        'marketplace_orders',
+        'redeemed_gate_passes'
+      ];
+
+      const [countsEntries, usersSnap] = await Promise.all([
+        Promise.all(
+          collectionNames.map(async (colName) => {
+            try {
+              const countSnap = await getCountFromServer(collection(db, colName));
+              return [colName, countSnap.data().count] as const;
+            } catch {
+              return [colName, 0] as const;
+            }
+          })
+        ),
+        getDocs(query(collection(db, 'users'), orderBy('hasanat', 'desc'), limit(100)))
+      ]);
+
+      setFirestoreStats(Object.fromEntries(countsEntries));
+      const rows: SanctuaryUser[] = usersSnap.docs.map((docSnap) => {
+        const d = docSnap.data();
+        return {
+          uid: docSnap.id,
+          id: docSnap.id,
+          displayName: d.displayName || 'Sanctuary Pilgrim',
+          photoURL: d.photoURL || '',
+          hasanat: Number(d.hasanat) || 0,
+          streak: Number(d.streak) || 0,
+          role: d.role || 'user',
+          status: d.status || 'active',
+          adminNotes: d.bio || ''
+        };
+      });
+      setFirestoreUsers(rows);
+    } catch (err: any) {
+      setFirestoreError(err?.message || 'Unable to query Cloud Firestore collections.');
+    } finally {
+      setFirestoreLoading(false);
+    }
+  };
+
   useEffect(() => {
     if (activeTab === 'security') {
       fetchRedeemedPasses();
+    } else if (activeTab === 'database') {
+      fetchFirestoreDatabaseSnapshot();
     }
   }, [activeTab]);
 
@@ -877,8 +940,20 @@ export default function AdminView({ currentUser, addHasanat }: AdminViewProps) {
   const [adminInputId, setAdminInputId] = useState<string>(currentUser?.email || currentUser?.uid || '');
   const [adminInputPass, setAdminInputPass] = useState<string>('');
   const [passError, setPassError] = useState<string | null>(null);
+  const [isShakingAdminPass, setIsShakingAdminPass] = useState<boolean>(false);
+  const adminShakeTimerRef = useRef<number | null>(null);
 
-  // Subscribe to live Firestore admin_config/security_settings
+  const triggerAdminShake = () => {
+    NativeAudioBridge.playErrorSound();
+    if (adminShakeTimerRef.current) window.clearTimeout(adminShakeTimerRef.current);
+    setIsShakingAdminPass(false);
+    requestAnimationFrame(() => {
+      setIsShakingAdminPass(true);
+      adminShakeTimerRef.current = window.setTimeout(() => setIsShakingAdminPass(false), 460);
+    });
+  };
+
+  // Subscribe to live SQL admin_config/security_settings
   useEffect(() => {
     const unsub = AdminConfigService.subscribe((cfg) => {
       setAdminConfig(cfg);
@@ -1153,208 +1228,68 @@ export default function AdminView({ currentUser, addHasanat }: AdminViewProps) {
       }
     } catch (e) {}
 
-    const usersQuery = query(collection(db, 'users'));
+    let unsubscribeSnapshot: (() => void) | null = null;
+    const unsubscribeAuth = onAuthStateChanged(auth, (fbUser) => {
+      if (unsubscribeSnapshot) {
+        unsubscribeSnapshot();
+        unsubscribeSnapshot = null;
+      }
+      if (!fbUser) {
+        setLoading(false);
+        return;
+      }
 
-    const mapSqlUser = (u: any): SanctuaryUser => ({
-      uid: u.uid,
-      id: u.uid,
-      displayName: u.displayName || 'Sanctuary Pilgrim',
-      email: u.email || 'guest@sanctuary.app',
-      photoURL: u.photoURL || `https://api.dicebear.com/7.x/avataaars/svg?seed=${u.uid}`,
-      hasanat: Number(u.hasanat) || 0,
-      streak: Number(u.streak) || 0,
-      versesRead: Number(u.versesRead) || 0,
-      duaCount: Number(u.duaCount) || 0,
-      rank: Number(u.hasanat) > 5000 ? 'Legacy of Light' : Number(u.hasanat) > 500 ? 'Devotee' : 'Seeker',
-      level: Math.floor((Number(u.hasanat) || 0) / 500) + 1,
-      role: u.role || (u.email === 'ssalilukia9@gmail.com' || u.email === 'muslimhabibi06@gmail.com' ? 'superadmin' : 'user'),
-      status: u.status || 'active',
-      isBanned: u.status === 'banned',
-      isPremium: !!u.isPremium,
-      isHabibiKing: false,
-      lastActive: u.lastSeen,
-      createdAt: u.createdAt,
-      updatedAt: u.lastSeen,
-      location: 'Global Ummah'
+      const usersQuery = query(collection(db, 'users'), limit(200));
+
+      unsubscribeSnapshot = onSnapshot(usersQuery, (snapshot) => {
+        let currentDeleted = new Set<string>();
+        try {
+          const stored = localStorage.getItem(deletedUserKey);
+          if (stored) currentDeleted = new Set(JSON.parse(stored));
+        } catch (e) {}
+
+        const userList: SanctuaryUser[] = [];
+        snapshot.forEach((docSnap) => {
+          if (currentDeleted.has(docSnap.id)) return;
+          const data = docSnap.data();
+          userList.push({
+            uid: docSnap.id,
+            id: docSnap.id,
+            displayName: data.displayName || data.name || 'Sanctuary Pilgrim',
+            email: '',
+            photoURL: data.photoURL || `https://api.dicebear.com/7.x/avataaars/svg?seed=${docSnap.id}`,
+            hasanat: Number(data.hasanat) || 0,
+            streak: Number(data.streak) || 0,
+            versesRead: Number(data.versesRead) || 0,
+            duaCount: Number(data.duaCount) || 0,
+            rank: data.rank || 'Seeker',
+            level: Number(data.level) || 1,
+            role: data.role || (docSnap.id === 'hamloria' || docSnap.id === '0207' || docSnap.id === '0214' ? 'superadmin' : 'user'),
+            status: data.status || (data.isBanned ? 'banned' : 'active'),
+            isBanned: !!data.isBanned,
+            isPremium: !!data.isPremium,
+            isHabibiKing: !!data.isHabibiKing,
+            lastActive: data.lastActive || data.updatedAt || data.lastSeen,
+            createdAt: data.createdAt,
+            updatedAt: data.updatedAt,
+            location: data.location || 'Holy Makkah',
+            adminNotes: data.adminNotes || '',
+            directAlert: data.directAlert || ''
+          });
+        });
+
+        setUsers(userList.filter(u => !deletedUserIds.has(u.uid)));
+        setLoading(false);
+      }, (err) => {
+        handleFirestoreError(err, OperationType.LIST, 'users');
+        setLoading(false);
+      });
     });
 
-    const mergeWithSqlUsers = async (baseList: SanctuaryUser[], deletedSet: Set<string>) => {
-      try {
-        const sqlRows = await restDbClient.getAdminUsers(100, 0);
-        const byUid = new Map<string, SanctuaryUser>();
-        baseList.forEach(item => {
-          if (!deletedSet.has(item.uid)) byUid.set(item.uid, item);
-        });
-        sqlRows.forEach(row => {
-          if (!row?.uid || deletedSet.has(row.uid)) return;
-          if (!byUid.has(row.uid)) {
-            byUid.set(row.uid, mapSqlUser(row));
-          }
-        });
-        return Array.from(byUid.values());
-      } catch {
-        return baseList.filter(u => !deletedSet.has(u.uid));
-      }
+    return () => {
+      if (unsubscribeSnapshot) unsubscribeSnapshot();
+      unsubscribeAuth();
     };
-
-    const unsubscribe = onSnapshot(usersQuery, (snapshot) => {
-      let currentDeleted = new Set<string>();
-      try {
-        const stored = localStorage.getItem(deletedUserKey);
-        if (stored) currentDeleted = new Set(JSON.parse(stored));
-      } catch (e) {}
-
-      const userList: SanctuaryUser[] = [];
-      snapshot.forEach((docSnap) => {
-        if (currentDeleted.has(docSnap.id)) return;
-        const data = docSnap.data();
-        userList.push({
-          uid: docSnap.id,
-          id: docSnap.id,
-          displayName: data.displayName || data.name || 'Sanctuary Pilgrim',
-          email: data.email || 'guest@sanctuary.app',
-          photoURL: data.photoURL || `https://api.dicebear.com/7.x/avataaars/svg?seed=${docSnap.id}`,
-          hasanat: Number(data.hasanat) || 0,
-          streak: Number(data.streak) || 0,
-          versesRead: Number(data.versesRead) || 0,
-          duaCount: Number(data.duaCount) || 0,
-          rank: data.rank || 'Seeker',
-          level: Number(data.level) || 1,
-          role: data.role || (docSnap.id === 'hamloria' || docSnap.id === '0207' || docSnap.id === '0214' || data.email === 'ssalilukia9@gmail.com' || data.email === 'muslimhabibi06@gmail.com' ? 'superadmin' : 'user'),
-          status: data.status || (data.isBanned ? 'banned' : 'active'),
-          isBanned: !!data.isBanned,
-          isPremium: !!data.isPremium,
-          isHabibiKing: !!data.isHabibiKing,
-          lastActive: data.lastActive || data.updatedAt,
-          createdAt: data.createdAt,
-          updatedAt: data.updatedAt,
-          location: data.location || 'Holy Makkah',
-          adminNotes: data.adminNotes || '',
-          directAlert: data.directAlert || ''
-        });
-      });
-
-      // Ensure super-admin profiles exist in the list
-      const superAdminExists = userList.some(u => u.uid === 'hamloria' || u.uid === '0207' || u.uid === '0214');
-      if (!superAdminExists && !currentDeleted.has('hamloria')) {
-        userList.unshift({
-          uid: 'hamloria',
-          id: 'hamloria',
-          displayName: 'Hamloria (Super Admin)',
-          email: 'hamloria@sanctuary.app',
-          photoURL: `https://api.dicebear.com/7.x/avataaars/svg?seed=hamloria`,
-          hasanat: 99999,
-          streak: 30,
-          versesRead: 6236,
-          duaCount: 999,
-          rank: 'Legacy of Light',
-          level: 99,
-          role: 'superadmin',
-          status: 'active',
-          isBanned: false,
-          isPremium: true,
-          isHabibiKing: true,
-          location: 'Holy Makkah Al-Mukarramah'
-        });
-      }
-
-      mergeWithSqlUsers(userList, currentDeleted).then(merged => {
-        setUsers(merged);
-        setLoading(false);
-      });
-    }, (err) => {
-      console.warn("Firestore live users stream error, using resilient SQL/fallback:", err);
-      let currentDeleted = new Set<string>();
-      try {
-        const stored = localStorage.getItem(deletedUserKey);
-        if (stored) currentDeleted = new Set(JSON.parse(stored));
-      } catch (e) {}
-
-      // Generate synthetic baseline if Firestore offline, excluding deleted accounts
-      const fallbackList: SanctuaryUser[] = [
-        {
-          uid: 'hamloria',
-          id: 'hamloria',
-          displayName: 'Hamloria (Super Admin)',
-          email: 'hamloria@sanctuary.app',
-          photoURL: `https://api.dicebear.com/7.x/avataaars/svg?seed=hamloria`,
-          hasanat: 99999,
-          streak: 30,
-          versesRead: 6236,
-          duaCount: 999,
-          rank: 'Legacy of Light',
-          level: 99,
-          role: 'superadmin',
-          status: 'active',
-          isBanned: false,
-          isPremium: true,
-          isHabibiKing: true,
-          location: 'Holy Makkah'
-        },
-        {
-          uid: 'salil_admin',
-          id: 'salil_admin',
-          displayName: 'Salil (Lead Admin)',
-          email: 'ssalilukia9@gmail.com',
-          photoURL: `https://api.dicebear.com/7.x/avataaars/svg?seed=salil`,
-          hasanat: 45200,
-          streak: 21,
-          versesRead: 1420,
-          duaCount: 350,
-          rank: 'Gnostic',
-          level: 42,
-          role: 'superadmin',
-          status: 'active',
-          isBanned: false,
-          isPremium: true,
-          isHabibiKing: true,
-          location: 'Medina Al-Munawwarah'
-        },
-        {
-          uid: 'tariq_pilgrim',
-          id: 'tariq_pilgrim',
-          displayName: 'Tariq Al-Mansoor',
-          email: 'tariq@sanctuary.app',
-          photoURL: `https://api.dicebear.com/7.x/avataaars/svg?seed=tariq`,
-          hasanat: 8900,
-          streak: 14,
-          versesRead: 280,
-          duaCount: 88,
-          rank: 'Devotee',
-          level: 18,
-          role: 'user',
-          status: 'active',
-          isBanned: false,
-          isPremium: false,
-          location: 'Cairo, Egypt'
-        },
-        {
-          uid: 'amina_soul',
-          id: 'amina_soul',
-          displayName: 'Amina Zahra',
-          email: 'amina@sanctuary.app',
-          photoURL: `https://api.dicebear.com/7.x/avataaars/svg?seed=amina`,
-          hasanat: 5600,
-          streak: 8,
-          versesRead: 145,
-          duaCount: 42,
-          rank: 'Vanguard',
-          level: 12,
-          role: 'user',
-          status: 'active',
-          isBanned: false,
-          isPremium: true,
-          location: 'Istanbul, Turkey'
-        }
-      ];
-
-      mergeWithSqlUsers(fallbackList, currentDeleted).then(merged => {
-        setUsers(merged);
-        setLoading(false);
-      });
-    });
-
-    return () => unsubscribe();
   }, []);
 
   // Passcode verification handler verified dynamically via Firestore admin_config/security_settings
@@ -1364,6 +1299,7 @@ export default function AdminView({ currentUser, addHasanat }: AdminViewProps) {
 
     const result = await AdminConfigService.verifyAdminCredentials(adminInputId, adminInputPass);
     if (!result.success || !result.userPayload) {
+      triggerAdminShake();
       setPassError(result.error || 'Access Denied: Invalid Admin ID or Passcode.');
       return;
     }
@@ -1387,7 +1323,7 @@ export default function AdminView({ currentUser, addHasanat }: AdminViewProps) {
 
     if (success) {
       setNewAdminEmail('');
-      showActionFeedback(`Added ${cleanEmail} to authorized overseers in Firestore.`);
+      showActionFeedback(`Added ${cleanEmail} to authorized overseers in Sanctuary SQL.`);
       logActivity('admin', `Added ${cleanEmail} to authorized admin emails`, currentUser?.displayName || 'Super Admin', 'SECURITY');
     }
   };
@@ -1424,7 +1360,7 @@ export default function AdminView({ currentUser, addHasanat }: AdminViewProps) {
 
     if (success) {
       setNewPasscode('');
-      showActionFeedback(`Successfully updated admin security passcode in Firestore!`);
+      showActionFeedback(`Successfully updated admin security passcode in Sanctuary SQL!`);
       logActivity('admin', `Updated Admin security passcode`, currentUser?.displayName || 'Super Admin', 'SECURITY');
     }
   };
@@ -1465,7 +1401,7 @@ export default function AdminView({ currentUser, addHasanat }: AdminViewProps) {
       setNewVideoJuz('');
       setNewVideoFeatured(false);
 
-      showActionFeedback(`Broadcast & Announcement for "${titleToUse}" published to Firestore!`);
+      showActionFeedback(`Broadcast & Announcement for "${titleToUse}" published to Sanctuary SQL!`);
       logActivity('admin', `Published Khatam video announcement: ${titleToUse}`, currentUser?.displayName || 'Admin', 'KHATAM ANNOUNCEMENT');
     } else {
       alert(res.error || "Failed to add video announcement.");
@@ -1580,7 +1516,7 @@ export default function AdminView({ currentUser, addHasanat }: AdminViewProps) {
   };
 
   const handleDeleteAllCustomKhatamVideos = async () => {
-    if (!window.confirm("Are you sure you want to delete ALL custom videos you posted? This will reset the video repository back to curated defaults in Firestore and on all devices.")) return;
+    if (!window.confirm("Are you sure you want to delete ALL custom videos you posted? This will reset the video repository back to curated defaults in Sanctuary SQL and on all devices.")) return;
     const res = await KhatamVideoService.deleteAllCustomVideos();
     if (res.success) {
       showActionFeedback(`🗑️ Cleared ${res.deletedCount} custom videos. Clean slate active!`);
@@ -1591,7 +1527,7 @@ export default function AdminView({ currentUser, addHasanat }: AdminViewProps) {
   };
 
   const handleDeleteAllCustomTeachings = async () => {
-    if (!window.confirm("Are you sure you want to delete ALL custom wisdom teachings you posted? This will reset the wisdom repository back to curated defaults in Firestore and on all devices.")) return;
+    if (!window.confirm("Are you sure you want to delete ALL custom wisdom teachings you posted? This will reset the wisdom repository back to curated defaults in Sanctuary SQL and on all devices.")) return;
     const res = await IslamicWisdomService.deleteAllCustomTeachings();
     if (res.success) {
       showActionFeedback(`🗑️ Cleared ${res.deletedCount} custom teachings. Clean slate active!`);
@@ -1932,7 +1868,7 @@ export default function AdminView({ currentUser, addHasanat }: AdminViewProps) {
 
   // REAL-TIME ACTION: Delete User Document from Firestore
   const handleDeleteUser = async (user: SanctuaryUser) => {
-    if (!window.confirm(`Are you certain you want to permanently delete "${user.displayName || 'Pilgrim'}" (${user.email || user.uid})?\n\nThis will remove the user's account and profile document from Firestore.`)) {
+    if (!window.confirm(`Are you certain you want to permanently delete "${user.displayName || 'Pilgrim'}" (${user.email || user.uid})?\n\nThis will remove the user's account and profile document from Sanctuary SQL.`)) {
       return;
     }
 
@@ -1973,7 +1909,7 @@ export default function AdminView({ currentUser, addHasanat }: AdminViewProps) {
         email: user.email
       }, currentUser?.displayName || 'Admin');
 
-      showActionFeedback(`User "${user.displayName}" permanently deleted from Firestore.`);
+      showActionFeedback(`User "${user.displayName}" permanently deleted from Sanctuary SQL.`);
     } catch (err) {
       console.warn("Delete user fallback:", err);
       setUsers(prev => prev.filter(u => u.uid !== user.uid));
@@ -1986,7 +1922,7 @@ export default function AdminView({ currentUser, addHasanat }: AdminViewProps) {
   // BATCH ACTION: Delete Multiple Selected Users
   const handleBatchDeleteUsers = async () => {
     if (selectedUserUids.length === 0) return;
-    if (!window.confirm(`Permanently delete ${selectedUserUids.length} selected user account(s) from Firestore? This action cannot be undone.`)) {
+    if (!window.confirm(`Permanently delete ${selectedUserUids.length} selected user account(s) from Sanctuary SQL? This action cannot be undone.`)) {
       return;
     }
 
@@ -2006,7 +1942,7 @@ export default function AdminView({ currentUser, addHasanat }: AdminViewProps) {
       setSelectedUser(null);
     }
 
-    // Delete in Firestore
+    // Delete in Sanctuary SQL
     for (const uid of uidsToDelete) {
       try {
         await deleteDoc(doc(db, 'users', uid));
@@ -2017,7 +1953,7 @@ export default function AdminView({ currentUser, addHasanat }: AdminViewProps) {
     }
 
     logActivity('admin', `Batch deleted ${uidsToDelete.length} user accounts`, currentUser?.displayName || 'Admin', 'BATCH DELETE');
-    showActionFeedback(`Permanently deleted ${uidsToDelete.length} user accounts from Firestore.`);
+    showActionFeedback(`Permanently deleted ${uidsToDelete.length} user accounts from Sanctuary SQL.`);
   };
 
   // User Selection Handlers
@@ -2261,7 +2197,7 @@ export default function AdminView({ currentUser, addHasanat }: AdminViewProps) {
           )}
 
           <form onSubmit={handleVerifyPasscode} className="space-y-4 text-left">
-            <div className="space-y-1">
+            <div className={`space-y-1 rounded-2xl transition-all ${isShakingAdminPass ? 'animate-shake-3d code-box-error-3d' : ''}`}>
               <label className="text-[10px] font-bold text-slate-400 uppercase tracking-widest pl-1">
                 Overseer Identifier / Email
               </label>
@@ -2277,7 +2213,7 @@ export default function AdminView({ currentUser, addHasanat }: AdminViewProps) {
               </div>
             </div>
 
-            <div className="space-y-1">
+            <div className={`space-y-1 rounded-2xl transition-all ${isShakingAdminPass ? 'animate-shake-3d code-box-error-3d' : ''}`}>
               <label className="text-[10px] font-bold text-slate-400 uppercase tracking-widest pl-1">
                 Security Passcode
               </label>
@@ -2296,7 +2232,7 @@ export default function AdminView({ currentUser, addHasanat }: AdminViewProps) {
 
             <button 
               type="submit"
-              className="w-full py-4 bg-gradient-to-r from-amber-500 to-orange-500 text-brand-depth font-black rounded-2xl text-xs uppercase tracking-widest hover:brightness-110 active:scale-95 transition-all shadow-xl shadow-amber-500/20 cursor-pointer flex items-center justify-center gap-2 mt-2"
+              className="btn-3d btn-3d-aurora sheen-3d w-full py-4 bg-gradient-to-r from-amber-500 to-orange-500 text-brand-depth font-black rounded-2xl text-xs uppercase tracking-widest hover:brightness-110 transition-all shadow-xl shadow-amber-500/20 cursor-pointer flex items-center justify-center gap-2 mt-2"
             >
               <Unlock size={16} />
               <span>Unlock Admin Console</span>
@@ -2360,6 +2296,7 @@ export default function AdminView({ currentUser, addHasanat }: AdminViewProps) {
           {[
             { id: 'analytics', label: 'Realtime Graphs', icon: BarChart3 },
             { id: 'users', label: `Users (${users.length})`, icon: Users },
+            { id: 'database', label: 'Firestore DB', icon: Database },
             { id: 'market_and_wisdom', label: 'YouTube Market & Wisdom Hub', icon: Sparkles },
             { id: 'khatam_videos', label: `YouTube Videos (${khatamVideos.length})`, icon: Video },
             { id: 'haramain_videos', label: `Haramain 4K (${haramainVideos.length})`, icon: Radio },
@@ -2596,7 +2533,141 @@ export default function AdminView({ currentUser, addHasanat }: AdminViewProps) {
         </div>
       )}
 
-      {/* TAB 2: LIVE USER MANAGEMENT CONTROLLER (FIRESTORE USER MANAGEMENT TABLE) */}
+      {/* TAB: CLOUD FIRESTORE DATABASE INSPECTOR */}
+      {activeTab === 'database' && (
+        <div className="space-y-8">
+          <div className="pb-6 border-b border-white/10 flex flex-col sm:flex-row sm:items-center justify-between gap-4">
+            <div className="space-y-1">
+              <div className="flex items-center gap-2 text-[10px] font-black uppercase tracking-widest text-emerald-400">
+                <Database size={12} />
+                <span>Firebase Cloud Firestore · Enterprise Edition</span>
+              </div>
+              <h2 className="text-2xl sm:text-3xl font-black text-white italic">
+                Sanctuary Firestore Inspector
+              </h2>
+              <p className="text-xs text-slate-400">
+                Live Cloud Firestore project bindings, collection document counts, and registered pilgrim profiles.
+              </p>
+            </div>
+            <button
+              type="button"
+              onClick={fetchFirestoreDatabaseSnapshot}
+              disabled={firestoreLoading}
+              className="px-4 py-2.5 rounded-xl bg-emerald-500 hover:bg-emerald-400 text-slate-950 font-black text-xs uppercase tracking-wider flex items-center gap-2 transition-all cursor-pointer disabled:opacity-50 self-start sm:self-auto"
+            >
+              <RefreshCw size={14} className={firestoreLoading ? 'animate-spin' : ''} />
+              <span>{firestoreLoading ? 'Refreshing...' : 'Refresh Firestore Snapshot'}</span>
+            </button>
+          </div>
+
+          {firestoreError && (
+            <div className="p-4 rounded-2xl bg-amber-500/10 border border-amber-500/30 text-amber-200 text-xs flex items-center gap-2">
+              <AlertTriangle size={16} className="text-amber-400 shrink-0" />
+              <span>{firestoreError}</span>
+            </div>
+          )}
+
+          {/* Project & Database Summary */}
+          <div className="grid grid-cols-1 md:grid-cols-3 gap-4">
+            <div className="p-5 rounded-2xl bg-white/[0.03] border border-white/10 space-y-1">
+              <span className="text-[10px] font-black uppercase tracking-widest text-slate-400">Firebase Project ID</span>
+              <p className="text-sm font-black text-emerald-400 font-mono break-all pt-1">
+                {firebaseConfig.projectId}
+              </p>
+              <p className="text-[11px] text-slate-400">Cloud Firestore Enterprise · Security Rules Enforced</p>
+            </div>
+            <div className="p-5 rounded-2xl bg-white/[0.03] border border-white/10 space-y-1">
+              <span className="text-[10px] font-black uppercase tracking-widest text-slate-400">Firestore Database ID</span>
+              <p className="text-xs font-bold text-white font-mono break-all pt-1">
+                {firebaseConfig.firestoreDatabaseId}
+              </p>
+            </div>
+            <div className="p-5 rounded-2xl bg-white/[0.03] border border-white/10 space-y-1">
+              <span className="text-[10px] font-black uppercase tracking-widest text-slate-400">Auth Provider</span>
+              <p className="text-xs font-bold text-amber-300 pt-1">
+                Firebase Auth · Android Native Google Sign-In
+              </p>
+              <p className="text-[11px] text-slate-400">PII isolated in /users/&#123;uid&#125;/private/info</p>
+            </div>
+          </div>
+
+          {/* 10 Firestore Collections Grid */}
+          <div className="space-y-3">
+            <h3 className="text-xs font-black uppercase tracking-widest text-slate-300">
+              Live Firestore Collection Counts (10 Collections)
+            </h3>
+            <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-5 gap-3">
+              {[
+                { name: 'users', count: firestoreStats?.users ?? users.length },
+                { name: 'posts', count: firestoreStats?.posts ?? 0 },
+                { name: 'stories', count: firestoreStats?.stories ?? 0 },
+                { name: 'rooms', count: firestoreStats?.rooms ?? 0 },
+                { name: 'khatam_videos', count: firestoreStats?.khatam_videos ?? 0 },
+                { name: 'haramain_videos', count: firestoreStats?.haramain_videos ?? 0 },
+                { name: 'islamic_teachings', count: firestoreStats?.islamic_teachings ?? 0 },
+                { name: 'listings', count: firestoreStats?.listings ?? 0 },
+                { name: 'marketplace_orders', count: firestoreStats?.marketplace_orders ?? 0 },
+                { name: 'redeemed_gate_passes', count: firestoreStats?.redeemed_gate_passes ?? 0 },
+              ].map((col) => (
+                <div key={col.name} className="p-4 rounded-2xl bg-black/40 border border-white/10 space-y-1">
+                  <span className="text-[10px] font-mono text-slate-400 block truncate">{col.name}</span>
+                  <span className="text-2xl font-black text-white font-mono tabular-nums">{col.count}</span>
+                </div>
+              ))}
+            </div>
+          </div>
+
+          {/* Live Firestore `users` Collection Docs */}
+          <div className="space-y-3">
+            <h3 className="text-xs font-black uppercase tracking-widest text-slate-300">
+              Live `users` Documents ({firestoreUsers.length})
+            </h3>
+            <div className="overflow-x-auto border border-white/10 rounded-2xl bg-black/30">
+              <table className="w-full text-left text-xs">
+                <thead>
+                  <tr className="border-b border-white/10 bg-white/5 text-[10px] uppercase font-bold text-slate-400 tracking-wider">
+                    <th className="py-3 px-4">User</th>
+                    <th className="py-3 px-4">UID</th>
+                    <th className="py-3 px-4">Bio</th>
+                    <th className="py-3 px-4">Role</th>
+                    <th className="py-3 px-4">Streak</th>
+                    <th className="py-3 px-4">Hasanat</th>
+                  </tr>
+                </thead>
+                <tbody className="divide-y divide-white/5">
+                  {firestoreUsers.length === 0 ? (
+                    <tr>
+                      <td colSpan={6} className="py-8 text-center text-slate-400">
+                        {firestoreLoading ? 'Querying Cloud Firestore...' : 'Click Refresh Firestore Snapshot to inspect documents.'}
+                      </td>
+                    </tr>
+                  ) : (
+                    firestoreUsers.map((fu) => (
+                      <tr key={fu.uid} className="hover:bg-white/[0.02]">
+                        <td className="py-3 px-4 flex items-center gap-2.5">
+                          <img
+                            src={fu.photoURL || `https://api.dicebear.com/7.x/avataaars/svg?seed=${fu.uid}`}
+                            alt={fu.displayName}
+                            className="w-8 h-8 rounded-full object-cover border border-white/15 shrink-0"
+                          />
+                          <span className="font-bold text-white whitespace-nowrap">{fu.displayName}</span>
+                        </td>
+                        <td className="py-3 px-4 font-mono text-[11px] text-slate-400">{fu.uid}</td>
+                        <td className="py-3 px-4 text-slate-300 max-w-xs truncate">{fu.adminNotes || '—'}</td>
+                        <td className="py-3 px-4 font-mono text-[11px] text-amber-300">{fu.role}</td>
+                        <td className="py-3 px-4 font-mono text-cyan-300">{Number(fu.streak || 0)}d</td>
+                        <td className="py-3 px-4 font-mono text-emerald-400 font-bold">{Number(fu.hasanat || 0).toLocaleString()}</td>
+                      </tr>
+                    ))
+                  )}
+                </tbody>
+              </table>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* TAB 2: LIVE USER MANAGEMENT CONTROLLER (SANCTUARY SQL USER MANAGEMENT TABLE) */}
       {activeTab === 'users' && (
         <div className="space-y-6">
           
@@ -3103,7 +3174,7 @@ export default function AdminView({ currentUser, addHasanat }: AdminViewProps) {
                                   onClick={() => handleDeleteUser(u)}
                                   disabled={isCurrentlyDeleting}
                                   className="px-3 py-1.5 bg-red-500/20 hover:bg-red-500/30 active:scale-95 text-red-200 hover:text-red-100 rounded-xl border border-red-500/40 text-[11px] font-black uppercase tracking-wider transition-all flex items-center gap-1.5 cursor-pointer shadow-sm disabled:opacity-50"
-                                  title={`Permanently delete user ${u.displayName} from Firestore`}
+                                  title={`Permanently delete user ${u.displayName} from Sanctuary SQL`}
                                 >
                                   {isCurrentlyDeleting ? (
                                     <RefreshCw className="animate-spin text-red-300" size={12} />
@@ -3128,7 +3199,7 @@ export default function AdminView({ currentUser, addHasanat }: AdminViewProps) {
                   Showing <span className="text-white font-bold">{filteredUsers.length}</span> of <span className="text-white font-bold">{users.length}</span> total registered accounts
                 </div>
                 <div className="flex items-center gap-2 text-[11px]">
-                  <span>Real-Time Cloud Firestore Sync Enabled</span>
+                  <span>Real-Time Sanctuary SQL Sync Enabled</span>
                 </div>
               </div>
             </div>
@@ -3323,7 +3394,7 @@ export default function AdminView({ currentUser, addHasanat }: AdminViewProps) {
                         onClick={() => handleDeleteUser(u)}
                         disabled={isCurrentlyDeleting}
                         className="w-full py-2.5 bg-red-500/20 hover:bg-red-500/30 active:scale-95 text-red-200 rounded-xl border border-red-500/40 text-[10px] font-black uppercase tracking-wider transition-all flex items-center justify-center gap-1.5 cursor-pointer disabled:opacity-50 mt-1"
-                        title={`Permanently delete user ${u.displayName} from Firestore`}
+                        title={`Permanently delete user ${u.displayName} from Sanctuary SQL`}
                       >
                         {isCurrentlyDeleting ? (
                           <RefreshCw className="animate-spin" size={12} />
@@ -3419,7 +3490,7 @@ export default function AdminView({ currentUser, addHasanat }: AdminViewProps) {
           <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-6 pb-5 border-b border-white/10">
             <div className="space-y-1">
               <span className="text-[10px] font-black uppercase tracking-[0.3em] text-emerald-400 block">
-                Real-Time Firestore Stream Active
+                Real-Time SQL Event Stream Active
               </span>
               <h3 className="text-2xl sm:text-3xl font-black text-white italic">
                 Real-Time Admin Activity & Audit Feed
@@ -3652,7 +3723,7 @@ export default function AdminView({ currentUser, addHasanat }: AdminViewProps) {
                 <Activity size={28} className="mx-auto text-slate-500" />
                 <p className="text-sm font-bold text-slate-300">Awaiting Real-Time Activity Events...</p>
                 <p className="text-xs text-slate-500 max-w-sm mx-auto">
-                  Click the test buttons above to simulate live administrative actions and user events in Firestore.
+                  Click the test buttons above to simulate live administrative actions and user events in Sanctuary SQL.
                 </p>
               </div>
             )}
@@ -3660,14 +3731,14 @@ export default function AdminView({ currentUser, addHasanat }: AdminViewProps) {
         </div>
       )}
 
-      {/* TAB 5: DYNAMIC FIRESTORE ADMIN_CONFIG & SECURITY SETTINGS */}
+      {/* TAB 5: DYNAMIC SANCTUARY SQL ADMIN_CONFIG & SECURITY SETTINGS */}
       {activeTab === 'security' && (
         <div className="space-y-8">
           {/* Header Banner */}
           <div className="pb-6 border-b border-white/10 flex flex-col md:flex-row items-start md:items-center justify-between gap-6">
             <div className="space-y-2 max-w-xl">
               <div className="flex items-center gap-2 text-[10px] font-black uppercase tracking-widest">
-                <span className="text-purple-300">Live Firestore Sync</span>
+                <span className="text-purple-300">Live Sanctuary SQL Sync</span>
                 <span className="text-white/25">·</span>
                 <span className="text-slate-400 font-mono normal-case">/admin_config/security_settings</span>
               </div>
@@ -3675,7 +3746,7 @@ export default function AdminView({ currentUser, addHasanat }: AdminViewProps) {
                 Overseer Access & Dynamic Authority
               </h2>
               <p className="text-xs text-slate-300 leading-relaxed">
-                All credentials, authorized emails, passcodes, and platform policies are dynamically fetched and enforced from Firestore. No app rebuilds required.
+                All credentials, authorized emails, passcodes, and platform policies are dynamically fetched and enforced from Sanctuary SQL. No app rebuilds required.
               </p>
             </div>
 
@@ -3775,7 +3846,7 @@ export default function AdminView({ currentUser, addHasanat }: AdminViewProps) {
                   <Key size={20} className="text-emerald-400" />
                   <div>
                     <h3 className="text-base font-black text-white">Security Passcode & Access</h3>
-                    <p className="text-[10px] text-slate-400 uppercase tracking-wider">Dynamic Firestore Credential Lock</p>
+                    <p className="text-[10px] text-slate-400 uppercase tracking-wider">Dynamic SQL Credential Lock</p>
                   </div>
                 </div>
                 <span className="text-emerald-400 font-mono text-xs font-bold">
@@ -3807,7 +3878,7 @@ export default function AdminView({ currentUser, addHasanat }: AdminViewProps) {
                   </button>
                 </div>
                 <p className="text-[10px] text-slate-500">
-                  Current active passcode stored in Firestore is enforced immediately across all administrator entry routes.
+                  Current active passcode stored in Sanctuary SQL is enforced immediately across all administrator entry routes.
                 </p>
               </form>
 
@@ -3823,8 +3894,8 @@ export default function AdminView({ currentUser, addHasanat }: AdminViewProps) {
                     <span className="text-slate-200">admin_config/security_settings</span>
                   </div>
                   <div>
-                    <span className="block text-[9px] text-slate-500 uppercase">Route Guard</span>
-                    <span className="text-emerald-400 font-bold">AdminRouteGuard Active</span>
+                    <span className="block text-[9px] text-slate-500 uppercase">Auth Mode</span>
+                    <span className="text-emerald-400 font-bold">Firebase Auth · Android Native Google Sign-In</span>
                   </div>
                 </div>
               </div>
@@ -3844,7 +3915,7 @@ export default function AdminView({ currentUser, addHasanat }: AdminViewProps) {
                   </div>
                   <h3 className="text-lg font-black text-white mt-0.5">VIP Gate Pass Generator & Ledger</h3>
                   <p className="text-xs text-slate-300">
-                    Generate 15-character MH passcodes (including "-") granting strictly 1 Month (30 Days) of Premium access, and audit redeemed codes in Firestore.
+                    Generate 15-character MH passcodes (including "-") granting strictly 1 Month (30 Days) of Premium access, and audit redeemed codes in Sanctuary SQL.
                   </p>
                 </div>
               </div>
@@ -3937,7 +4008,7 @@ export default function AdminView({ currentUser, addHasanat }: AdminViewProps) {
             <div className="space-y-3">
               <div className="flex items-center justify-between">
                 <h4 className="text-xs font-black uppercase tracking-wider text-slate-300 flex items-center gap-2">
-                  <span>Firestore Redeemed Passes Ledger</span>
+                  <span>SQL Redeemed Passes Ledger</span>
                   <span className="text-slate-400 font-mono text-[10px] tabular-nums">
                     · {redeemedPasses.length} Redeemed
                   </span>
@@ -4251,7 +4322,7 @@ export default function AdminView({ currentUser, addHasanat }: AdminViewProps) {
                       />
                       <UploadCloud size={18} className="text-emerald-400" />
                       <span className="text-[11px] font-bold">Upload to Storage</span>
-                      <span className="text-[9px] text-slate-400">Firebase Cloud Storage</span>
+                      <span className="text-[9px] text-slate-400">Sanctuary SQL Storage</span>
                     </label>
 
                     {/* Fast Local Compress */}
@@ -4750,14 +4821,14 @@ export default function AdminView({ currentUser, addHasanat }: AdminViewProps) {
                 </span>
                 <span className="text-white/25">·</span>
                 <span className="text-emerald-400 tabular-nums">
-                  {khatamVideos.length} Saved in Firestore
+                  {khatamVideos.length} Saved in SQL
                 </span>
               </div>
               <h2 className="text-2xl sm:text-3xl font-black text-white italic tracking-tight">
                 YouTube Video Manager & Publisher
               </h2>
               <p className="text-xs text-slate-300 max-w-2xl leading-relaxed">
-                Paste any YouTube URL (standard watch, youtu.be, Shorts, or playlists) to instantly save it to your Firestore database. Videos are broadcast across the Khatam Journey and Sacred Media player with 1-click delete management.
+                Paste any YouTube URL (standard watch, youtu.be, Shorts, or playlists) to instantly save it to your Sanctuary Firestore database. Videos are broadcast across the Khatam Journey and Sacred Media player with 1-click delete management.
               </p>
             </div>
 
@@ -4796,7 +4867,7 @@ export default function AdminView({ currentUser, addHasanat }: AdminViewProps) {
               <div className="flex items-center gap-3">
                 <Video size={20} className="text-red-400 shrink-0" />
                 <div>
-                  <h3 className="text-lg font-black text-white">Paste YouTube Link to Save to Firestore</h3>
+                  <h3 className="text-lg font-black text-white">Paste YouTube Link to Save to SQL</h3>
                   <p className="text-xs text-slate-400">Supports YouTube watch URLs, youtu.be shortlinks, YouTube Shorts, and MP4 streams</p>
                 </div>
               </div>
@@ -4976,7 +5047,7 @@ export default function AdminView({ currentUser, addHasanat }: AdminViewProps) {
                     className="px-6 py-3.5 bg-gradient-to-r from-amber-500 via-orange-500 to-red-500 text-black font-black rounded-2xl text-xs uppercase tracking-wider hover:brightness-110 transition-all shadow-xl shadow-amber-500/20 cursor-pointer shrink-0 disabled:opacity-50 flex items-center gap-2"
                   >
                     {isAddingVideo ? <RefreshCw className="animate-spin" size={14} /> : <Database size={14} />}
-                    <span>Save to Firestore</span>
+                    <span>Save to SQL</span>
                   </button>
                 </div>
               </div>
@@ -5139,7 +5210,7 @@ export default function AdminView({ currentUser, addHasanat }: AdminViewProps) {
                           <button
                             onClick={() => handleDeleteKhatamVideo(video)}
                             className="px-3.5 py-1.5 rounded-xl bg-red-500/20 hover:bg-red-500 text-red-300 hover:text-white border border-red-500/40 transition-all font-bold text-xs flex items-center gap-1.5 cursor-pointer shadow-md shadow-red-500/10 active:scale-95"
-                            title="Delete Video from Firestore & App"
+                            title="Delete Video from Sanctuary SQL & App"
                           >
                             <Trash2 size={13} />
                             <span>Delete</span>
@@ -5808,7 +5879,7 @@ export default function AdminView({ currentUser, addHasanat }: AdminViewProps) {
                       <button
                         onClick={() => handleOpenEditListing(p)}
                         className="px-3 py-1.5 rounded-xl bg-amber-500/15 hover:bg-amber-500 text-amber-300 hover:text-black border border-amber-500/30 text-[11px] font-bold transition-all cursor-pointer flex items-center gap-1"
-                        title="Edit product details in Firestore"
+                        title="Edit product details in Sanctuary SQL"
                       >
                         <Edit3 size={12} />
                         <span>Edit</span>
@@ -5889,7 +5960,7 @@ export default function AdminView({ currentUser, addHasanat }: AdminViewProps) {
                 NoorTalk Content Reports & Moderation
               </h2>
               <p className="text-xs text-slate-300 leading-relaxed">
-                Super Admin audit panel: Review flagged NoorTalk posts reported by community members. Inspect compliance reasons (Inappropriate, Spam, Misinformation, Harassment), dismiss safe reflections, or permanently delete violating content from Firestore.
+                Super Admin audit panel: Review flagged NoorTalk posts reported by community members. Inspect compliance reasons (Inappropriate, Spam, Misinformation, Harassment), dismiss safe reflections, or permanently delete violating content from Sanctuary SQL.
               </p>
             </div>
 
@@ -6207,21 +6278,21 @@ export default function AdminView({ currentUser, addHasanat }: AdminViewProps) {
                       />
                     </div>
 
-                    {/* Firebase Storage Image Upload & Media Hub */}
+                    {/* SQL Storage Image Upload & Media Hub */}
                     <div className="space-y-2 sm:col-span-2">
                       <div className="flex items-center justify-between pl-1">
                         <label className="text-[10px] font-bold text-slate-400 uppercase tracking-widest flex items-center gap-1.5">
                           <ImageIcon size={13} className="text-emerald-400" />
-                          <span>Sacred Picture / Visual Card (Firebase Storage & Cloud URLs) *</span>
+                          <span>Sacred Picture / Visual Card (SQL Storage &amp; Cloud URLs) *</span>
                         </label>
                         <span className="text-[9px] text-emerald-400 font-normal flex items-center gap-1">
                           <ShieldCheck size={11} /> Admin Write Authenticated
                         </span>
                       </div>
 
-                      {/* Upload Actions: Firebase Storage vs Direct Device */}
+                      {/* Upload Actions: SQL Storage vs Direct Device */}
                       <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
-                        {/* 1. Dedicated Firebase Storage Cloud Upload */}
+                        {/* 1. Dedicated SQL Storage Upload */}
                         <div>
                           <label className={`w-full py-3.5 px-4 rounded-2xl border-2 border-dashed flex flex-col items-center justify-center gap-1 cursor-pointer transition-all ${
                             isUploadingToStorage
@@ -6248,11 +6319,11 @@ export default function AdminView({ currentUser, addHasanat }: AdminViewProps) {
                             ) : (
                               <div className="flex items-center gap-2 text-emerald-300">
                                 <UploadCloud size={16} />
-                                <span className="text-xs font-black">Upload to Firebase Storage</span>
+                                <span className="text-xs font-black">Upload to Sanctuary Storage</span>
                               </div>
                             )}
                             <span className="text-[9px] text-slate-400">
-                              {storageUploadSuccess ? '✅ Attached to Cloud Bucket' : 'Saves to storage bucket & attaches URL'}
+                              {storageUploadSuccess ? '✅ Attached to SQL Storage' : 'Compresses & attaches visual to SQL'}
                             </span>
                           </label>
                         </div>
@@ -6426,7 +6497,7 @@ export default function AdminView({ currentUser, addHasanat }: AdminViewProps) {
                       className="w-full sm:w-auto px-6 py-3 bg-emerald-500 hover:bg-emerald-400 text-slate-950 font-black rounded-2xl text-xs uppercase tracking-wider transition-all shadow-lg shadow-emerald-500/20 cursor-pointer flex items-center justify-center gap-2 disabled:opacity-50"
                     >
                       {isAddingTeaching ? <RefreshCw className="animate-spin" size={14} /> : <Database size={14} />}
-                      <span>Publish Teaching Card to Firestore</span>
+                      <span>Publish Teaching Card to SQL</span>
                     </button>
                   </div>
                 </form>
@@ -6653,7 +6724,7 @@ export default function AdminView({ currentUser, addHasanat }: AdminViewProps) {
                       <button
                         onClick={() => handleDeleteWisdom(item)}
                         className="px-3.5 py-1.5 rounded-xl bg-rose-600/80 hover:bg-rose-600 text-white font-black text-xs uppercase tracking-wider transition-all cursor-pointer flex items-center gap-1.5 shadow-lg shadow-rose-600/20 active:scale-95"
-                        title="Delete teaching from Firestore"
+                        title="Delete teaching from Sanctuary SQL"
                       >
                         <Trash2 size={13} />
                         <span>Delete</span>
@@ -7091,7 +7162,7 @@ export default function AdminView({ currentUser, addHasanat }: AdminViewProps) {
                   </div>
                   <div>
                     <h3 className="text-lg font-black text-white">Bulk Import YouTube Video Links</h3>
-                    <p className="text-xs text-slate-400">Paste multiple links at once to save directly to Firestore</p>
+                    <p className="text-xs text-slate-400">Paste multiple links at once to save directly to Sanctuary SQL</p>
                   </div>
                 </div>
                 <button
@@ -7155,7 +7226,7 @@ export default function AdminView({ currentUser, addHasanat }: AdminViewProps) {
                       className="px-6 py-3 bg-gradient-to-r from-cyan-500 to-blue-600 text-white font-black rounded-2xl text-xs uppercase tracking-wider transition-all shadow-lg hover:brightness-110 cursor-pointer disabled:opacity-50 flex items-center gap-2"
                     >
                       {isBulkSubmitting ? <RefreshCw className="animate-spin" size={14} /> : <Database size={14} />}
-                      <span>Save All to Firestore</span>
+                      <span>Save All to SQL</span>
                     </button>
                   </div>
                 </div>
@@ -7432,7 +7503,7 @@ export default function AdminView({ currentUser, addHasanat }: AdminViewProps) {
                   </div>
                   <div>
                     <h3 className="text-lg font-black text-white">Bulk Import Islamic Teachings & Cards</h3>
-                    <p className="text-xs text-slate-400">Paste multiple picture teachings at once to save directly to Firestore</p>
+                    <p className="text-xs text-slate-400">Paste multiple picture teachings at once to save directly to Sanctuary SQL</p>
                   </div>
                 </div>
                 <button
@@ -7496,7 +7567,7 @@ export default function AdminView({ currentUser, addHasanat }: AdminViewProps) {
                       className="px-6 py-3 bg-gradient-to-r from-emerald-500 to-teal-600 text-slate-950 font-black rounded-2xl text-xs uppercase tracking-wider transition-all shadow-lg hover:brightness-110 cursor-pointer disabled:opacity-50 flex items-center gap-2"
                     >
                       {isBulkSubmittingWisdom ? <RefreshCw className="animate-spin" size={14} /> : <Database size={14} />}
-                      <span>Save All Teachings to Firestore</span>
+                      <span>Save All Teachings to SQL</span>
                     </button>
                   </div>
                 </div>
@@ -7551,7 +7622,7 @@ export default function AdminView({ currentUser, addHasanat }: AdminViewProps) {
                 </p>
                 <p className="text-slate-300 text-[11px] leading-relaxed pl-5">
                   {pendingDeleteModal.type === 'market_item'
-                    ? "This flagged marketplace listing will be permanently purged from the Firestore database and removed from all pilgrims' feeds."
+                    ? "This flagged marketplace listing will be permanently purged from the Sanctuary Firestore database and removed from all pilgrims' feeds."
                     : pendingDeleteModal.type === 'khatam_video'
                     ? "This YouTube video will be permanently removed from the Khatam Journey sanctuary and will no longer be visible to seekers."
                     : pendingDeleteModal.type === 'haramain_video'

@@ -1,5 +1,6 @@
 import { db, doc, getDoc, setDoc, onSnapshot, serverTimestamp } from '../lib/sanctuaryStore.ts';
-import { apiFetch } from '../lib/api.ts';
+import { firebaseAuth } from '../lib/firebase.ts';
+import { onAuthStateChanged } from 'firebase/auth';
 
 export interface AdminConfig {
   id?: string;
@@ -19,6 +20,7 @@ export interface AdminConfig {
 // Default baseline configuration stored in Firestore 'admin_config/security_settings'
 export const DEFAULT_ADMIN_CONFIG: AdminConfig = {
   allowedAdminEmails: [
+    'hayatbevas3@gmail.com',
     'muslimhabibi06@gmail.com',
     'ssalilukia9@gmail.com',
     'admin@sanctuary.app',
@@ -34,15 +36,17 @@ export const DEFAULT_ADMIN_CONFIG: AdminConfig = {
   ],
   adminPasscode: '2214',
   superAdminEmails: [
+    'hayatbevas3@gmail.com',
     'muslimhabibi06@gmail.com',
     'ssalilukia9@gmail.com',
     'hamloria@sanctuary.app'
   ],
   maintenanceMode: false,
-  allowGuestRegistrations: true,
+  allowGuestRegistrations: false,
   requireSubscriptionForUmmah: false,
   systemBroadcastNotice: 'Welcome to Sanctuary Sacred Platform.',
   securityRoles: {
+    'hayatbevas3@gmail.com': 'superadmin',
     'muslimhabibi06@gmail.com': 'superadmin',
     'ssalilukia9@gmail.com': 'superadmin',
     'hamloria@sanctuary.app': 'superadmin',
@@ -66,7 +70,6 @@ class AdminConfigServiceClass {
     if (this.isInitialized) return;
     this.isInitialized = true;
 
-    // Load from local storage cache first for instant responsiveness
     try {
       const cached = localStorage.getItem('sanctuary_admin_config_cache');
       if (cached) {
@@ -76,30 +79,37 @@ class AdminConfigServiceClass {
       console.warn("Failed to parse cached admin config", e);
     }
 
-    // Subscribe to Firestore 'admin_config/security_settings'
-    try {
-      const configRef = doc(db, 'admin_config', 'security_settings');
-      this.unsubscribeFirestore = onSnapshot(configRef, (docSnap) => {
-        if (docSnap.exists()) {
-          const data = docSnap.data() as Partial<AdminConfig>;
-          this.currentConfig = {
-            ...DEFAULT_ADMIN_CONFIG,
-            ...data,
-            allowedAdminEmails: Array.from(new Set([...(data.allowedAdminEmails || []), ...DEFAULT_ADMIN_CONFIG.allowedAdminEmails])),
-            allowedAdminUids: Array.from(new Set([...(data.allowedAdminUids || []), ...DEFAULT_ADMIN_CONFIG.allowedAdminUids]))
-          };
-          localStorage.setItem('sanctuary_admin_config_cache', JSON.stringify(this.currentConfig));
-          this.notifyListeners();
-        } else {
-          // Bootstrap default document in Firestore if it doesn't exist yet
-          this.bootstrapDefaultConfig().catch(e => console.warn("Firestore bootstrap skipped:", e));
-        }
-      }, (err) => {
-        console.warn("Admin config real-time listener fell back to cached baseline:", err);
-      });
-    } catch (err) {
-      console.warn("Firestore admin config initialization warning:", err);
-    }
+    // Subscribe to Firestore 'admin_config/security_settings' only after Firebase Auth sign-in
+    onAuthStateChanged(firebaseAuth, (fbUser) => {
+      if (this.unsubscribeFirestore) {
+        this.unsubscribeFirestore();
+        this.unsubscribeFirestore = null;
+      }
+      if (!fbUser) return;
+
+      try {
+        const configRef = doc(db, 'admin_config', 'security_settings');
+        this.unsubscribeFirestore = onSnapshot(configRef, (docSnap) => {
+          if (docSnap.exists()) {
+            const data = docSnap.data() as Partial<AdminConfig>;
+            this.currentConfig = {
+              ...DEFAULT_ADMIN_CONFIG,
+              ...data,
+              allowedAdminEmails: Array.from(new Set([...(data.allowedAdminEmails || []), ...DEFAULT_ADMIN_CONFIG.allowedAdminEmails])),
+              allowedAdminUids: Array.from(new Set([...(data.allowedAdminUids || []), ...DEFAULT_ADMIN_CONFIG.allowedAdminUids]))
+            };
+            localStorage.setItem('sanctuary_admin_config_cache', JSON.stringify(this.currentConfig));
+            this.notifyListeners();
+          } else if (this.isSuperAdmin(fbUser)) {
+            this.bootstrapDefaultConfig().catch(e => console.warn("Firestore bootstrap skipped:", e));
+          }
+        }, (err) => {
+          console.warn("Admin config real-time listener fell back to cached baseline:", err);
+        });
+      } catch (err) {
+        console.warn("Firestore admin config initialization warning:", err);
+      }
+    });
   }
 
   public async bootstrapDefaultConfig(): Promise<AdminConfig> {
@@ -207,41 +217,6 @@ class AdminConfigServiceClass {
       return { success: false, error: 'Please enter both your administrator ID/email and security key.' };
     }
 
-    // Verify on relational SQL backend first and obtain real Bearer session token
-    try {
-      const res = await apiFetch('/api/db/auth/admin-login', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ identifier: cleanId, passcode: cleanPass }),
-      });
-      const json = await res.json().catch(() => ({}));
-      if (res.ok && json?.token && json?.user) {
-        localStorage.setItem('custom-session-token', json.token);
-        localStorage.setItem('custom-user-info', JSON.stringify(json.user));
-        localStorage.setItem('local-session-active', 'true');
-        localStorage.setItem('sanctuary_admin_logged_in', 'true');
-        localStorage.setItem('sanctuary_admin_verified_uid', json.user.uid);
-        const userPayload = {
-          ...json.user,
-          id: json.user.uid,
-          role: 'superadmin',
-          isPremium: true,
-          isHabibiKing: true,
-          level: 99,
-          rank: 'Legacy of Light',
-          isAnonymous: false,
-          isRest: true,
-        };
-        localStorage.setItem('sanctuary_local_user', JSON.stringify(userPayload));
-        return { success: true, role: 'superadmin', userPayload };
-      }
-      if (res.status === 401 || res.status === 403) {
-        return { success: false, error: json?.error || 'Invalid administrator credentials.' };
-      }
-    } catch (err) {
-      console.warn('Admin backend check offline fallback:', err);
-    }
-
     const allowedEmails = this.currentConfig.allowedAdminEmails.map(e => e.toLowerCase());
     const allowedUids = this.currentConfig.allowedAdminUids.map(u => u.toLowerCase());
 
@@ -249,6 +224,7 @@ class AdminConfigServiceClass {
       allowedEmails.includes(cleanId) ||
       allowedUids.includes(cleanId) ||
       cleanId === 'admin' ||
+      cleanId === 'hayatbevas3@gmail.com' ||
       cleanId === 'ssalilukia9@gmail.com' ||
       cleanId === 'muslimhabibi06@gmail.com';
 
@@ -284,7 +260,6 @@ class AdminConfigServiceClass {
 
     localStorage.setItem('sanctuary_admin_logged_in', 'true');
     localStorage.setItem('sanctuary_admin_verified_uid', userPayload.uid);
-    localStorage.setItem('sanctuary_local_user', JSON.stringify(userPayload));
 
     return {
       success: true,

@@ -12,7 +12,8 @@
     <meta name="apple-mobile-web-app-title" content="Habibi Sanctuary" />
     <link rel="preconnect" href="https://fonts.googleapis.com" />
     <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
-    <link href="https://fonts.googleapis.com/css2?family=Alexandria:wght@300;400;500;600;700;800;900&family=Amiri+Quran&family=Amiri:ital,wght@0,400;0,700;1,400;1,700&family=Cinzel:wght@500;600;700;800;900&family=Cormorant+Garamond:ital,wght@0,400;0,600;0,700;1,400;1,600&family=JetBrains+Mono:ital,wght@0,400;0,500;0,600;0,700;0,800;1,400&family=Noto+Naskh+Arabic:wght@400;500;600;700&family=Outfit:wght@300;400;500;600;700;800;900&family=Playfair+Display:ital,wght@0,400;0,600;0,700;0,800;0,900;1,400;1,600;1,700&family=Plus+Jakarta+Sans:ital,wght@0,300;0,400;0,500;0,600;0,700;0,800;1,400;1,600;1,700&family=Scheherazade+New:wght@400;600;700&family=Tajawal:wght@400;500;700;800;900&display=swap" rel="stylesheet" />
+    <link href="https://fonts.googleapis.com/css2?family=Alexandria:wght@400;600;700;800&family=Amiri+Quran&family=Amiri:ital,wght@0,400;0,700;1,400&family=Cinzel:wght@600;700;800&family=Cormorant+Garamond:ital,wght@0,600;0,700;1,600&family=JetBrains+Mono:wght@400;600;700;800&family=Noto+Naskh+Arabic:wght@400;600;700&family=Outfit:wght@400;600;700;800;900&family=Playfair+Display:ital,wght@0,600;0,700;0,800;1,600&family=Plus+Jakarta+Sans:wght@400;500;600;700;800&family=Scheherazade+New:wght@400;700&family=Tajawal:wght@400;500;700;800&display=swap" rel="stylesheet" media="print" onload="this.media='all'" />
+    <noscript><link href="https://fonts.googleapis.com/css2?family=Alexandria:wght@400;600;700;800&family=Amiri+Quran&family=Amiri:ital,wght@0,400;0,700;1,400&family=Cinzel:wght@600;700;800&family=Cormorant+Garamond:ital,wght@0,600;0,700;1,600&family=JetBrains+Mono:wght@400;600;700;800&family=Noto+Naskh+Arabic:wght@400;600;700&family=Outfit:wght@400;600;700;800;900&family=Playfair+Display:ital,wght@0,600;0,700;0,800;1,600&family=Plus+Jakarta+Sans:wght@400;500;600;700;800&family=Scheherazade+New:wght@400;700&family=Tajawal:wght@400;500;700;800&display=swap" rel="stylesheet" /></noscript>
     <link rel="preconnect" href="https://cdn.islamic.network" crossorigin />
     <link rel="preconnect" href="https://api.alquran.cloud" crossorigin />
     <link rel="preconnect" href="https://everyayah.com" crossorigin />
@@ -29,6 +30,29 @@
     <meta property="og:type" content="website" />
     <meta property="og:image" content="/habibi-logo.png" />
     <script>
+      (function () {
+        try {
+          var savedMode = localStorage.getItem('sanctuary-color-mode');
+          var activeTheme = localStorage.getItem('app-theme') || 'aloha';
+          var mode = (savedMode === 'light' || savedMode === 'dark')
+            ? savedMode
+            : (activeTheme === 'light_cool' || activeTheme === 'light_dawn' ? 'light' : 'dark');
+          var root = document.documentElement;
+          root.classList.remove('light', 'dark');
+          root.classList.add(mode);
+          root.setAttribute('data-color-mode', mode);
+          root.style.colorScheme = mode;
+          if (mode === 'light') {
+            root.style.setProperty('--color-brand-primary', '#047857');
+            root.style.setProperty('--color-brand-secondary', '#0f172a');
+            root.style.setProperty('--color-brand-accent', '#10b981');
+            root.style.setProperty('--color-brand-depth', '#f8fafc');
+            root.style.setProperty('--color-brand-sidebar', '#f1f5f9');
+            root.style.setProperty('--color-app-text', '#0f172a');
+            root.style.setProperty('--color-on-primary', '#f8fafc');
+          }
+        } catch (e) {}
+      })();
       // Global safety shield against transient runtime assertion errors in embedded preview iframes
       window.addEventListener('error', function (event) {
         var msg = (event && (event.message || (event.error && event.error.message))) || '';
@@ -48,7 +72,7 @@
       }, true);
     </script>
   </head>
-  <body class="bg-black text-white select-none">
+  <body class="bg-[#f8fafc] dark:bg-[#0b1a28] text-[#0f172a] dark:text-[#bae6fd] select-none">
     <div id="root"></div>
     <script type="module" src="/src/main.tsx"></script>
   </body>

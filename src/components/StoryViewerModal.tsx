@@ -19,9 +19,9 @@ import {
   arrayUnion,
   db
 } from '../lib/sanctuaryStore.ts';
-import { restDbClient } from '../lib/restDbClient.ts';
 import { UserStory, StoryComment } from '../types.ts';
 import { AdminConfigService } from '../services/adminConfigService.ts';
+import { auth, onAuthStateChanged } from '../lib/sanctuaryAuth.ts';
 
 const playHapticAudio = (type: 'like' | 'publish' | 'swipe' | 'send') => {
   try {
@@ -183,61 +183,69 @@ export const StoryViewerModal: React.FC<StoryViewerModalProps> = ({
       setComments([]);
     }
 
-    // 2. REST comments fetch (works for all users including REST/APK sessions)
-    restDbClient.getStoryComments(storyId).then((restList) => {
-      if (isMounted && Array.isArray(restList) && restList.length > 0) {
-        mergeAndSetComments(restList);
-      }
-    }).catch(() => {});
-
-    // 3. Real-time Firestore onSnapshot listener for comments & parent story stats
+    // Real-time Firestore onSnapshot listener for comments & parent story stats (auth-gated)
     let unsubComments: (() => void) | null = null;
     let unsubStoryDoc: (() => void) | null = null;
 
-    try {
-      const commentsCollRef = collection(db, 'stories', storyId, 'comments');
-      const q = query(commentsCollRef, orderBy('createdAt', 'asc'));
+    const unsubAuth = onAuthStateChanged(auth, (fbUser) => {
+      if (unsubComments) {
+        unsubComments();
+        unsubComments = null;
+      }
+      if (unsubStoryDoc) {
+        unsubStoryDoc();
+        unsubStoryDoc = null;
+      }
+      if (!fbUser || !isMounted) return;
 
-      unsubComments = onSnapshot(q, (snapshot) => {
-        const fetched: StoryComment[] = [];
-        snapshot.forEach((docSnap) => {
-          const data = docSnap.data();
-          fetched.push({
-            id: docSnap.id,
-            storyId,
-            userId: data.userId || 'anonymous',
-            userName: data.userName || 'Muslim Seeker',
-            userAvatar: data.userAvatar || undefined,
-            userRole: data.userRole || undefined,
-            text: data.text || '',
-            createdAt: data.createdAt ? (data.createdAt.toDate ? data.createdAt.toDate().toISOString() : data.createdAt) : new Date().toISOString(),
-            likesCount: data.likesCount || 0,
-            likedBy: data.likedBy || []
+      try {
+        const commentsCollRef = collection(db, 'stories', storyId, 'comments');
+        const q = query(commentsCollRef, orderBy('createdAt', 'asc'));
+
+        unsubComments = onSnapshot(q, (snapshot) => {
+          const fetched: StoryComment[] = [];
+          snapshot.forEach((docSnap) => {
+            const data = docSnap.data();
+            fetched.push({
+              id: docSnap.id,
+              storyId,
+              userId: data.userId || 'anonymous',
+              userName: data.userName || 'Muslim Seeker',
+              userAvatar: data.userAvatar || undefined,
+              userRole: data.userRole || undefined,
+              text: data.text || '',
+              createdAt: data.createdAt ? (data.createdAt.toDate ? data.createdAt.toDate().toISOString() : data.createdAt) : new Date().toISOString(),
+              likesCount: data.likesCount || 0,
+              likedBy: data.likedBy || []
+            });
           });
+          mergeAndSetComments(fetched);
+        }, (err) => {
+          console.warn("Real-time story comments listener warning:", err);
         });
-        mergeAndSetComments(fetched);
-      }, (err) => {
-        console.warn("Real-time story comments listener warning:", err);
-      });
 
-      unsubStoryDoc = onSnapshot(doc(db, 'stories', storyId), (docSnap) => {
-        if (!isMounted || !docSnap.exists()) return;
-        const d = docSnap.data();
-        if (typeof d.viewsCount === 'number') {
-          setLocalViewsCount(prev => ({ ...prev, [storyId]: Math.max(prev[storyId] || 0, d.viewsCount) }));
-        }
-        if (typeof d.likesCount === 'number') {
-          setLocalLikesCount(prev => ({ ...prev, [storyId]: d.likesCount }));
-        }
-      }, () => {});
-    } catch (err) {
-      console.warn("Failed to subscribe to story comments sub-collection:", err);
-    }
+        unsubStoryDoc = onSnapshot(doc(db, 'stories', storyId), (docSnap) => {
+          if (!isMounted || !docSnap.exists()) return;
+          const d = docSnap.data();
+          const resolvedViews = typeof d.views === 'number' ? d.views : d.viewsCount;
+          const resolvedLikes = typeof d.likes === 'number' ? d.likes : d.likesCount;
+          if (typeof resolvedViews === 'number') {
+            setLocalViewsCount(prev => ({ ...prev, [storyId]: Math.max(prev[storyId] || 0, resolvedViews) }));
+          }
+          if (typeof resolvedLikes === 'number') {
+            setLocalLikesCount(prev => ({ ...prev, [storyId]: resolvedLikes }));
+          }
+        }, () => {});
+      } catch (err) {
+        console.warn("Failed to subscribe to story comments sub-collection:", err);
+      }
+    });
 
     return () => {
       isMounted = false;
       if (unsubComments) unsubComments();
       if (unsubStoryDoc) unsubStoryDoc();
+      unsubAuth();
     };
   }, [isOpen, currentStory?.id]);
 
@@ -277,12 +285,10 @@ export const StoryViewerModal: React.FC<StoryViewerModalProps> = ({
     setLocalViewsCount(prev => ({ ...prev, [storyId]: nextCount }));
     if (onStoryViewed) onStoryViewed(storyId, nextCount, viewerId);
 
-    // Sync view increment to REST + Firestore
-    restDbClient.recordStoryView(storyId, viewerId).catch(() => {});
-    if (!currentUser?.isRest) {
+    // Sync view increment to Firestore
+    if (currentUser?.uid) {
       updateDoc(doc(db, 'stories', storyId), {
-        viewsCount: increment(1),
-        viewedBy: arrayUnion(viewerId)
+        views: increment(1)
       }).catch(() => {});
     }
   }, [currentStory?.id, isOpen, currentUser?.uid]);
@@ -493,39 +499,22 @@ export const StoryViewerModal: React.FC<StoryViewerModalProps> = ({
       localStorage.setItem(cacheKey, JSON.stringify(list));
     } catch {}
 
-    // Synchronize to both REST & Firestore Sub-Collection with unified ID so all users see comments
+    // Save to Firestore sub-collection when authenticated
     try {
-      restDbClient.addStoryComment(currentStory.id, {
-        id: unifiedCommentId,
-        text: textToSend,
-        userId: newCommentObj.userId,
-        userName: newCommentObj.userName,
-        userAvatar: newCommentObj.userAvatar,
-        userRole: newCommentObj.userRole
-      }).catch(() => {});
-
-      if (!currentUser?.isRest) {
+      if (auth.currentUser) {
         const commentDocRef = doc(db, 'stories', currentStory.id, 'comments', unifiedCommentId);
         await setDoc(commentDocRef, {
-          storyId: currentStory.id,
-          userId: newCommentObj.userId,
+          userId: auth.currentUser.uid,
           userName: newCommentObj.userName,
-          userAvatar: newCommentObj.userAvatar || null,
-          userRole: newCommentObj.userRole || null,
+          userPhoto: newCommentObj.userAvatar || '',
           text: textToSend,
           createdAt: serverTimestamp(),
-          likesCount: 0
+          likes: 0,
+          likedBy: []
         });
-
-        try {
-          const storyDocRef = doc(db, 'stories', currentStory.id);
-          await updateDoc(storyDocRef, {
-            commentsCount: increment(1)
-          });
-        } catch {}
       }
     } catch (err) {
-      console.warn("Firestore story comment write fallback:", err);
+      console.warn("Firestore story comment write notice:", err);
     } finally {
       setIsSubmittingComment(false);
     }
@@ -547,7 +536,7 @@ export const StoryViewerModal: React.FC<StoryViewerModalProps> = ({
     } catch {}
 
     try {
-      if (!commentId.startsWith('local_')) {
+      if (auth.currentUser && !commentId.startsWith('local_')) {
         const commentDocRef = doc(db, 'stories', currentStory.id, 'comments', commentId);
         await deleteDoc(commentDocRef);
         
@@ -586,6 +575,7 @@ export const StoryViewerModal: React.FC<StoryViewerModalProps> = ({
 
         {/* Story Card Container */}
         <div 
+          data-keep-dark="true"
           className="relative w-full h-full sm:h-[92vh] sm:max-w-md sm:rounded-[2.8rem] overflow-hidden bg-slate-950 shadow-2xl border border-white/10 flex flex-col justify-between z-10"
           onMouseDown={() => !isCommentsDrawerOpen && setIsPaused(true)}
           onMouseUp={() => !isCommentsDrawerOpen && setIsPaused(false)}

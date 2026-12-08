@@ -29,10 +29,15 @@
 		"androidScheme": "https",
 		"cleartext": true,
 		"allowNavigation": [
-			"ais-pre-wms7uvdvyzhfoypi56tzu5-1027205347352.europe-west2.run.app",
-			"ais-dev-wms7uvdvyzhfoypi56tzu5-1027205347352.europe-west2.run.app",
+			"ais-pre-76pavphwwrsnvxct7fkfit-271069005357.europe-west3.run.app",
+			"ais-dev-76pavphwwrsnvxct7fkfit-271069005357.europe-west3.run.app",
 			"*.run.app",
-			"dulcet-taffy-dd152b.netlify.app"
+			"habibi-hub.netlify.app",
+			"*.netlify.app",
+			"accounts.google.com",
+			"*.firebaseapp.com",
+			"*.googleapis.com",
+			"*.gstatic.com"
 		]
 	}
 }

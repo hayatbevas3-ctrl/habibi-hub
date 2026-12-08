@@ -35,7 +35,6 @@ import {
 } from 'lucide-react';
 import { motion, AnimatePresence } from 'motion/react';
 import { handleFirestoreError, OperationType } from '../lib/utils';
-import { restDbClient } from '../lib/restDbClient.ts';
 import CoinShopModal, { getStoredCoins } from './CoinShopModal';
 import islamicGeometryBg from '../assets/images/resource_islamic_geometry_1795771957337.jpg';
 
@@ -82,29 +81,11 @@ export default function LeaderboardView({
   const isUserInTopList = currentUserRank > 0;
 
   useEffect(() => {
-    let isCancelled = false;
-    setIsLoading(true);
-
-    const loadSqlLeaderboard = async () => {
-      try {
-        const sqlUsers = await restDbClient.getLeaderboard(50);
-        if (!isCancelled) {
-          setUsers(sqlUsers);
-          setIsLoading(false);
-        }
-      } catch {
-        if (!isCancelled) setIsLoading(false);
-      }
-    };
-
-    if (!currentUser || currentUser.uid.startsWith('local_') || currentUser.uid.startsWith('rest_') || currentUser.uid.startsWith('guest_') || restDbClient.isLoggedIn()) {
-      loadSqlLeaderboard();
-      const interval = setInterval(loadSqlLeaderboard, 15000);
-      return () => {
-        isCancelled = true;
-        clearInterval(interval);
-      };
+    if (!currentUser?.uid) {
+      setIsLoading(false);
+      return;
     }
+    setIsLoading(true);
 
     const q = query(
       collection(db, 'users'),
@@ -114,23 +95,17 @@ export default function LeaderboardView({
 
     const unsubscribe = onSnapshot(q, (snapshot) => {
       const usersData: LeaderboardUser[] = [];
-      snapshot.forEach((doc) => {
-        usersData.push({ ...doc.data() as LeaderboardUser, uid: doc.id });
+      snapshot.forEach((docSnap) => {
+        usersData.push({ ...docSnap.data() as LeaderboardUser, uid: docSnap.id });
       });
-      if (usersData.length === 0) {
-        loadSqlLeaderboard();
-      } else if (!isCancelled) {
-        setUsers(usersData);
-        setIsLoading(false);
-      }
-    }, () => {
-      loadSqlLeaderboard();
+      setUsers(usersData);
+      setIsLoading(false);
+    }, (error) => {
+      setIsLoading(false);
+      handleFirestoreError(error, OperationType.LIST, 'users');
     });
 
-    return () => {
-      isCancelled = true;
-      unsubscribe();
-    };
+    return () => unsubscribe();
   }, [currentUser?.uid]);
 
   const filteredUsers = users.filter(u => 

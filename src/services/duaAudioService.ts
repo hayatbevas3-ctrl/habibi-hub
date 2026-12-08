@@ -33,7 +33,7 @@ export const DUA_RECITERS: DuaReciter[] = [
     voiceLang: 'ar-SA',
     rate: 0.9,
     pitch: 1.0,
-    sampleAudio: 'https://cdn.islamic.network/quran/audio/128/ar.alafasy/1.mp3'
+    sampleAudio: 'https://everyayah.com/data/Alafasy_128kbps/001001.mp3'
   },
   {
     id: 'sudais',
@@ -44,7 +44,7 @@ export const DUA_RECITERS: DuaReciter[] = [
     voiceLang: 'ar-SA',
     rate: 0.95,
     pitch: 1.05,
-    sampleAudio: 'https://cdn.islamic.network/quran/audio/128/ar.abdurrahmaansudais/1.mp3'
+    sampleAudio: 'https://everyayah.com/data/Abdurrahmaan_As-Sudais_192kbps/001001.mp3'
   },
   {
     id: 'muaiqly',
@@ -55,7 +55,7 @@ export const DUA_RECITERS: DuaReciter[] = [
     voiceLang: 'ar-SA',
     rate: 0.88,
     pitch: 0.95,
-    sampleAudio: 'https://cdn.islamic.network/quran/audio/128/ar.mahermuaiqly/1.mp3'
+    sampleAudio: 'https://everyayah.com/data/MaherAlMuaiqly128kbps/001001.mp3'
   },
   {
     id: 'ghamdi',
@@ -66,7 +66,7 @@ export const DUA_RECITERS: DuaReciter[] = [
     voiceLang: 'ar-SA',
     rate: 0.92,
     pitch: 1.0,
-    sampleAudio: 'https://cdn.islamic.network/quran/audio/128/ar.saoodshuraym/1.mp3'
+    sampleAudio: 'https://everyayah.com/data/Ghamadi_40kbps/001001.mp3'
   },
   {
     id: 'ibn_bashiir',

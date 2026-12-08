@@ -538,7 +538,7 @@ export default function KhatamJourneyView({
       setNewVideoDuration('');
       setNewVideoJuz('');
       setNewVideoFeatured(false);
-      showToast(`Broadcasted & created announcement for "${titleToUse}" in Firestore! Tap to watch anytime.`);
+      showToast(`Broadcasted & created announcement for "${titleToUse}" in Sanctuary SQL! Tap to watch anytime.`);
     } else {
       showToast(res.error || "Failed to broadcast video.");
     }
@@ -917,7 +917,7 @@ export default function KhatamJourneyView({
                           {isAddingVideo ? (
                             <>
                               <RefreshCw size={14} className="animate-spin" />
-                              <span>Broadcasting to Firestore...</span>
+                              <span>Broadcasting to Sanctuary SQL...</span>
                             </>
                           ) : (
                             <>
@@ -1075,7 +1075,7 @@ export default function KhatamJourneyView({
                     >
                       {/* Left: Thumbnail & Badges */}
                       <div className="flex flex-col sm:flex-row sm:items-center gap-3.5 sm:gap-4 w-full lg:w-auto flex-1 min-w-0">
-                        <div className="relative w-full sm:w-40 md:w-44 aspect-video rounded-2xl overflow-hidden bg-gradient-to-br from-emerald-950 via-slate-900 to-amber-950/60 shrink-0 border border-white/10 flex items-center justify-center">
+                        <div data-keep-dark="true" className="relative w-full sm:w-40 md:w-44 aspect-video rounded-2xl overflow-hidden bg-gradient-to-br from-emerald-950 via-slate-900 to-amber-950/60 shrink-0 border border-white/10 flex items-center justify-center">
                           {video.thumbnailUrl ? (
                             <img
                               src={video.thumbnailUrl}
@@ -1320,7 +1320,7 @@ export default function KhatamJourneyView({
                           : 'bg-gradient-to-br from-brand-sidebar/80 via-[#081b28]/75 to-brand-depth/90 border-white/10 hover:border-amber-400/35'
                       }`}
                     >
-                      <div className="relative aspect-video w-full rounded-2xl bg-gradient-to-br from-emerald-950 via-slate-900 to-amber-950/60 overflow-hidden flex items-center justify-center">
+                      <div data-keep-dark="true" className="relative aspect-video w-full rounded-2xl bg-gradient-to-br from-emerald-950 via-slate-900 to-amber-950/60 overflow-hidden flex items-center justify-center">
                         {video.thumbnailUrl ? (
                           <img
                             src={video.thumbnailUrl}
@@ -1876,6 +1876,7 @@ export default function KhatamJourneyView({
             onClick={handleCloseViewer}
           >
             <motion.div
+              data-keep-dark="true"
               initial={{ opacity: 0, y: 24 }}
               animate={{ opacity: 1, y: 0 }}
               exit={{ opacity: 0, y: 24 }}
@@ -2052,7 +2053,7 @@ export default function KhatamJourneyView({
                       className={`min-h-[40px] px-3.5 py-2 rounded-full text-xs font-black transition-all flex items-center gap-1.5 cursor-pointer shrink-0 ${
                         watchedVideoIds.includes(activeVideo.id)
                           ? 'bg-emerald-500/20 text-emerald-300 border border-emerald-500/30'
-                          : 'bg-brand-primary text-brand-depth hover:brightness-110 shadow-md shadow-brand-primary/20'
+                          : 'bg-brand-primary text-on-primary hover:brightness-110 shadow-md shadow-brand-primary/20'
                       }`}
                     >
                       {watchedVideoIds.includes(activeVideo.id) ? (
@@ -2404,7 +2405,7 @@ export default function KhatamJourneyView({
                               onClick={() => setActiveVideo(nextVid)}
                               className="w-full flex items-start gap-3 p-2 rounded-2xl bg-white/[0.03] hover:bg-white/[0.08] border border-white/5 hover:border-brand-primary/35 transition-all text-left cursor-pointer group"
                             >
-                              <div className="relative w-32 sm:w-36 aspect-video rounded-xl overflow-hidden bg-slate-900 shrink-0 border border-white/10">
+                              <div data-keep-dark="true" className="relative w-32 sm:w-36 aspect-video rounded-xl overflow-hidden bg-slate-900 shrink-0 border border-white/10">
                                 {nextVid.thumbnailUrl ? (
                                   <img
                                     src={nextVid.thumbnailUrl}

@@ -209,25 +209,45 @@ export function calculateFastingProgress(
  * Calculates the Last Third of the Night (Tahajjud)
  * Based on Maghrib time and Fajr time of the next morning.
  */
-export function calculateTahajjudTimings(maghribTimeStr?: string, fajrTimeStr?: string): TahajjudTiming {
-  const now = new Date();
+export function calculateTahajjudTimings(
+  maghribTimeStr?: string,
+  fajrTimeStr?: string,
+  referenceDate?: Date
+): TahajjudTiming {
+  const now = referenceDate ? new Date(referenceDate.getTime()) : new Date();
   
   // Default fallbacks if prayer times not yet loaded
   const mStr = maghribTimeStr || '18:30';
   const fStr = fajrTimeStr || '05:15';
 
-  const [mHours, mMins] = mStr.split(':').map(Number);
-  const [fHours, fMins] = fStr.split(':').map(Number);
+  const [rawMH, rawMM] = mStr.split(':').map(Number);
+  const [rawFH, rawFM] = fStr.split(':').map(Number);
+  const mHours = Number.isFinite(rawMH) ? rawMH : 18;
+  const mMins = Number.isFinite(rawMM) ? rawMM : 30;
+  const fHours = Number.isFinite(rawFH) ? rawFH : 5;
+  const fMins = Number.isFinite(rawFM) ? rawFM : 15;
 
-  // Today's Maghrib
-  const maghribDate = new Date(now);
-  maghribDate.setHours(mHours, mMins, 0, 0);
+  const todayFajr = new Date(now);
+  todayFajr.setHours(fHours, fMins, 0, 0);
 
-  // Tomorrow's Fajr
-  const fajrDate = new Date(now);
-  fajrDate.setHours(fHours, fMins, 0, 0);
-  if (fajrDate <= maghribDate) {
-    fajrDate.setDate(fajrDate.getDate() + 1);
+  let maghribDate: Date;
+  let fajrDate: Date;
+
+  if (now.getTime() < todayFajr.getTime()) {
+    // Between midnight and today's Fajr: active night started at yesterday's Maghrib
+    maghribDate = new Date(now);
+    maghribDate.setDate(maghribDate.getDate() - 1);
+    maghribDate.setHours(mHours, mMins, 0, 0);
+    fajrDate = todayFajr;
+  } else {
+    // Daytime or evening: upcoming night begins at today's Maghrib and ends at tomorrow's Fajr
+    maghribDate = new Date(now);
+    maghribDate.setHours(mHours, mMins, 0, 0);
+    fajrDate = new Date(now);
+    fajrDate.setHours(fHours, fMins, 0, 0);
+    if (fajrDate.getTime() <= maghribDate.getTime()) {
+      fajrDate.setDate(fajrDate.getDate() + 1);
+    }
   }
 
   // Total night duration in milliseconds

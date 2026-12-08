@@ -126,7 +126,7 @@ class SanctuaryDatabase {
     const dbUrl = (process.env.DATABASE_URL || '').trim();
     this.sqlitePath = path.join(process.cwd(), '.data', 'sanctuary.db');
 
-    if (dbUrl) {
+    if (dbUrl && !/^(mysql2?|tidb):\/\//i.test(dbUrl)) {
       this.engine = 'postgresql';
       const useSsl = process.env.DATABASE_SSL !== 'false';
       this.pgPool = new Pool({
@@ -162,6 +162,11 @@ class SanctuaryDatabase {
   }
 
   getSqlitePath(): string {
+    return this.sqlitePath;
+  }
+
+  getStorageSummary(): string {
+    if (this.engine === 'postgresql') return 'Managed PostgreSQL (DATABASE_URL)';
     return this.sqlitePath;
   }
 
@@ -527,7 +532,7 @@ class SanctuaryDatabase {
     }
   }
 
-  private async queryAll<T = any>(pgSql: string, sqliteSql: string, params: any[] = []): Promise<T[]> {
+  private async queryAll<T = any>(pgSql: string, sqliteSql: string, params: any[] = [], _legacySql?: string): Promise<T[]> {
     await this.ensureInitialized();
     if (this.engine === 'postgresql' && this.pgPool) {
       const res = await this.pgPool.query(pgSql, params);
@@ -540,12 +545,12 @@ class SanctuaryDatabase {
     return [];
   }
 
-  private async queryOne<T = any>(pgSql: string, sqliteSql: string, params: any[] = []): Promise<T | null> {
+  private async queryOne<T = any>(pgSql: string, sqliteSql: string, params: any[] = [], _legacySql?: string): Promise<T | null> {
     const rows = await this.queryAll<T>(pgSql, sqliteSql, params);
     return rows.length > 0 ? rows[0] : null;
   }
 
-  private async execute(pgSql: string, sqliteSql: string, params: any[] = []): Promise<void> {
+  private async execute(pgSql: string, sqliteSql: string, params: any[] = [], _legacySql?: string): Promise<void> {
     await this.ensureInitialized();
     if (this.engine === 'postgresql' && this.pgPool) {
       await this.pgPool.query(pgSql, params);
@@ -621,10 +626,10 @@ class SanctuaryDatabase {
     const role = params.role || 'user';
 
     await this.execute(
-      `INSERT INTO users (uid, email, password_hash, display_name, photo_url, role, hasanat, streak, verses_read, dua_count, bookmarks_json, is_premium, subscription_tier, onboarding_completed, created_at, last_seen)
-       VALUES ($1, $2, $3, $4, $5, $6, 0, 1, 0, 0, '[]', FALSE, 'free', TRUE, $7, $8)`,
-      `INSERT INTO users (uid, email, password_hash, display_name, photo_url, role, hasanat, streak, verses_read, dua_count, bookmarks_json, is_premium, subscription_tier, onboarding_completed, created_at, last_seen)
-       VALUES (?, ?, ?, ?, ?, ?, 0, 1, 0, 0, '[]', 0, 'free', 1, ?, ?)`,
+      `INSERT INTO users (uid, email, password_hash, display_name, photo_url, bio, role, hasanat, streak, verses_read, dua_count, bookmarks_json, is_premium, subscription_tier, onboarding_completed, created_at, last_seen)
+       VALUES ($1, $2, $3, $4, $5, '', $6, 0, 1, 0, 0, '[]', FALSE, 'free', TRUE, $7, $8)`,
+      `INSERT INTO users (uid, email, password_hash, display_name, photo_url, bio, role, hasanat, streak, verses_read, dua_count, bookmarks_json, is_premium, subscription_tier, onboarding_completed, created_at, last_seen)
+       VALUES (?, ?, ?, ?, ?, '', ?, 0, 1, 0, 0, '[]', 0, 'free', 1, ?, ?)`,
       [params.uid, cleanEmail, passwordHash, params.displayName.trim(), photoURL, role, now, now]
     );
 
@@ -696,7 +701,9 @@ class SanctuaryDatabase {
     const nextBookmarks = Array.isArray(patch.bookmarks) ? patch.bookmarks : existing.bookmarks;
     const nextBio = typeof patch.bio === 'string' ? patch.bio.slice(0, 1000) : existing.bio;
     const nextDisplayName = typeof patch.displayName === 'string' && patch.displayName.trim() ? patch.displayName.trim().slice(0, 120) : existing.displayName;
-    const nextPhoto = typeof patch.photoURL === 'string' && patch.photoURL.trim() ? patch.photoURL : existing.photoURL;
+    const nextPhoto = typeof patch.photoURL === 'string'
+      ? (patch.photoURL.trim() ? patch.photoURL.trim() : `https://api.dicebear.com/7.x/avataaars/svg?seed=${uid}`)
+      : existing.photoURL;
     const nextIsPremium = typeof patch.isPremium === 'boolean' ? patch.isPremium : existing.isPremium;
     const nextTier = typeof patch.subscriptionTier === 'string' ? patch.subscriptionTier : existing.subscriptionTier;
     const nextExpires = patch.premiumExpiresAt !== undefined ? patch.premiumExpiresAt : existing.premiumExpiresAt;
@@ -1082,7 +1089,25 @@ class SanctuaryDatabase {
         this.engine === 'postgresql' ? flaggedBool : flaggedBool ? 1 : 0,
         this.engine === 'postgresql' ? approvedBool : approvedBool ? 1 : 0,
         createdAtMs,
-      ]
+      ],
+      `INSERT INTO posts (id, user_id, author_name, content, caption, category, privacy, bg_style, image, poll_json, support_count, reconsider_count, views_count, user_votes_json, comments_json, is_flagged, approved, created_at)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+       ON DUPLICATE KEY UPDATE
+         author_name = VALUES(author_name),
+         content = VALUES(content),
+         caption = VALUES(caption),
+         category = VALUES(category),
+         privacy = VALUES(privacy),
+         bg_style = VALUES(bg_style),
+         image = VALUES(image),
+         poll_json = VALUES(poll_json),
+         support_count = VALUES(support_count),
+         reconsider_count = VALUES(reconsider_count),
+         views_count = VALUES(views_count),
+         user_votes_json = VALUES(user_votes_json),
+         comments_json = VALUES(comments_json),
+         is_flagged = VALUES(is_flagged),
+         approved = VALUES(approved)`
     );
     return this.getPostById(postId);
   }
@@ -1246,7 +1271,20 @@ class SanctuaryDatabase {
         likedByJson,
         viewedByJson,
         now,
-      ]
+      ],
+      `INSERT INTO stories (id, user_id, user_name, user_avatar, user_role, media_url, caption, ring_style, category, ayah_ref, likes_count, views_count, comments_count, liked_by_json, viewed_by_json, created_at)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+       ON DUPLICATE KEY UPDATE
+         caption = VALUES(caption),
+         media_url = VALUES(media_url),
+         ring_style = VALUES(ring_style),
+         category = VALUES(category),
+         ayah_ref = VALUES(ayah_ref),
+         likes_count = VALUES(likes_count),
+         views_count = VALUES(views_count),
+         comments_count = VALUES(comments_count),
+         liked_by_json = VALUES(liked_by_json),
+         viewed_by_json = VALUES(viewed_by_json)`
     );
     const row = await this.queryOne('SELECT * FROM stories WHERE id = $1', 'SELECT * FROM stories WHERE id = ?', [story.id]);
     return this.mapStoryRow(row);
@@ -1346,7 +1384,9 @@ class SanctuaryDatabase {
         comment.userRole,
         comment.text,
         now,
-      ]
+      ],
+      `INSERT IGNORE INTO story_comments (id, story_id, user_id, user_name, user_avatar, user_role, text, likes_count, created_at)
+       VALUES (?, ?, ?, ?, ?, ?, ?, 0, ?)`
     );
     await this.execute(
       'UPDATE stories SET comments_count = comments_count + 1 WHERE id = $1',
@@ -1421,7 +1461,10 @@ class SanctuaryDatabase {
         room.createdBy,
         lastMessage,
         now,
-      ]
+      ],
+      `INSERT INTO chat_rooms (id, title, category, room_type, is_business, participants_json, created_by, last_message, updated_at)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+       ON DUPLICATE KEY UPDATE updated_at = VALUES(updated_at)`
     );
 
     return {
@@ -1452,7 +1495,7 @@ class SanctuaryDatabase {
        ) sub ORDER BY created_at ASC`,
       `SELECT * FROM (
          SELECT * FROM chat_messages WHERE room_id = ? ORDER BY created_at DESC LIMIT ?
-       ) ORDER BY created_at ASC`,
+       ) AS sub ORDER BY created_at ASC`,
       [roomId, safeLimit]
     );
     return rows.map((r) => ({
@@ -1576,7 +1619,9 @@ class SanctuaryDatabase {
        ON CONFLICT (id) DO UPDATE SET data_json = EXCLUDED.data_json, updated_at = EXCLUDED.updated_at`,
       `INSERT INTO khatam_videos (id, data_json, updated_at) VALUES (?, ?, ?)
        ON CONFLICT (id) DO UPDATE SET data_json = excluded.data_json, updated_at = excluded.updated_at`,
-      [videoId, JSON.stringify(merged), now]
+      [videoId, JSON.stringify(merged), now],
+      `INSERT INTO khatam_videos (id, data_json, updated_at) VALUES (?, ?, ?)
+       ON DUPLICATE KEY UPDATE data_json = VALUES(data_json), updated_at = VALUES(updated_at)`
     );
 
     return merged;
@@ -1642,7 +1687,9 @@ class SanctuaryDatabase {
        ON CONFLICT (collection_name, doc_id) DO UPDATE SET data_json = EXCLUDED.data_json, updated_at = EXCLUDED.updated_at`,
       `INSERT INTO app_kv_records (collection_name, doc_id, data_json, updated_at) VALUES (?, ?, ?, ?)
        ON CONFLICT (collection_name, doc_id) DO UPDATE SET data_json = excluded.data_json, updated_at = excluded.updated_at`,
-      [collectionName, docId, JSON.stringify(data), now]
+      [collectionName, docId, JSON.stringify(data), now],
+      `INSERT INTO app_kv_records (collection_name, doc_id, data_json, updated_at) VALUES (?, ?, ?, ?)
+       ON DUPLICATE KEY UPDATE data_json = VALUES(data_json), updated_at = VALUES(updated_at)`
     );
   }
 
@@ -1681,25 +1728,58 @@ class SanctuaryDatabase {
   // ==================== ADMIN STATS & ACCESS ====================
 
   async getAdminStats() {
-    const [uCount, pCount, sCount, rCount, mCount] = await Promise.all([
+    const [
+      uCount,
+      sessCount,
+      pCount,
+      sCount,
+      scCount,
+      rCount,
+      mCount,
+      kvVidCount,
+      gratCount,
+      kvCount,
+      kvRows,
+    ] = await Promise.all([
       this.queryOne('SELECT COUNT(*) AS count FROM users', 'SELECT COUNT(*) AS count FROM users'),
+      this.queryOne('SELECT COUNT(*) AS count FROM user_sessions', 'SELECT COUNT(*) AS count FROM user_sessions'),
       this.queryOne('SELECT COUNT(*) AS count FROM posts', 'SELECT COUNT(*) AS count FROM posts'),
       this.queryOne('SELECT COUNT(*) AS count FROM stories', 'SELECT COUNT(*) AS count FROM stories'),
+      this.queryOne('SELECT COUNT(*) AS count FROM story_comments', 'SELECT COUNT(*) AS count FROM story_comments'),
       this.queryOne('SELECT COUNT(*) AS count FROM chat_rooms', 'SELECT COUNT(*) AS count FROM chat_rooms'),
       this.queryOne('SELECT COUNT(*) AS count FROM chat_messages', 'SELECT COUNT(*) AS count FROM chat_messages'),
+      this.queryOne('SELECT COUNT(*) AS count FROM khatam_videos', 'SELECT COUNT(*) AS count FROM khatam_videos'),
+      this.queryOne('SELECT COUNT(*) AS count FROM gratitude_entries', 'SELECT COUNT(*) AS count FROM gratitude_entries'),
+      this.queryOne('SELECT COUNT(*) AS count FROM app_kv_records', 'SELECT COUNT(*) AS count FROM app_kv_records'),
+      this.queryAll(
+        'SELECT collection_name, COUNT(*) AS count FROM app_kv_records GROUP BY collection_name ORDER BY count DESC, collection_name ASC',
+        'SELECT collection_name, COUNT(*) AS count FROM app_kv_records GROUP BY collection_name ORDER BY count DESC, collection_name ASC'
+      ),
     ]);
 
     return {
       engine: this.engine,
-      storageLocation: this.engine === 'postgresql' ? 'Managed PostgreSQL (DATABASE_URL)' : this.sqlitePath,
-      capacityTier: this.engine === 'postgresql' ? '1,000,000+ users (Indexed PostgreSQL + Pool)' : 'Persistent WAL SQLite (Upgradeable to 1M+ users via DATABASE_URL)',
+      storageLocation: this.getStorageSummary(),
+      capacityTier:
+        this.engine === 'postgresql'
+          ? 'Managed PostgreSQL'
+          : 'Firebase Firestore (Primary App Database)',
       counts: {
         users: Number(uCount?.count || 0),
+        userSessions: Number(sessCount?.count || 0),
         posts: Number(pCount?.count || 0),
         stories: Number(sCount?.count || 0),
+        storyComments: Number(scCount?.count || 0),
         chatRooms: Number(rCount?.count || 0),
         chatMessages: Number(mCount?.count || 0),
+        khatamVideos: Number(kvVidCount?.count || 0),
+        gratitudeEntries: Number(gratCount?.count || 0),
+        appKvRecords: Number(kvCount?.count || 0),
       },
+      kvCollections: kvRows.map((r: any) => ({
+        name: String(r.collection_name || ''),
+        count: Number(r.count || 0),
+      })),
     };
   }
 

@@ -1,4 +1,4 @@
-import React, { useState } from 'react';
+import React, { useState, useRef } from 'react';
 import { motion, AnimatePresence } from 'motion/react';
 import {
   Crown,
@@ -22,6 +22,7 @@ import {
 } from 'lucide-react';
 import { gatePassService } from '../services/gatePassService.ts';
 import { trialService } from '../services/trialService.ts';
+import { NativeAudioBridge } from '../services/nativeAudioService.ts';
 import CardPaymentGatewayModal from './CardPaymentGatewayModal';
 import { PAYMENT_LINKS, redirectToPayTrust } from '../config/paymentLinks';
 
@@ -60,10 +61,23 @@ export default function PremiumGateway({
     type: 'idle' | 'loading' | 'success' | 'error';
     message: string;
   }>({ type: 'idle', message: '' });
+  const [isShakingPass, setIsShakingPass] = useState(false);
+  const shakeTimerRef = useRef<number | null>(null);
+
+  const triggerPassShake = () => {
+    NativeAudioBridge.playErrorSound();
+    if (shakeTimerRef.current) window.clearTimeout(shakeTimerRef.current);
+    setIsShakingPass(false);
+    requestAnimationFrame(() => {
+      setIsShakingPass(true);
+      shakeTimerRef.current = window.setTimeout(() => setIsShakingPass(false), 460);
+    });
+  };
 
   const handleRedeemPass = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!gatePassCode.trim()) {
+      triggerPassShake();
       setGatePassStatus({
         type: 'error',
         message: 'Please enter your Gate Pass code (15-char MH-... or MH-VIP).',
@@ -97,12 +111,14 @@ export default function PremiumGateway({
           if (onClose) onClose();
         }, 1200);
       } else {
+        triggerPassShake();
         setGatePassStatus({
           type: 'error',
           message: result.message,
         });
       }
     } catch (err: any) {
+      triggerPassShake();
       setGatePassStatus({
         type: 'error',
         message: err?.message || 'Failed to redeem pass. Please try again.',
@@ -281,7 +297,7 @@ export default function PremiumGateway({
               </p>
 
               <form onSubmit={handleRedeemPass} className="space-y-2">
-                <div className="flex gap-2">
+                <div className={`flex gap-2 rounded-xl transition-all ${isShakingPass ? 'animate-shake-3d code-box-error-3d' : ''}`}>
                   <div className="relative flex-1">
                     <KeyRound size={14} className="absolute left-3 top-1/2 -translate-y-1/2 text-amber-400" />
                     <input
@@ -300,7 +316,7 @@ export default function PremiumGateway({
                   <button
                     type="submit"
                     disabled={gatePassStatus.type === 'loading'}
-                    className="px-4 py-2 bg-gradient-to-r from-amber-400 to-orange-500 hover:from-amber-300 hover:to-orange-400 text-brand-depth font-black text-xs uppercase tracking-wider rounded-xl shadow-md transition-all active:scale-95 cursor-pointer disabled:opacity-50 shrink-0"
+                    className="btn-3d btn-3d-aurora px-4 py-2 bg-gradient-to-r from-amber-400 to-orange-500 hover:from-amber-300 hover:to-orange-400 text-brand-depth font-black text-xs uppercase tracking-wider rounded-xl shadow-md transition-all cursor-pointer disabled:opacity-50 shrink-0"
                   >
                     {gatePassStatus.type === 'loading' ? 'Checking...' : 'Redeem'}
                   </button>
@@ -343,7 +359,7 @@ export default function PremiumGateway({
             <div className="space-y-2.5">
               <div
                 onClick={() => setSelectedPlan('vip')}
-                className={`p-3.5 rounded-2xl border-2 transition-all cursor-pointer relative flex items-center justify-between ${
+                className={`card-3d p-3.5 rounded-2xl border-2 transition-all cursor-pointer relative flex items-center justify-between ${
                   selectedPlan === 'vip'
                     ? 'border-amber-400 bg-amber-500/15 shadow-xl shadow-amber-500/10'
                     : 'border-white/10 bg-white/5 hover:border-white/20'
@@ -370,7 +386,7 @@ export default function PremiumGateway({
 
               <div
                 onClick={() => setSelectedPlan('standard')}
-                className={`p-3.5 rounded-2xl border-2 transition-all cursor-pointer flex items-center justify-between ${
+                className={`card-3d p-3.5 rounded-2xl border-2 transition-all cursor-pointer flex items-center justify-between ${
                   selectedPlan === 'standard'
                     ? 'border-emerald-400 bg-emerald-500/10 shadow-xl'
                     : 'border-white/10 bg-white/5 hover:border-white/20'
@@ -439,7 +455,7 @@ export default function PremiumGateway({
             <button
               type="button"
               onClick={() => { void redirectToPayTrust(selectedPlan, currentUser); }}
-              className="w-full py-3.5 rounded-2xl bg-gradient-to-r from-amber-400 via-amber-300 to-orange-500 hover:brightness-110 text-brand-depth font-black text-xs uppercase tracking-widest shadow-xl shadow-amber-500/25 hover:scale-[1.02] active:scale-[0.98] transition-all flex items-center justify-center gap-2 cursor-pointer"
+              className="btn-3d btn-3d-aurora sheen-3d w-full py-3.5 rounded-2xl bg-gradient-to-r from-amber-400 via-amber-300 to-orange-500 hover:brightness-110 text-brand-depth font-black text-xs uppercase tracking-widest shadow-xl shadow-amber-500/25 transition-all flex items-center justify-center gap-2 cursor-pointer"
             >
               <ExternalLink size={16} />
               <span>

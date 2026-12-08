@@ -78,7 +78,7 @@ export default function SubscriptionStatusCard({
   return (
     <section
       aria-label="Subscription and Trial Status"
-      className={`rounded-2xl bg-gradient-to-br ${toneStyles.surface} border ${toneStyles.border} ${compact ? 'p-4' : 'p-5'} shadow-xl space-y-3`}
+      className={`card-3d rounded-2xl bg-gradient-to-br ${toneStyles.surface} border ${toneStyles.border} ${compact ? 'p-4' : 'p-5'} shadow-xl space-y-3`}
     >
       <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
         <div className="flex items-start gap-3 min-w-0">
@@ -127,7 +127,7 @@ export default function SubscriptionStatusCard({
           <button
             type="button"
             onClick={handleAction}
-            className="min-h-[44px] px-4 py-2 rounded-xl bg-gradient-to-r from-amber-400 to-orange-400 hover:brightness-110 text-brand-depth font-black text-xs uppercase tracking-wider active:scale-95 transition-all flex items-center justify-center gap-2 whitespace-nowrap shrink-0 cursor-pointer"
+            className="btn-3d btn-3d-aurora sheen-3d min-h-[44px] px-4 py-2 rounded-xl bg-gradient-to-r from-amber-400 to-orange-400 hover:brightness-110 text-brand-depth font-black text-xs uppercase tracking-wider transition-all flex items-center justify-center gap-2 whitespace-nowrap shrink-0 cursor-pointer"
           >
             <Crown size={14} />
             <span>{lifecycle.ctaLabel}</span>

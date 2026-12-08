@@ -463,7 +463,7 @@ export default function FiveDailyPrayersView({
 
             <h1 className="text-3xl sm:text-4xl md:text-5xl font-black text-white tracking-tight leading-tight">
               The 5 Daily Prayers Guide <br className="hidden sm:inline" />
-              <span className="text-transparent bg-clip-text bg-gradient-to-r from-amber-300 via-amber-100 to-emerald-300 font-serif font-arabic">
+              <span className="text-transparent bg-clip-text bg-gradient-to-r from-blue-700 via-amber-700 to-emerald-700 dark:from-amber-300 dark:via-amber-100 dark:to-emerald-300 font-serif font-arabic">
                 الصَّلَوَاتُ الْخَمْسُ الْمَفْرُوضَةُ
               </span>
             </h1>
@@ -487,7 +487,7 @@ export default function FiveDailyPrayersView({
                   url: window.location.href
                 });
               }}
-              className="px-6 py-3 rounded-xl bg-amber-500 hover:bg-amber-400 text-brand-depth font-black text-xs uppercase tracking-widest transition-all flex items-center justify-center gap-2 cursor-pointer active:scale-95 shadow-lg"
+              className="px-6 py-3 rounded-xl bg-amber-500 hover:bg-amber-400 text-slate-950 font-black text-xs uppercase tracking-widest transition-all flex items-center justify-center gap-2 cursor-pointer active:scale-95 shadow-lg"
             >
               <Share2 size={16} />
               <span>Share Master Guide</span>
@@ -777,7 +777,7 @@ export default function FiveDailyPrayersView({
                       : 'bg-white/5 text-slate-400 hover:bg-white/10 hover:text-white border border-white/5'
                   }`}
                 >
-                  <span className="w-5 h-5 rounded-full bg-black/30 flex items-center justify-center text-[10px] font-mono">
+                  <span className="w-5 h-5 rounded-full bg-black/15 dark:bg-black/30 flex items-center justify-center text-[10px] font-mono">
                     {step.stepNumber}
                   </span>
                   <span>{step.title.split(' ')[0]}</span>
@@ -819,7 +819,7 @@ export default function FiveDailyPrayersView({
               <div className="grid grid-cols-1 lg:grid-cols-12 gap-8 items-center">
                 
                 {/* SVG Silhouette Animation Box */}
-                <div className="lg:col-span-4 flex flex-col items-center justify-center p-8 rounded-3xl bg-black/60 border border-white/10 relative overflow-hidden">
+                <div data-keep-dark="true" className="lg:col-span-4 flex flex-col items-center justify-center p-8 rounded-3xl bg-slate-950/90 dark:bg-black/60 border border-white/10 relative overflow-hidden">
                   <motion.div
                     key={activeStep.stepNumber}
                     initial={{ scale: 0.85, opacity: 0 }}

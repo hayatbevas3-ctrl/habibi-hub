@@ -286,35 +286,40 @@ export default function DownloadAppView() {
                 ))}
               </div>
 
-              {selectedGuide === 'android' && (
+                  {selectedGuide === 'android' && (
                 <div className="space-y-4 text-xs">
-                  <div className="p-4 bg-white/5 rounded-2xl space-y-2">
-                    <p className="font-bold text-white uppercase tracking-wider text-[11px]">Step 1: Export Code</p>
-                    <p className="text-slate-400 text-[11px]">Download your repository or export files to your computer.</p>
+                  <div className="p-4 bg-white dark:bg-white/5 border border-brand-border dark:border-white/10 rounded-2xl space-y-2">
+                    <p className="font-bold text-slate-900 dark:text-white uppercase tracking-wider text-[11px]">Step 1: Configure Release Keystore</p>
+                    <p className="text-slate-600 dark:text-slate-400 text-[11px]">
+                      Copy <strong className="text-slate-900 dark:text-white">android/keystore.properties.example</strong> to <strong className="text-slate-900 dark:text-white">android/keystore.properties</strong> with your upload keystore (<strong className="text-slate-900 dark:text-white">release-key.jks</strong>) for signed release APKs and Play Store AAB bundles.
+                    </p>
                   </div>
 
-                  <div className="p-4 bg-black/50 border border-white/5 rounded-2xl space-y-2">
+                  <div className="p-4 bg-slate-50 dark:bg-black/50 border border-brand-border dark:border-white/10 rounded-2xl space-y-2">
                     <p className="font-bold text-brand-primary uppercase tracking-wider text-[11px]">Step 2: Terminal Execution (APK & AAB)</p>
-                    <pre className="text-slate-300 font-mono text-[11px] bg-black/40 p-3 rounded-xl select-all">
+                    <pre className="text-slate-800 dark:text-slate-300 font-mono text-[11px] bg-white dark:bg-black/40 border border-slate-200 dark:border-white/10 p-3 rounded-xl select-all overflow-x-auto">
                       npm install{"\n"}
                       npm run build:apk{"\n"}
+                      npm run build:apk:release{"\n"}
                       npm run build:aab{"\n"}
                       npm run cap:open
                     </pre>
                   </div>
 
-                  <div className="p-4 bg-white/5 rounded-2xl space-y-2">
-                    <p className="font-bold text-white uppercase tracking-wider text-[11px]">Step 3: Signing & Play Store Support</p>
-                    <p className="text-slate-400 text-[11px]">Add <strong className="text-white">android/keystore.properties</strong> for release signing or open Android Studio (<strong className="text-white">Build &gt; Generate Signed Bundle / APK</strong>). Official app email: <strong className="text-brand-primary">muslimhabibi06@gmail.com</strong>.</p>
+                  <div className="p-4 bg-white dark:bg-white/5 border border-brand-border dark:border-white/10 rounded-2xl space-y-2">
+                    <p className="font-bold text-slate-900 dark:text-white uppercase tracking-wider text-[11px]">Step 3: Firebase Signing & Play App Signing</p>
+                    <p className="text-slate-600 dark:text-slate-400 text-[11px] leading-relaxed">
+                      To connect every user across Debug APKs, Release APKs, and Play Store AABs, add the <strong className="text-slate-900 dark:text-white">Debug</strong>, <strong className="text-slate-900 dark:text-white">Upload Key</strong>, and <strong className="text-slate-900 dark:text-white">Google Play App Signing</strong> SHA-1 &amp; SHA-256 certificates in Firebase Console (<strong className="text-brand-primary">gen-lang-client-0898633710</strong>). Official app email: <strong className="text-brand-primary">muslimhabibi06@gmail.com</strong>.
+                    </p>
                   </div>
                 </div>
               )}
 
               {selectedGuide === 'ios' && (
                 <div className="space-y-4 text-xs">
-                  <div className="p-4 bg-white/5 rounded-2xl space-y-2">
-                    <p className="font-bold text-white uppercase tracking-wider text-[11px]">Step 1: Add iOS Target</p>
-                    <pre className="text-slate-300 font-mono text-[11px] bg-black/40 p-3 rounded-xl select-all">
+                  <div className="p-4 bg-white dark:bg-white/5 border border-brand-border dark:border-white/10 rounded-2xl space-y-2">
+                    <p className="font-bold text-slate-900 dark:text-white uppercase tracking-wider text-[11px]">Step 1: Add iOS Target</p>
+                    <pre className="text-slate-800 dark:text-slate-300 font-mono text-[11px] bg-slate-50 dark:bg-black/40 border border-slate-200 dark:border-white/10 p-3 rounded-xl select-all">
                       npm install{"\n"}
                       npx cap add ios{"\n"}
                       npm run build{"\n"}
@@ -322,30 +327,30 @@ export default function DownloadAppView() {
                     </pre>
                   </div>
 
-                  <div className="p-4 bg-black/50 border border-white/5 rounded-2xl space-y-2">
+                  <div className="p-4 bg-slate-50 dark:bg-black/50 border border-brand-border dark:border-white/10 rounded-2xl space-y-2">
                     <p className="font-bold text-brand-primary uppercase tracking-wider text-[11px]">Step 2: Launch Xcode</p>
-                    <pre className="text-slate-300 font-mono text-[11px] bg-black/40 p-3 rounded-xl select-all">
+                    <pre className="text-slate-800 dark:text-slate-300 font-mono text-[11px] bg-white dark:bg-black/40 border border-slate-200 dark:border-white/10 p-3 rounded-xl select-all">
                       npx cap open ios
                     </pre>
                   </div>
 
-                  <div className="p-4 bg-white/5 rounded-2xl space-y-2">
-                    <p className="font-bold text-white uppercase tracking-wider text-[11px]">Step 3: Archive & Deploy</p>
-                    <p className="text-slate-400 text-[11px]">In Xcode, select your signing team and click <strong className="text-white">Product &gt; Archive</strong> to export to TestFlight or the Apple App Store.</p>
+                  <div className="p-4 bg-white dark:bg-white/5 border border-brand-border dark:border-white/10 rounded-2xl space-y-2">
+                    <p className="font-bold text-slate-900 dark:text-white uppercase tracking-wider text-[11px]">Step 3: Archive & Deploy</p>
+                    <p className="text-slate-600 dark:text-slate-400 text-[11px]">In Xcode, select your signing team and click <strong className="text-slate-900 dark:text-white">Product &gt; Archive</strong> to export to TestFlight or the Apple App Store.</p>
                   </div>
                 </div>
               )}
 
               {selectedGuide === 'pwa' && (
                 <div className="space-y-4 text-xs">
-                  <div className="p-4 bg-white/5 rounded-2xl space-y-2">
-                    <p className="font-bold text-white uppercase tracking-wider text-[11px]">iPhone & iPad (Safari)</p>
-                    <p className="text-slate-400 text-[11px]">Tap the <strong className="text-white">Share</strong> button at the bottom of Safari, then scroll down and tap <strong className="text-brand-primary">Add to Home Screen</strong>.</p>
+                  <div className="p-4 bg-white dark:bg-white/5 border border-brand-border dark:border-white/10 rounded-2xl space-y-2">
+                    <p className="font-bold text-slate-900 dark:text-white uppercase tracking-wider text-[11px]">iPhone & iPad (Safari)</p>
+                    <p className="text-slate-600 dark:text-slate-400 text-[11px]">Tap the <strong className="text-slate-900 dark:text-white">Share</strong> button at the bottom of Safari, then scroll down and tap <strong className="text-brand-primary">Add to Home Screen</strong>.</p>
                   </div>
 
-                  <div className="p-4 bg-white/5 rounded-2xl space-y-2">
-                    <p className="font-bold text-white uppercase tracking-wider text-[11px]">Android (Chrome / Edge / Firefox)</p>
-                    <p className="text-slate-400 text-[11px]">Tap the three dots <strong className="text-white">⋮</strong> menu in the top right and tap <strong className="text-brand-primary">Install App</strong> or <strong className="text-brand-primary">Add to Home Screen</strong>.</p>
+                  <div className="p-4 bg-white dark:bg-white/5 border border-brand-border dark:border-white/10 rounded-2xl space-y-2">
+                    <p className="font-bold text-slate-900 dark:text-white uppercase tracking-wider text-[11px]">Android (Chrome / Edge / Firefox)</p>
+                    <p className="text-slate-600 dark:text-slate-400 text-[11px]">Tap the three dots <strong className="text-slate-900 dark:text-white">⋮</strong> menu in the top right and tap <strong className="text-brand-primary">Install App</strong> or <strong className="text-brand-primary">Add to Home Screen</strong>.</p>
                   </div>
                 </div>
               )}
@@ -375,7 +380,7 @@ export default function DownloadAppView() {
           {[
             { step: "01", title: "Local Notifications", desc: "Native local notifications configured for all 5 daily prayers and Adhan." },
             { step: "02", title: "Offline Holy Quran", desc: "Cached Quran text, Arabic fonts, and translations for offline access." },
-            { step: "03", title: "Instant Sync", desc: "Automatic relational SQL cloud synchronization of Hasanat, Duas, and memorisation progress." }
+            { step: "03", title: "Instant Sync", desc: "Automatic Cloud Firestore synchronization of Hasanat, Duas, and memorisation progress." }
           ].map((item, i) => (
             <div key={i} className="p-5 rounded-2xl bg-gradient-to-br from-brand-sidebar/80 via-[#081b28]/75 to-brand-depth/90 border border-white/10 space-y-2 shadow-xl">
               <span className="text-2xl font-black text-brand-primary/40 font-mono tabular-nums">{item.step}</span>

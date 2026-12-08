@@ -1,5 +1,4 @@
-import React from 'react';
-import { motion } from 'motion/react';
+import React, { memo } from 'react';
 import { Lock } from 'lucide-react';
 
 // Theme-adaptive bespoke Islamic vector medallions:
@@ -284,7 +283,7 @@ export function renderMedallionIconById(id: string): React.ReactNode {
   }
 }
 
-export function SanctuaryMedallionButton({
+export const SanctuaryMedallionButton = memo(function SanctuaryMedallionButton({
   id,
   domId,
   label,
@@ -300,19 +299,17 @@ export function SanctuaryMedallionButton({
   isPremiumStar?: boolean;
 }) {
   return (
-    <motion.button
+    <button
       id={domId}
       type="button"
-      whileHover={{ y: -2 }}
-      whileTap={{ scale: 0.94 }}
       onClick={onClick}
-      className="flex flex-col items-center gap-2 group cursor-pointer focus:outline-none min-w-0"
+      className="flex flex-col items-center gap-2 group cursor-pointer focus:outline-none min-w-0 transition-transform duration-150 hover:-translate-y-0.5 active:scale-95"
     >
-      <div className="relative w-14 h-14 sm:w-16 sm:h-16 rounded-full bg-gradient-to-br from-brand-primary/20 via-brand-depth/95 to-brand-sidebar border border-brand-primary/35 group-hover:from-brand-primary/30 group-hover:border-brand-primary/75 text-brand-primary group-hover:text-brand-accent shadow-[0_8px_20px_-6px_rgba(0,0,0,0.65),inset_0_1px_1px_rgba(255,255,255,0.12)] flex items-center justify-center transition-all duration-200 group-hover:scale-105 shrink-0">
+      <div className="relative w-14 h-14 sm:w-16 sm:h-16 rounded-full bg-gradient-to-br from-white via-brand-sidebar to-brand-primary/15 dark:from-brand-primary/20 dark:via-brand-depth/95 dark:to-brand-sidebar border border-brand-primary/25 dark:border-brand-primary/35 group-hover:border-brand-primary/70 text-brand-primary shadow-[0_8px_20px_-8px_rgba(15,23,42,0.16),inset_0_1px_1px_rgba(255,255,255,0.9)] dark:shadow-[0_8px_20px_-6px_rgba(0,0,0,0.65),inset_0_1px_1px_rgba(255,255,255,0.12)] flex items-center justify-center transition-transform duration-150 group-hover:scale-105 shrink-0">
         {renderMedallionIconById(id)}
         {locked && (
           <span
-            className="absolute -top-0.5 -right-0.5 w-5 h-5 rounded-full bg-brand-depth border border-amber-400/50 text-amber-400 flex items-center justify-center shadow"
+            className="absolute -top-0.5 -right-0.5 w-5 h-5 rounded-full bg-white dark:bg-brand-depth border border-amber-500/50 text-amber-600 dark:text-amber-400 flex items-center justify-center shadow"
             title="Premium feature"
           >
             <Lock size={10} />
@@ -320,14 +317,14 @@ export function SanctuaryMedallionButton({
         )}
         {!locked && isPremiumStar && (
           <span
-            className="absolute -top-0.5 -right-0.5 w-2.5 h-2.5 rounded-full bg-amber-400 border border-brand-depth"
+            className="absolute -top-0.5 -right-0.5 w-2.5 h-2.5 rounded-full bg-amber-400 border border-white dark:border-brand-depth"
             title="Elite feature"
           />
         )}
       </div>
-      <span className="text-[11px] sm:text-xs font-semibold text-app-text group-hover:text-brand-accent text-center leading-tight tracking-tight max-w-[88px] sm:max-w-[104px] line-clamp-2 transition-colors">
+      <span className="text-[11px] sm:text-xs font-semibold text-app-text group-hover:text-brand-primary text-center leading-tight tracking-tight max-w-[88px] sm:max-w-[104px] line-clamp-2 transition-colors">
         {label}
       </span>
-    </motion.button>
+    </button>
   );
-}
+});

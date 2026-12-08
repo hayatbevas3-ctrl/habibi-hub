@@ -149,6 +149,21 @@ function showAdhanNotification(prayerName, prayerTime, adhanVoice, tagOverride) 
   return self.registration.showNotification(title, options);
 }
 
+async function notifyClientsAdhanAutoPlay(payload) {
+  try {
+    const windowClients = await self.clients.matchAll({ type: 'window', includeUncontrolled: true });
+    for (let i = 0; i < windowClients.length; i++) {
+      windowClients[i].postMessage({
+        type: 'ATHAN_AUTO_PLAY',
+        prayerName: payload.prayerName || 'Prayer',
+        prayerTime: payload.prayerTime || '',
+        adhanUrl: payload.adhanUrl || '',
+        adhanId: payload.adhanId || ''
+      });
+    }
+  } catch {}
+}
+
 // Schedule OS-level notification trigger if browser supports Notification Triggers API (TimestampTrigger)
 async function scheduleNativeWebTrigger(item) {
   try {
@@ -212,6 +227,12 @@ async function checkAndTriggerDueAlarms() {
               item.adhanVoice || 'Makkah Al-Mukarramah',
               item.id
             );
+            void notifyClientsAdhanAutoPlay({
+              prayerName: item.prayer,
+              prayerTime: item.displayTime,
+              adhanUrl: item.adhanUrl,
+              adhanId: item.adhanId
+            });
           } else {
             const built = buildNotificationOptions(item);
             self.registration.showNotification(built.title, built.options);
@@ -282,6 +303,8 @@ self.addEventListener('message', (event) => {
 
     const schedule = data.schedule || [];
     const adhanVoice = data.adhanVoice || 'Makkah Al-Mukarramah';
+    const defaultAdhanUrl = data.adhanUrl || '';
+    const defaultAdhanId = data.adhanId || '';
 
     const dbItems = schedule.map((item) => ({
       id: item.id || `prayer-${item.prayer}-${new Date(item.time).getTime()}`,
@@ -291,8 +314,10 @@ self.addEventListener('message', (event) => {
       time: item.time,
       displayTime: item.displayTime,
       adhanVoice,
+      adhanUrl: item.adhanUrl || defaultAdhanUrl,
+      adhanId: item.adhanId || defaultAdhanId,
       type: 'athan',
-      actionUrl: `/?athan=${encodeURIComponent(item.prayer)}&time=${encodeURIComponent(item.displayTime)}#/adhan`,
+      actionUrl: `/?athan=${encodeURIComponent(item.prayer)}&time=${encodeURIComponent(item.displayTime)}&autoplay=true#/adhan`,
       triggered: false
     }));
 
@@ -399,6 +424,12 @@ self.addEventListener('message', (event) => {
 
     setTimeout(() => {
       showAdhanNotification(prayerName, prayerTime, adhanVoice, `athan-test-${Date.now()}`);
+      void notifyClientsAdhanAutoPlay({
+        prayerName,
+        prayerTime,
+        adhanUrl: data.adhanUrl,
+        adhanId: data.adhanId
+      });
     }, delayMs);
     return;
   }
@@ -470,7 +501,15 @@ self.addEventListener('push', (event) => {
   event.waitUntil(
     Promise.all([
       self.registration.showNotification(data.title, options),
-      checkAndTriggerDueAlarms()
+      checkAndTriggerDueAlarms(),
+      (notifType === 'athan' || notifType === 'prayer')
+        ? notifyClientsAdhanAutoPlay({
+            prayerName,
+            prayerTime,
+            adhanUrl: data.adhanUrl,
+            adhanId: data.adhanId
+          })
+        : Promise.resolve()
     ])
   );
 });

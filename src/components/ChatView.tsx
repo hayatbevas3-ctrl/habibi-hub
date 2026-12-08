@@ -71,7 +71,6 @@ import {
   db 
 } from '../lib/sanctuaryStore.ts';
 import { auth } from '../lib/sanctuaryAuth.ts';
-import { restDbClient } from '../lib/restDbClient';
 import { handleFirestoreError, OperationType } from '../lib/utils';
 import { getAudioStreamUrl } from '../lib/api';
 import { NativeAudioBridge } from '../services/nativeAudioService';
@@ -163,14 +162,7 @@ export default function ChatView({
 }) {
   const navigate = useNavigate();
   const [activeTab, setActiveTab] = useState<'messages' | 'ummah' | 'requests'>('messages');
-  const restUser = restDbClient.isLoggedIn() ? restDbClient.getUser() : null;
-  const myUser = restUser ? {
-    uid: restUser.uid,
-    displayName: restUser.displayName,
-    email: restUser.email,
-    photoURL: restUser.photoURL || `https://api.dicebear.com/7.x/avataaars/svg?seed=${restUser.uid}`,
-    isRest: true
-  } : (currentUser || auth.currentUser);
+  const myUser = currentUser || auth.currentUser;
   const isAdmin = AdminConfigService.isAdminUser(myUser || currentUser);
 
   const [firdausConfig, setFirdausConfig] = useState<FirdausCharityConfig>(() =>
@@ -334,77 +326,29 @@ export default function ChatView({
     }
   });
 
-  // 1. Live stream real users from SQL REST DB or Firestore
+  // 1. Live stream real users from Firestore
   useEffect(() => {
+    if (!myUser?.uid) {
+      setLoadingMembers(false);
+      return;
+    }
     setLoadingMembers(true);
     let unsubUsers: (() => void) | null = null;
-    let cancelled = false;
-
-    const mapDirectoryMembers = (rows: any[]) => {
-      const bgColors = [
-        'bg-emerald-500/20 text-emerald-400 border border-emerald-500/30',
-        'bg-amber-500/20 text-amber-400 border border-amber-500/30',
-        'bg-cyan-500/20 text-cyan-400 border border-cyan-500/30',
-        'bg-purple-500/20 text-purple-400 border border-purple-500/30',
-        'bg-teal-500/20 text-teal-400 border border-teal-500/30'
-      ];
-      return rows
-        .filter((u: any) => u && (u.uid || u.id) !== myUser?.uid)
-        .map((data: any) => {
-          const uid = data.uid || data.id;
-          const name = data.displayName || data.name || (data.email ? data.email.split('@')[0] : 'Sanctuary Member');
-          const initial = (name[0] || 'S').toUpperCase();
-          const hasanat = Number(data.hasanat) || 0;
-          const rank = data.rank || (hasanat > 500 ? 'Hafiz Candidate' : hasanat > 100 ? 'Devoted Seeker' : 'Sanctuary Seeker');
-          const location = data.location || 'Sanctuary Global';
-          const bio = data.bio || 'Dedicated to daily Quran memorization and sunnah.';
-          const colorIndex = (name.charCodeAt(0) || 0) % 5;
-          return {
-            id: uid,
-            name,
-            email: data.email || '',
-            photoURL: data.photoURL || '',
-            location,
-            rank,
-            bio,
-            hasanat,
-            avatarBg: bgColors[colorIndex],
-            initial,
-            online: true
-          };
-        });
-    };
-
-    const loadSqlMembers = async () => {
-      try {
-        const rows = await restDbClient.getUsersDirectory('', 100);
-        if (!cancelled) {
-          setCommunityMembers(mapDirectoryMembers(rows));
-          setLoadingMembers(false);
-        }
-      } catch {
-        if (!cancelled) setLoadingMembers(false);
-      }
-    };
-
-    if (myUser?.isRest || myUser?.uid?.startsWith('rest_') || myUser?.uid?.startsWith('local_')) {
-      loadSqlMembers();
-      return () => { cancelled = true; };
-    }
 
     try {
-      unsubUsers = onSnapshot(collection(db, 'users'), (snapshot) => {
+      const usersQuery = query(collection(db, 'users'), orderBy('hasanat', 'desc'), limit(100));
+      unsubUsers = onSnapshot(usersQuery, (snapshot) => {
         const members: any[] = [];
         snapshot.forEach((docSnap) => {
           const data = docSnap.data();
           if (docSnap.id === myUser?.uid) return;
 
-          const name = data.displayName || data.name || (data.email ? data.email.split('@')[0] : 'Sanctuary Member');
+          const name = data.displayName || data.name || 'Sanctuary Member';
           const initial = (name[0] || 'S').toUpperCase();
           const hasanat = Number(data.hasanat) || 0;
           const rank = data.rank || (hasanat > 500 ? 'Hafiz Candidate' : hasanat > 100 ? 'Devoted Seeker' : 'Sanctuary Seeker');
           const location = data.location || (data.country ? `${data.city ? data.city + ', ' : ''}${data.country}` : 'Sanctuary Global');
-          const bio = data.bio || data.aboutMe || (data.email ? `Verified Member • ${data.email}` : 'Dedicated to daily Quran memorization and sunnah.');
+          const bio = data.bio || data.aboutMe || 'Dedicated to daily Quran memorization and sunnah.';
           const online = data.isOnline !== undefined ? !!data.isOnline : true;
 
           const colorIndex = (name.charCodeAt(0) || 0) % 5;
@@ -434,23 +378,22 @@ export default function ChatView({
         setCommunityMembers(members);
         setLoadingMembers(false);
       }, (err) => {
-        console.warn("Firestore users stream error, falling back to SQL directory:", err);
-        loadSqlMembers();
+        console.warn("Firestore users stream error:", err);
+        setLoadingMembers(false);
       });
     } catch (e) {
       console.warn("Could not attach users listener", e);
-      loadSqlMembers();
+      setLoadingMembers(false);
     }
 
     return () => {
-      cancelled = true;
       if (unsubUsers) unsubUsers();
     };
   }, [myUser?.uid]);
 
   // 2. Real-time Firestore friend requests listener (Incoming & Sent)
   useEffect(() => {
-    if (!myUser?.uid || myUser.uid.startsWith('local_')) {
+    if (!myUser?.uid) {
       const uid = myUser?.uid || 'guest';
       const saved = localStorage.getItem(`sanctuary_received_reqs_${uid}`);
       if (saved) {
@@ -538,17 +481,15 @@ export default function ChatView({
     if (addHasanat) addHasanat(3);
 
     try {
-      if (!myUser.uid.startsWith('local_')) {
-        await addDoc(collection(db, 'friend_requests'), {
-          fromId: myUser.uid,
-          fromName: myUser.displayName || (myUser.email ? myUser.email.split('@')[0] : 'Sanctuary Member'),
-          fromPhoto: myUser.photoURL || '',
-          toId: member.id,
-          toName: member.name,
-          status: 'pending',
-          createdAt: serverTimestamp()
-        });
-      }
+      await addDoc(collection(db, 'friend_requests'), {
+        fromId: myUser.uid,
+        fromName: myUser.displayName || (myUser.email ? myUser.email.split('@')[0] : 'Sanctuary Member'),
+        fromPhoto: myUser.photoURL || '',
+        toId: member.id,
+        toName: member.name,
+        status: 'pending',
+        createdAt: serverTimestamp()
+      });
     } catch (e) {
       console.warn("Could not save friend request to Firestore, saved locally", e);
     }
@@ -560,7 +501,7 @@ export default function ChatView({
     saveSentRequests(nextSent);
 
     try {
-      if (myUser?.uid && !myUser.uid.startsWith('local_')) {
+      if (myUser?.uid) {
         const q = query(
           collection(db, 'friend_requests'),
           where('fromId', '==', myUser.uid),
@@ -625,17 +566,8 @@ export default function ChatView({
       const localKey = `sanctuary_rooms_${myUser?.uid || 'guest'}`;
       localStorage.setItem(localKey, JSON.stringify(updatedRooms));
 
-      // Persist to SQL REST or Firestore if authenticated
-      if (myUser?.isRest || myUser?.uid?.startsWith('rest_')) {
-        restDbClient.createRoom({
-          id: roomId,
-          title: req.fromName,
-          type: 'private',
-          isBusiness: false,
-          participants: [myUid, req.fromId],
-          lastMessage: '🤝 Friend request accepted! You are now connected in Habibi Chat.'
-        }).catch(err => console.warn("Could not save room to SQL DB:", err));
-      } else if (myUser?.uid && !myUser.uid.startsWith('local_')) {
+      // Persist to Firestore if authenticated
+      if (myUser?.uid) {
         setDoc(doc(db, 'rooms', roomId), {
           id: roomId,
           name: req.fromName,
@@ -707,17 +639,8 @@ export default function ChatView({
       const localKey = `sanctuary_rooms_${myUser?.uid || 'guest'}`;
       localStorage.setItem(localKey, JSON.stringify(updatedRooms));
 
-      // Persist to SQL REST or Firestore if authenticated
-      if (myUser?.isRest || myUser?.uid?.startsWith('rest_')) {
-        restDbClient.createRoom({
-          id: roomId,
-          title: member.name,
-          type: 'private',
-          isBusiness: false,
-          participants: [myUid, member.id],
-          lastMessage: 'As-salamu alaykum habibi! Let us share barakah and reflections.'
-        }).catch(err => console.warn("Could not save direct chat room to SQL DB:", err));
-      } else if (myUser?.uid && !myUser.uid.startsWith('local_')) {
+      // Persist to Firestore if authenticated
+      if (myUser?.uid) {
         setDoc(doc(db, 'rooms', roomId), {
           id: roomId,
           name: member.name,
@@ -935,80 +858,9 @@ export default function ChatView({
       return false;
     };
 
-    if (myUser?.isRest || myUser?.uid?.startsWith('rest_')) {
-      let cancelled = false;
-      const loadSqlRooms = async () => {
-        try {
-          const rawRooms = await restDbClient.getRooms();
-          if (cancelled) return;
-          const normalized: Room[] = rawRooms.map((r: any) => ({
-            ...r,
-            name: r.name || r.title || 'Sanctuary Circle',
-            type: r.type || (r.isBusiness ? 'business' : 'group')
-          }));
-          const otherRooms = normalized.filter(r => r.id !== 'group_firdaws_charity' && !isBogusOrOldFirdawsRoom(r));
-          defaultStarterRooms.forEach(sr => {
-            if (sr.id !== 'group_firdaws_charity' && !otherRooms.some(r => r.id === sr.id)) {
-              otherRooms.push(sr);
-            }
-          });
-          const firdausLive = normalized.find(r => r.id === 'group_firdaws_charity');
-          const pinnedFirdaus = firdausLive
-            ? { ...firdausCharityRoom, ...firdausLive, isPartner: true, verified: true }
-            : firdausCharityRoom;
-          const finalRooms = [pinnedFirdaus, ...otherRooms];
-          setRooms(finalRooms);
-          if (!activeRoomRef.current && finalRooms.length > 0) {
-            selectActiveRoom(finalRooms[0]);
-          } else if (activeRoomRef.current) {
-            const match = finalRooms.find(r => r.id === activeRoomRef.current?.id);
-            if (match) selectActiveRoom(match);
-          }
-        } catch (err) {
-          console.warn("SQL rooms fetch failed, falling back to defaults:", err);
-          if (!cancelled && rooms.length === 0) {
-            setRooms(defaultStarterRooms);
-            if (!activeRoomRef.current) selectActiveRoom(defaultStarterRooms[0]);
-          }
-        } finally {
-          if (!cancelled) setLoading(false);
-        }
-      };
-
-      loadSqlRooms();
-      const pollId = setInterval(loadSqlRooms, 8000);
-      return () => {
-        cancelled = true;
-        clearInterval(pollId);
-      };
-    }
-
-    if (!myUser || myUser.uid.startsWith('local_')) {
-      const localKey = `sanctuary_rooms_${myUser?.uid || 'guest'}`;
-      const saved = localStorage.getItem(localKey);
-      if (saved) {
-        try {
-          const parsed: Room[] = JSON.parse(saved);
-          // Mandatory ensure Firdaus Charity Organisation group is present and pinned at top, filter out old dawa/firdaws rooms
-          const otherRooms = parsed.filter(r => r.id !== 'group_firdaws_charity' && !isBogusOrOldFirdawsRoom(r));
-          const merged = [firdausCharityRoom, ...otherRooms];
-          setRooms(merged);
-          if (!activeRoomRef.current && merged.length > 0) {
-            selectActiveRoom(merged[0]);
-          } else if (activeRoomRef.current) {
-            const match = merged.find(r => r.id === activeRoomRef.current?.id);
-            if (match) selectActiveRoom(match);
-          }
-          localStorage.setItem(localKey, JSON.stringify(merged));
-        } catch (e) {
-          setRooms(defaultStarterRooms);
-          if (!activeRoomRef.current) selectActiveRoom(defaultStarterRooms[0]);
-        }
-      } else {
-        setRooms(defaultStarterRooms);
-        if (!activeRoomRef.current) selectActiveRoom(defaultStarterRooms[0]);
-        localStorage.setItem(localKey, JSON.stringify(defaultStarterRooms));
-      }
+    if (!myUser?.uid) {
+      setRooms(defaultStarterRooms);
+      if (!activeRoomRef.current) selectActiveRoom(defaultStarterRooms[0]);
       setLoading(false);
       return;
     }
@@ -1067,11 +919,13 @@ export default function ChatView({
 
     const qPublic = query(
       collection(db, 'rooms'),
-      where('type', 'in', ['group', 'business'])
+      where('type', 'in', ['group', 'business']),
+      limit(60)
     );
     const qPrivate = query(
       collection(db, 'rooms'),
-      where('participants', 'array-contains', myUser.uid)
+      where('participants', 'array-contains', myUser.uid),
+      limit(60)
     );
 
     const unsubPublic = onSnapshot(qPublic, (snapshot) => {
@@ -1113,11 +967,10 @@ export default function ChatView({
       return;
     }
 
-    const isSqlRestUser = !!(myUser?.isRest || myUser?.uid?.startsWith('rest_')) && !activeRoom.id.startsWith('seeker_');
-    const isGuestOrLocalUser = (!myUser || myUser.uid.startsWith('local_')) || activeRoom.id.startsWith('seeker_');
+    const isLocalCompanionRoom = !myUser?.uid || activeRoom.id.startsWith('seeker_');
 
-    // Simulated seeker companion bots & guest sessions remain local
-    if (isGuestOrLocalUser) {
+    // Simulated seeker companion bots & unauthenticated preview sessions remain local
+    if (isLocalCompanionRoom) {
       const msgsKey = `sanctuary_msgs_${activeRoom.id}`;
       const stored = localStorage.getItem(msgsKey);
       if (stored) {
@@ -1159,48 +1012,6 @@ export default function ChatView({
         if (scrollRef.current) scrollRef.current.scrollTop = scrollRef.current.scrollHeight;
       }, 100);
       return;
-    }
-
-    if (isSqlRestUser) {
-      let cancelled = false;
-      const loadSqlMessages = async () => {
-        try {
-          const fetched: Message[] = await restDbClient.getRoomMessages(activeRoom.id);
-          if (cancelled) return;
-          if ((!fetched || fetched.length === 0) && (activeRoom.id === 'group_firdaws_charity' || activeRoom.isPartner)) {
-            const welcomeStarter: Message = {
-              id: 'starter_firdaus_official',
-              senderId: 'partner_firdaus',
-              senderName: 'Firdaus Charity Organisation',
-              text: '🌟 Assalamu Alaikum wa Rahmatullahi wa Barakatuh!\n\nWelcome to the official Firdaus Charity Organisation global group hub.\n\n"Empowering Lives, Shaping Futures"\n\nIn partnership with Muslim Habibi and student founders Kizza Hamza & Lubowa Sudais, this is our global community space for humanitarian relief updates, water well projects, orphan sponsorship, and community du’as. All members are welcome to share messages and support each other!',
-              timestamp: new Date().toISOString(),
-              isBusiness: false
-            };
-            setMessages([welcomeStarter]);
-          } else {
-            const filtered = (fetched || []).filter(m => !isMessageExpired(m, activeRoom));
-            setMessages(filtered);
-          }
-          setTimeout(() => {
-            const el = scrollRef.current;
-            if (!el) return;
-            const distFromBottom = el.scrollHeight - el.scrollTop - el.clientHeight;
-            if (shouldScrollToBottomRef.current || distFromBottom < 140) {
-              el.scrollTop = el.scrollHeight;
-              shouldScrollToBottomRef.current = false;
-            }
-          }, 60);
-        } catch (err) {
-          console.warn("SQL messages fetch error:", err);
-        }
-      };
-
-      loadSqlMessages();
-      const pollId = setInterval(loadSqlMessages, 3000);
-      return () => {
-        cancelled = true;
-        clearInterval(pollId);
-      };
     }
 
     // Live real-time Firestore room messages (including global Firdaus Charity & 1-on-1 chats)
@@ -1298,9 +1109,7 @@ export default function ChatView({
     setReplyingTo(null);
     setShowAttachmentMenu(false);
 
-    // If local guest user or simulated companion
-    const isGuestOrLocal = !myUser || myUser.uid.startsWith('local_') || activeRoom.id.startsWith('seeker_');
-    const isSqlRest = !!(myUser?.isRest || myUser?.uid?.startsWith('rest_')) && !activeRoom.id.startsWith('seeker_');
+    const isGuestOrLocal = !myUser?.uid || activeRoom.id.startsWith('seeker_');
 
     if (isGuestOrLocal) {
       const msgsKey = `sanctuary_msgs_${activeRoom.id}`;
@@ -1310,7 +1119,7 @@ export default function ChatView({
       localStorage.setItem(msgsKey, JSON.stringify(updated));
       setMessages(updated);
 
-      const localRoomsKey = `sanctuary_rooms_${myUser.uid || 'guest'}`;
+      const localRoomsKey = `sanctuary_rooms_${myUser?.uid || 'guest'}`;
       const prevRoomsRaw = localStorage.getItem(localRoomsKey);
       const prevRooms = prevRoomsRaw ? JSON.parse(prevRoomsRaw) : [];
       const existingIndex = prevRooms.findIndex((r: any) => r.id === activeRoom.id);
@@ -1332,7 +1141,6 @@ export default function ChatView({
 
       if (addHasanat) addHasanat(5);
 
-      // Automated simulated response for local seeker circles
       if (activeRoom.id === 'group_general_circle' || activeRoom.id === 'group_quran_study') {
         setIsTyping(true);
         setTimeout(() => {
@@ -1355,38 +1163,6 @@ export default function ChatView({
           setMessages(nextWithBot);
           if (scrollRef.current) scrollRef.current.scrollTop = scrollRef.current.scrollHeight;
         }, 1600);
-      }
-      return;
-    }
-
-    if (isSqlRest) {
-      shouldScrollToBottomRef.current = true;
-      setMessages(prev => [...prev, msgData]);
-      setTimeout(() => {
-        if (scrollRef.current) scrollRef.current.scrollTop = scrollRef.current.scrollHeight;
-      }, 30);
-
-      try {
-        const savedMsg = await restDbClient.sendRoomMessage(activeRoom.id, {
-          text: textToSend || (audioToSend ? '🎙️ Voice Note' : '📷 Photo'),
-          type: audioToSend ? 'audio' : imageToSend ? 'image' : 'text',
-          imageUrl: imageToSend || undefined,
-          audioUrl: audioToSend || undefined,
-          audioDuration: msgData.audioDuration,
-          replyTo: msgData.replyTo,
-          isBusiness: isBusinessMsg,
-          senderPhoto: msgData.senderPhoto,
-          senderName: msgData.senderName
-        });
-        if (savedMsg && savedMsg.id) {
-          setMessages(prev => prev.map(m => (m.id === msgData.id ? { ...msgData, ...savedMsg } : m)));
-        }
-        const previewText = audioToSend ? '🎙️ Voice Note' : (imageToSend ? '📷 Photo' : textToSend);
-        setRooms(prev => prev.map(r => (r.id === activeRoom.id ? { ...r, lastMessage: previewText, updatedAt: new Date().toISOString() } : r)));
-        if (addHasanat) addHasanat(5);
-      } catch (err) {
-        console.warn("SQL message write error:", err);
-        showChatNotice('Could not send message. Please try again.', 'error');
       }
       return;
     }
@@ -1461,7 +1237,7 @@ export default function ChatView({
     }
 
     // Update in Firestore
-    if (myUser && !myUser.uid?.startsWith('local_') && !myUser.isRest && !activeRoom.id.startsWith('seeker_')) {
+    if (myUser?.uid && !activeRoom.id.startsWith('seeker_')) {
       try {
         await setDoc(doc(db, 'rooms', activeRoom.id), {
           type: updatedRoom.type,
@@ -1498,11 +1274,7 @@ export default function ChatView({
           return next;
         });
 
-        if ((myUser.isRest || myUser.uid.startsWith('rest_')) && !activeRoom.id.startsWith('seeker_')) {
-          await restDbClient.deleteRoomMessage(activeRoom.id, msg.id).catch(err => {
-            console.warn("Error deleting message from SQL DB:", err);
-          });
-        } else if (!myUser.uid.startsWith('local_') && !activeRoom.id.startsWith('seeker_') && !msg.id.startsWith('msg_')) {
+        if (myUser?.uid && !activeRoom.id.startsWith('seeker_') && !msg.id.startsWith('msg_')) {
           try {
             await deleteDoc(doc(db, `rooms/${activeRoom.id}/messages`, msg.id));
           } catch (err) {
@@ -1530,7 +1302,7 @@ export default function ChatView({
         setMessages([]);
         localStorage.removeItem(`sanctuary_msgs_${activeRoom.id}`);
 
-        if (!myUser.uid.startsWith('local_') && !myUser.isRest && !activeRoom.id.startsWith('seeker_')) {
+        if (myUser?.uid && !activeRoom.id.startsWith('seeker_')) {
           try {
             const msgsSnap = await getDocs(collection(db, `rooms/${activeRoom.id}/messages`));
             const delPromises = msgsSnap.docs.map(d => deleteDoc(doc(db, `rooms/${activeRoom.id}/messages`, d.id)));
@@ -1575,9 +1347,7 @@ export default function ChatView({
         }
         localStorage.removeItem(`sanctuary_msgs_${roomToDelete.id}`);
 
-        if ((myUser.isRest || myUser.uid.startsWith('rest_')) && !roomToDelete.id.startsWith('seeker_')) {
-          await restDbClient.deleteRoom(roomToDelete.id).catch(() => {});
-        } else if (!myUser.uid.startsWith('local_') && !roomToDelete.id.startsWith('seeker_')) {
+        if (myUser?.uid && !roomToDelete.id.startsWith('seeker_')) {
           try {
             await deleteDoc(doc(db, 'rooms', roomToDelete.id));
           } catch (e) {}
@@ -1612,7 +1382,7 @@ export default function ChatView({
     const msgsKey = `sanctuary_msgs_${activeRoom.id}`;
     localStorage.setItem(msgsKey, JSON.stringify(updatedMessages));
 
-    if (!myUser.uid.startsWith('local_') && !myUser.isRest && !activeRoom.id.startsWith('seeker_') && !msg.id.startsWith('msg_')) {
+    if (myUser?.uid && !activeRoom.id.startsWith('seeker_') && !msg.id.startsWith('msg_')) {
       try {
         await updateDoc(doc(db, `rooms/${activeRoom.id}/messages`, msg.id), {
           reactions: nextReactions
@@ -1633,7 +1403,7 @@ export default function ChatView({
     setActiveRoom(updatedRoom);
     setRooms(prev => prev.map(r => r.id === activeRoom.id ? updatedRoom : r));
 
-    if (myUser && !myUser.uid?.startsWith('local_') && !myUser.isRest && !activeRoom.id.startsWith('seeker_')) {
+    if (myUser?.uid && !activeRoom.id.startsWith('seeker_')) {
       try {
         await setDoc(doc(db, 'rooms', activeRoom.id), {
           pinnedMessage: nextPinned
@@ -1663,7 +1433,7 @@ export default function ChatView({
     }
 
     // Save to Firestore if connected
-    if (!myUser.uid.startsWith('local_') && !myUser.isRest && !targetRoomId.startsWith('group_')) {
+    if (myUser?.uid && !targetRoomId.startsWith('group_')) {
       try {
         await addDoc(collection(db, `rooms/${targetRoomId}/messages`), forwardPayload);
         await updateDoc(doc(db, 'rooms', targetRoomId), {
@@ -2010,27 +1780,7 @@ export default function ChatView({
       localStorage.setItem(localKey, JSON.stringify([newRoom, ...existingSaved]));
     } catch {}
 
-    if (myUser.isRest || myUser.uid.startsWith('rest_')) {
-      try {
-        await restDbClient.createRoom({
-          id: newRoom.id,
-          title: newRoom.name,
-          category: newRoom.category || 'community',
-          type: newRoom.type,
-          isBusiness: newRoom.isBusiness,
-          participants: allParticipantUids,
-          lastMessage: newRoom.lastMessage
-        });
-        await restDbClient.sendRoomMessage(newRoom.id, {
-          text: `👋 Assalamu Alaikum! Welcome everyone to "${newRoom.name}". This group has ${allParticipantUids.length} participant(s).`,
-          isBusiness: newRoom.isBusiness,
-          senderPhoto: myUser.photoURL,
-          senderName: myUser.displayName || 'Group Creator'
-        });
-      } catch (e) {
-        console.warn("Could not persist group room to SQL DB:", e);
-      }
-    } else if (!myUser.uid.startsWith('local_')) {
+    if (myUser?.uid) {
       try {
         const roomDocRef = await addDoc(collection(db, 'rooms'), {
           name: newRoom.name,
@@ -2103,7 +1853,7 @@ export default function ChatView({
     setShowAddMembersModal(false);
     setAddMembersSelected([]);
 
-    if (!myUser.uid.startsWith('local_') && !myUser.isRest && !activeRoom.id.startsWith('group_firdaws') && !activeRoom.id.startsWith('group_general')) {
+    if (myUser?.uid && !activeRoom.id.startsWith('group_firdaws') && !activeRoom.id.startsWith('group_general')) {
       try {
         await updateDoc(doc(db, 'rooms', activeRoom.id), {
           participants: updatedParticipants,

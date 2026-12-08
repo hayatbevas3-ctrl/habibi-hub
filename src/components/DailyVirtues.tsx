@@ -1,5 +1,4 @@
 import { useState, useEffect } from 'react';
-import { motion } from 'motion/react';
 import { Sparkles, Star, Heart, ShieldCheck, Quote, BookOpen, CheckCircle2, Volume2, Pause } from 'lucide-react';
 import { getVirtueForToday } from '../data/dailyVirtues.ts';
 import { VoiceService, VoicePlaybackState } from '../services/voiceService.ts';
@@ -51,10 +50,7 @@ export default function DailyVirtues() {
 
       <div className="grid grid-cols-1 lg:grid-cols-12 gap-6 items-start">
         {/* Main Virtue Block */}
-        <motion.div
-          initial={{ opacity: 0, y: 16 }}
-          whileInView={{ opacity: 1, y: 0 }}
-          viewport={{ once: true }}
+        <div
           onClick={() => {
             if (virtue.reference.toLowerCase().includes('sahih') || virtue.reference.toLowerCase().includes('tirmidhi')) {
                window.dispatchEvent(new CustomEvent('app_navigate', { detail: { tab: 'resources', extra: { resId: 'hadith' } } }));
@@ -101,13 +97,10 @@ export default function DailyVirtues() {
               <span className="text-xs font-black text-brand-primary uppercase tracking-widest">{virtue.reference}</span>
             </div>
           </div>
-        </motion.div>
+        </div>
 
         {/* Task Block */}
-        <motion.div
-          initial={{ opacity: 0, x: 16 }}
-          whileInView={{ opacity: 1, x: 0 }}
-          viewport={{ once: true }}
+        <div
           className="lg:col-span-4 p-6 rounded-3xl bg-gradient-to-br from-brand-sidebar/85 via-[#081b28]/80 to-brand-depth/95 border border-white/10 shadow-xl space-y-5"
         >
           <div>
@@ -128,7 +121,7 @@ export default function DailyVirtues() {
               </div>
             ))}
           </div>
-        </motion.div>
+        </div>
       </div>
     </section>
   );

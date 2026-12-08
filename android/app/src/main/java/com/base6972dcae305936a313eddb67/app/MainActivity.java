@@ -1,8 +1,19 @@
 package com.base6972dcae305936a313eddb67.app;
 
 import android.Manifest;
+import android.app.NotificationManager;
+import android.app.PendingIntent;
 import android.content.Intent;
+import android.content.pm.PackageInfo;
 import android.content.pm.PackageManager;
+import android.content.pm.Signature;
+import android.hardware.Sensor;
+import android.hardware.SensorEvent;
+import android.hardware.SensorEventListener;
+import android.hardware.SensorManager;
+import android.location.Location;
+import android.location.LocationListener;
+import android.location.LocationManager;
 import android.media.AudioAttributes;
 import android.media.MediaPlayer;
 import android.media.Ringtone;
@@ -10,35 +21,48 @@ import android.media.RingtoneManager;
 import android.net.Uri;
 import android.os.Build;
 import android.os.Bundle;
+import android.os.Handler;
+import android.os.Looper;
 import android.os.PowerManager;
 import android.provider.Settings;
 import android.speech.tts.TextToSpeech;
 import android.speech.tts.UtteranceProgressListener;
+import android.view.Surface;
+import android.view.View;
 import android.webkit.CookieManager;
 import android.webkit.JavascriptInterface;
-import android.webkit.PermissionRequest;
-import android.webkit.WebChromeClient;
 import android.webkit.WebSettings;
 import android.webkit.WebView;
 
 import androidx.core.app.ActivityCompat;
+import androidx.core.app.NotificationCompat;
 import androidx.core.content.ContextCompat;
 
 import com.getcapacitor.BridgeActivity;
+import com.google.android.gms.auth.api.signin.GoogleSignIn;
+import com.google.android.gms.auth.api.signin.GoogleSignInAccount;
+import com.google.android.gms.auth.api.signin.GoogleSignInClient;
+import com.google.android.gms.auth.api.signin.GoogleSignInOptions;
+import com.google.android.gms.common.api.ApiException;
+import com.google.android.gms.tasks.Task;
 
 import org.json.JSONArray;
 import org.json.JSONObject;
 
+import java.security.MessageDigest;
 import java.util.ArrayList;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Locale;
+import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicInteger;
 
 public class MainActivity extends BridgeActivity {
 
     private static final int REQ_NOTIF_PERMISSION = 4001;
     private static final int REQ_AUDIO_PERMISSION = 4002;
+    private static final int REQ_GOOGLE_SIGNIN = 4003;
+    private static final int REQ_LOCATION_PERMISSION = 4004;
     private static final String CHROME_UA =
         "Mozilla/5.0 (Linux; Android 13; Pixel 7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0.0.0 Mobile Safari/537.36";
 
@@ -49,7 +73,20 @@ public class MainActivity extends BridgeActivity {
     private final Object playerLock = new Object();
     private final AtomicInteger audioSessionSeq = new AtomicInteger(0);
     private volatile String pendingDeepLinkUrl = null;
-    private volatile PermissionRequest pendingWebAudioPermission = null;
+    private final Handler mainHandler = new Handler(Looper.getMainLooper());
+
+    private SensorManager compassSensorManager;
+    private Sensor rotationVectorSensor;
+    private Sensor accelSensor;
+    private Sensor magnetSensor;
+    private final float[] lastAccel = new float[3];
+    private final float[] lastMagnet = new float[3];
+    private boolean hasAccel = false;
+    private boolean hasMagnet = false;
+    private float smoothedAzimuth = Float.NaN;
+    private long lastCompassEmitMs = 0L;
+    private volatile boolean compassActive = false;
+    private SensorEventListener compassListener;
 
     @Override
     protected void onCreate(Bundle savedInstanceState) {
@@ -73,49 +110,16 @@ public class MainActivity extends BridgeActivity {
             settings.setDomStorageEnabled(true);
             settings.setDatabaseEnabled(true);
             settings.setJavaScriptEnabled(true);
+            settings.setGeolocationEnabled(true);
             settings.setMixedContentMode(WebSettings.MIXED_CONTENT_ALWAYS_ALLOW);
+            settings.setCacheMode(WebSettings.LOAD_DEFAULT);
+            webView.setLayerType(View.LAYER_TYPE_HARDWARE, null);
 
             CookieManager cookieManager = CookieManager.getInstance();
             cookieManager.setAcceptCookie(true);
             cookieManager.setAcceptThirdPartyCookies(webView, true);
 
-            webView.setWebChromeClient(new WebChromeClient() {
-                @Override
-                public void onPermissionRequest(final PermissionRequest request) {
-                    if (request == null) return;
-                    runOnUiThread(() -> {
-                        String[] resources = request.getResources();
-                        boolean wantsAudio = false;
-                        if (resources != null) {
-                            for (String res : resources) {
-                                if (PermissionRequest.RESOURCE_AUDIO_CAPTURE.equals(res)) {
-                                    wantsAudio = true;
-                                    break;
-                                }
-                            }
-                        }
-                        if (!wantsAudio) {
-                            try {
-                                request.grant(resources);
-                            } catch (Exception ignored) {}
-                            return;
-                        }
-                        if (ContextCompat.checkSelfPermission(MainActivity.this, Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED) {
-                            try {
-                                request.grant(new String[]{PermissionRequest.RESOURCE_AUDIO_CAPTURE});
-                            } catch (Exception ignored) {}
-                        } else {
-                            pendingWebAudioPermission = request;
-                            ActivityCompat.requestPermissions(
-                                MainActivity.this,
-                                new String[]{Manifest.permission.RECORD_AUDIO},
-                                REQ_AUDIO_PERMISSION
-                            );
-                        }
-                    });
-                }
-            });
-
+            // Preserve Capacitor's BridgeWebChromeClient (handles file picker, geolocation, camera & mic permissions)
             webView.addJavascriptInterface(new AndroidAudioBridge(webView), "AndroidAudioBridge");
         }
 
@@ -160,20 +164,108 @@ public class MainActivity extends BridgeActivity {
         super.onRequestPermissionsResult(requestCode, permissions, grantResults);
         if (requestCode == REQ_AUDIO_PERMISSION) {
             boolean granted = grantResults != null && grantResults.length > 0 && grantResults[0] == PackageManager.PERMISSION_GRANTED;
-            PermissionRequest req = pendingWebAudioPermission;
-            pendingWebAudioPermission = null;
-            if (req != null) {
-                runOnUiThread(() -> {
-                    try {
-                        if (granted) {
-                            req.grant(new String[]{PermissionRequest.RESOURCE_AUDIO_CAPTURE});
-                        } else {
-                            req.deny();
-                        }
-                    } catch (Exception ignored) {}
-                });
-            }
             notifyJsCallback("__onAndroidMicPermission", granted ? "granted" : "denied");
+        } else if (requestCode == REQ_LOCATION_PERMISSION) {
+            boolean granted = hasAnyLocationPermission();
+            if (!granted && grantResults != null) {
+                for (int res : grantResults) {
+                    if (res == PackageManager.PERMISSION_GRANTED) {
+                        granted = true;
+                        break;
+                    }
+                }
+            }
+            notifyJsCallback("__onAndroidLocationPermission", granted ? "granted" : "denied");
+        }
+    }
+
+    private boolean hasAnyLocationPermission() {
+        return ContextCompat.checkSelfPermission(this, Manifest.permission.ACCESS_FINE_LOCATION) == PackageManager.PERMISSION_GRANTED
+            || ContextCompat.checkSelfPermission(this, Manifest.permission.ACCESS_COARSE_LOCATION) == PackageManager.PERMISSION_GRANTED;
+    }
+
+    @Override
+    protected void onActivityResult(int requestCode, int resultCode, Intent data) {
+        super.onActivityResult(requestCode, resultCode, data);
+        if (requestCode == REQ_GOOGLE_SIGNIN) {
+            JSONObject payload = new JSONObject();
+            try {
+                Task<GoogleSignInAccount> task = GoogleSignIn.getSignedInAccountFromIntent(data);
+                GoogleSignInAccount account = task.getResult(ApiException.class);
+                if (account != null && account.getIdToken() != null && !account.getIdToken().isEmpty()) {
+                    payload.put("success", true);
+                    payload.put("idToken", account.getIdToken());
+                    payload.put("email", account.getEmail() != null ? account.getEmail() : "");
+                    payload.put("displayName", account.getDisplayName() != null ? account.getDisplayName() : "");
+                    payload.put("photoUrl", account.getPhotoUrl() != null ? account.getPhotoUrl().toString() : "");
+                    notifyJsCallback("__onAndroidGoogleSignIn", payload.toString());
+                    return;
+                }
+                payload.put("success", false);
+                payload.put("errorCode", -1);
+                payload.put("message", "Google Sign-In did not return an ID token.");
+                payload.put("sha1", computeAppSigningSha1());
+                payload.put("sha256", computeAppSigningSha256());
+                payload.put("packageName", getPackageName());
+            } catch (ApiException e) {
+                try {
+                    payload.put("success", false);
+                    payload.put("errorCode", e.getStatusCode());
+                    payload.put("cancelled", e.getStatusCode() == 12501);
+                    payload.put("message", e.getMessage() != null ? e.getMessage() : ("Google Sign-In error " + e.getStatusCode()));
+                    payload.put("sha1", computeAppSigningSha1());
+                    payload.put("sha256", computeAppSigningSha256());
+                    payload.put("packageName", getPackageName());
+                } catch (Exception ignored) {}
+            } catch (Exception e) {
+                try {
+                    payload.put("success", false);
+                    payload.put("errorCode", -2);
+                    payload.put("message", e.getMessage() != null ? e.getMessage() : "Google Sign-In failed");
+                    payload.put("sha1", computeAppSigningSha1());
+                    payload.put("sha256", computeAppSigningSha256());
+                    payload.put("packageName", getPackageName());
+                } catch (Exception ignored) {}
+            }
+            notifyJsCallback("__onAndroidGoogleSignIn", payload.toString());
+        }
+    }
+
+    private String computeAppSigningSha1() {
+        return computeAppSigningDigest("SHA-1");
+    }
+
+    private String computeAppSigningSha256() {
+        return computeAppSigningDigest("SHA-256");
+    }
+
+    private String computeAppSigningDigest(String algorithm) {
+        try {
+            PackageManager pm = getPackageManager();
+            Signature[] signatures = null;
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
+                PackageInfo info = pm.getPackageInfo(getPackageName(), PackageManager.GET_SIGNING_CERTIFICATES);
+                if (info.signingInfo != null) {
+                    signatures = info.signingInfo.hasMultipleSigners()
+                        ? info.signingInfo.getApkContentsSigners()
+                        : info.signingInfo.getSigningCertificateHistory();
+                }
+            } else {
+                @SuppressWarnings("deprecation")
+                PackageInfo info = pm.getPackageInfo(getPackageName(), PackageManager.GET_SIGNATURES);
+                signatures = info.signatures;
+            }
+            if (signatures == null || signatures.length == 0) return "";
+            MessageDigest md = MessageDigest.getInstance(algorithm);
+            byte[] digest = md.digest(signatures[0].toByteArray());
+            StringBuilder sb = new StringBuilder();
+            for (int i = 0; i < digest.length; i++) {
+                if (i > 0) sb.append(":");
+                sb.append(String.format(Locale.US, "%02X", digest[i] & 0xFF));
+            }
+            return sb.toString();
+        } catch (Exception e) {
+            return "";
         }
     }
 
@@ -182,6 +274,22 @@ public class MainActivity extends BridgeActivity {
         super.onNewIntent(intent);
         setIntent(intent);
         handleIncomingIntent(intent);
+    }
+
+    @Override
+    public void onResume() {
+        super.onResume();
+        SanctuaryAlarmReceiver.ensureAllChannels(getApplicationContext());
+        if (compassActive) {
+            registerCompassSensors();
+        }
+        notifyJsCallback("__onAndroidAppResume", String.valueOf(System.currentTimeMillis()));
+    }
+
+    @Override
+    public void onPause() {
+        unregisterCompassSensors();
+        super.onPause();
     }
 
     private void handleIncomingIntent(Intent intent) {
@@ -255,8 +363,115 @@ public class MainActivity extends BridgeActivity {
         return parts;
     }
 
+    private boolean registerCompassSensors() {
+        try {
+            if (compassSensorManager == null) {
+                compassSensorManager = (SensorManager) getSystemService(SENSOR_SERVICE);
+            }
+            if (compassSensorManager == null) return false;
+
+            if (compassListener == null) {
+                compassListener = new SensorEventListener() {
+                    private final float[] rotationMatrix = new float[9];
+                    private final float[] remappedMatrix = new float[9];
+                    private final float[] orientation = new float[3];
+
+                    @Override
+                    public void onSensorChanged(SensorEvent event) {
+                        if (!compassActive || event == null) return;
+                        float azimuthDeg = Float.NaN;
+                        if (event.sensor.getType() == Sensor.TYPE_ROTATION_VECTOR) {
+                            SensorManager.getRotationMatrixFromVector(rotationMatrix, event.values);
+                            azimuthDeg = computeRemappedAzimuth(rotationMatrix, remappedMatrix, orientation);
+                        } else if (event.sensor.getType() == Sensor.TYPE_ACCELEROMETER) {
+                            System.arraycopy(event.values, 0, lastAccel, 0, Math.min(3, event.values.length));
+                            hasAccel = true;
+                        } else if (event.sensor.getType() == Sensor.TYPE_MAGNETIC_FIELD) {
+                            System.arraycopy(event.values, 0, lastMagnet, 0, Math.min(3, event.values.length));
+                            hasMagnet = true;
+                        }
+
+                        if (Float.isNaN(azimuthDeg) && hasAccel && hasMagnet) {
+                            if (SensorManager.getRotationMatrix(rotationMatrix, null, lastAccel, lastMagnet)) {
+                                azimuthDeg = computeRemappedAzimuth(rotationMatrix, remappedMatrix, orientation);
+                            }
+                        }
+
+                        if (!Float.isNaN(azimuthDeg)) {
+                            if (Float.isNaN(smoothedAzimuth)) {
+                                smoothedAzimuth = azimuthDeg;
+                            } else {
+                                float diff = ((azimuthDeg - smoothedAzimuth + 540f) % 360f) - 180f;
+                                smoothedAzimuth = ((smoothedAzimuth + diff * 0.22f) + 360f) % 360f;
+                            }
+                            long now = System.currentTimeMillis();
+                            if (now - lastCompassEmitMs >= 45L) {
+                                lastCompassEmitMs = now;
+                                notifyJsCallback("__onAndroidCompassHeading", String.format(Locale.US, "%.2f", smoothedAzimuth));
+                            }
+                        }
+                    }
+
+                    @Override
+                    public void onAccuracyChanged(Sensor sensor, int accuracy) {}
+                };
+            }
+
+            unregisterCompassSensors();
+            rotationVectorSensor = compassSensorManager.getDefaultSensor(Sensor.TYPE_ROTATION_VECTOR);
+            if (rotationVectorSensor != null) {
+                return compassSensorManager.registerListener(compassListener, rotationVectorSensor, SensorManager.SENSOR_DELAY_UI);
+            }
+            accelSensor = compassSensorManager.getDefaultSensor(Sensor.TYPE_ACCELEROMETER);
+            magnetSensor = compassSensorManager.getDefaultSensor(Sensor.TYPE_MAGNETIC_FIELD);
+            if (accelSensor != null && magnetSensor != null) {
+                boolean ok1 = compassSensorManager.registerListener(compassListener, accelSensor, SensorManager.SENSOR_DELAY_UI);
+                boolean ok2 = compassSensorManager.registerListener(compassListener, magnetSensor, SensorManager.SENSOR_DELAY_UI);
+                return ok1 && ok2;
+            }
+        } catch (Exception ignored) {}
+        return false;
+    }
+
+    private float computeRemappedAzimuth(float[] rotationMatrix, float[] remappedMatrix, float[] orientation) {
+        int rotation = Surface.ROTATION_0;
+        try {
+            if (getWindowManager() != null && getWindowManager().getDefaultDisplay() != null) {
+                rotation = getWindowManager().getDefaultDisplay().getRotation();
+            }
+        } catch (Exception ignored) {}
+
+        int axisX = SensorManager.AXIS_X;
+        int axisY = SensorManager.AXIS_Y;
+        if (rotation == Surface.ROTATION_90) {
+            axisX = SensorManager.AXIS_Y;
+            axisY = SensorManager.AXIS_MINUS_X;
+        } else if (rotation == Surface.ROTATION_180) {
+            axisX = SensorManager.AXIS_MINUS_X;
+            axisY = SensorManager.AXIS_MINUS_Y;
+        } else if (rotation == Surface.ROTATION_270) {
+            axisX = SensorManager.AXIS_MINUS_Y;
+            axisY = SensorManager.AXIS_X;
+        }
+        SensorManager.remapCoordinateSystem(rotationMatrix, axisX, axisY, remappedMatrix);
+        SensorManager.getOrientation(remappedMatrix, orientation);
+        float deg = (float) Math.toDegrees(orientation[0]);
+        return (deg + 360f) % 360f;
+    }
+
+    private void unregisterCompassSensors() {
+        try {
+            if (compassSensorManager != null && compassListener != null) {
+                compassSensorManager.unregisterListener(compassListener);
+            }
+        } catch (Exception ignored) {}
+    }
+
     @Override
     public void onDestroy() {
+        compassActive = false;
+        unregisterCompassSensors();
+        mainHandler.removeCallbacksAndMessages(null);
         audioSessionSeq.incrementAndGet();
         releaseNativePlayer();
         if (tts != null) {
@@ -316,14 +531,225 @@ public class MainActivity extends BridgeActivity {
         }
 
         @JavascriptInterface
+        public boolean hasLocationPermission() {
+            return hasAnyLocationPermission();
+        }
+
+        @JavascriptInterface
+        public void requestLocationPermission() {
+            runOnUiThread(() -> {
+                if (hasAnyLocationPermission()) {
+                    notifyJsCallback("__onAndroidLocationPermission", "granted");
+                } else {
+                    ActivityCompat.requestPermissions(
+                        MainActivity.this,
+                        new String[]{
+                            Manifest.permission.ACCESS_FINE_LOCATION,
+                            Manifest.permission.ACCESS_COARSE_LOCATION
+                        },
+                        REQ_LOCATION_PERMISSION
+                    );
+                }
+            });
+        }
+
+        @JavascriptInterface
+        public boolean isLocationEnabled() {
+            try {
+                LocationManager lm = (LocationManager) getSystemService(LOCATION_SERVICE);
+                if (lm == null) return false;
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
+                    return lm.isLocationEnabled();
+                }
+                return lm.isProviderEnabled(LocationManager.GPS_PROVIDER)
+                    || lm.isProviderEnabled(LocationManager.NETWORK_PROVIDER);
+            } catch (Exception e) {
+                return true;
+            }
+        }
+
+        @JavascriptInterface
+        public void openLocationSettings() {
+            runOnUiThread(() -> {
+                try {
+                    Intent intent = new Intent(Settings.ACTION_LOCATION_SOURCE_SETTINGS);
+                    intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
+                    startActivity(intent);
+                } catch (Exception ignored) {}
+            });
+        }
+
+        @JavascriptInterface
+        public void getCurrentLocationNative(final String requestId) {
+            final String safeReqId = (requestId != null && !requestId.isEmpty()) ? requestId : ("loc_" + System.currentTimeMillis());
+            if (!hasAnyLocationPermission()) {
+                emitNativeLocationError(safeReqId, "PERMISSION_DENIED", "Location permission has not been granted.");
+                return;
+            }
+            mainHandler.post(() -> {
+                try {
+                    final LocationManager lm = (LocationManager) getSystemService(LOCATION_SERVICE);
+                    if (lm == null) {
+                        emitNativeLocationError(safeReqId, "UNAVAILABLE", "Android LocationManager is unavailable.");
+                        return;
+                    }
+
+                    Location bestCached = null;
+                    String[] candidateProviders = new String[]{
+                        LocationManager.GPS_PROVIDER,
+                        LocationManager.NETWORK_PROVIDER,
+                        LocationManager.PASSIVE_PROVIDER
+                    };
+                    for (String p : candidateProviders) {
+                        try {
+                            Location loc = lm.getLastKnownLocation(p);
+                            if (loc != null && isBetterLocation(loc, bestCached)) {
+                                bestCached = loc;
+                            }
+                        } catch (SecurityException | IllegalArgumentException ignored) {}
+                    }
+
+                    long now = System.currentTimeMillis();
+                    if (bestCached != null && (now - bestCached.getTime()) <= 120_000L && bestCached.getAccuracy() <= 150f) {
+                        emitNativeLocationSuccess(safeReqId, bestCached);
+                        return;
+                    }
+
+                    final Location fallbackCached = bestCached;
+                    final AtomicBoolean completed = new AtomicBoolean(false);
+                    final List<LocationListener> activeListeners = new ArrayList<>();
+                    final Runnable cleanupAll = () -> {
+                        for (LocationListener l : activeListeners) {
+                            try {
+                                lm.removeUpdates(l);
+                            } catch (Exception ignored) {}
+                        }
+                        activeListeners.clear();
+                    };
+
+                    List<String> activeProviders = new ArrayList<>();
+                    if (lm.isProviderEnabled(LocationManager.NETWORK_PROVIDER)) {
+                        activeProviders.add(LocationManager.NETWORK_PROVIDER);
+                    }
+                    if (lm.isProviderEnabled(LocationManager.GPS_PROVIDER)) {
+                        activeProviders.add(LocationManager.GPS_PROVIDER);
+                    }
+                    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+                        try {
+                            if (lm.hasProvider(LocationManager.FUSED_PROVIDER) && lm.isProviderEnabled(LocationManager.FUSED_PROVIDER)) {
+                                activeProviders.add(LocationManager.FUSED_PROVIDER);
+                            }
+                        } catch (Exception ignored) {}
+                    }
+
+                    if (activeProviders.isEmpty()) {
+                        if (fallbackCached != null) {
+                            emitNativeLocationSuccess(safeReqId, fallbackCached);
+                        } else {
+                            emitNativeLocationError(safeReqId, "LOCATION_DISABLED", "Device Location (GPS) is switched off.");
+                        }
+                        return;
+                    }
+
+                    final Runnable timeoutRunnable = () -> {
+                        if (completed.compareAndSet(false, true)) {
+                            cleanupAll.run();
+                            if (fallbackCached != null) {
+                                emitNativeLocationSuccess(safeReqId, fallbackCached);
+                            } else {
+                                emitNativeLocationError(safeReqId, "TIMEOUT", "Timed out waiting for a GPS fix.");
+                            }
+                        }
+                    };
+                    mainHandler.postDelayed(timeoutRunnable, 8000L);
+
+                    for (String provider : activeProviders) {
+                        LocationListener listener = new LocationListener() {
+                            @Override
+                            public void onLocationChanged(Location location) {
+                                if (location != null && completed.compareAndSet(false, true)) {
+                                    mainHandler.removeCallbacks(timeoutRunnable);
+                                    cleanupAll.run();
+                                    emitNativeLocationSuccess(safeReqId, location);
+                                }
+                            }
+
+                            @Override
+                            public void onStatusChanged(String p, int status, Bundle extras) {}
+
+                            @Override
+                            public void onProviderEnabled(String p) {}
+
+                            @Override
+                            public void onProviderDisabled(String p) {}
+                        };
+                        activeListeners.add(listener);
+                        try {
+                            lm.requestLocationUpdates(provider, 0L, 0f, listener, Looper.getMainLooper());
+                        } catch (Exception ignored) {}
+                    }
+                } catch (Exception e) {
+                    emitNativeLocationError(safeReqId, "ERROR", e.getMessage() != null ? e.getMessage() : "Location failed.");
+                }
+            });
+        }
+
+        private boolean isBetterLocation(Location candidate, Location currentBest) {
+            if (currentBest == null) return true;
+            long timeDelta = candidate.getTime() - currentBest.getTime();
+            if (timeDelta > 120_000L) return true;
+            if (timeDelta < -120_000L) return false;
+            return candidate.getAccuracy() < currentBest.getAccuracy();
+        }
+
+        private void emitNativeLocationSuccess(String requestId, Location loc) {
+            try {
+                JSONObject obj = new JSONObject();
+                obj.put("success", true);
+                obj.put("requestId", requestId);
+                obj.put("lat", loc.getLatitude());
+                obj.put("lng", loc.getLongitude());
+                obj.put("accuracy", loc.hasAccuracy() ? loc.getAccuracy() : 0);
+                obj.put("provider", loc.getProvider() != null ? loc.getProvider() : "android");
+                notifyJsCallback("__onAndroidLocationResult", obj.toString());
+            } catch (Exception ignored) {}
+        }
+
+        private void emitNativeLocationError(String requestId, String code, String message) {
+            try {
+                JSONObject obj = new JSONObject();
+                obj.put("success", false);
+                obj.put("requestId", requestId);
+                obj.put("code", code);
+                obj.put("message", message);
+                notifyJsCallback("__onAndroidLocationResult", obj.toString());
+            } catch (Exception ignored) {}
+        }
+
+        @JavascriptInterface
+        public boolean startCompass() {
+            compassActive = true;
+            runOnUiThread(MainActivity.this::registerCompassSensors);
+            return true;
+        }
+
+        @JavascriptInterface
+        public void stopCompass() {
+            compassActive = false;
+            runOnUiThread(MainActivity.this::unregisterCompassSensors);
+        }
+
+        @JavascriptInterface
         public boolean openExternalUrl(final String url) {
-            if (url == null || (!url.startsWith("https://") && !url.startsWith("http://"))) {
+            if (url == null) return false;
+            final String trimmed = url.trim();
+            if (!trimmed.startsWith("https://") && !trimmed.startsWith("http://") && !trimmed.startsWith("geo:")) {
                 return false;
             }
             try {
-                Intent browserIntent = new Intent(Intent.ACTION_VIEW, Uri.parse(url));
-                browserIntent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
-                startActivity(browserIntent);
+                Intent viewIntent = new Intent(Intent.ACTION_VIEW, Uri.parse(trimmed));
+                viewIntent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
+                startActivity(viewIntent);
                 return true;
             } catch (Exception e) {
                 return false;
@@ -335,6 +761,101 @@ public class MainActivity extends BridgeActivity {
             String url = pendingDeepLinkUrl;
             pendingDeepLinkUrl = null;
             return url;
+        }
+
+        @JavascriptInterface
+        public void setNativeWindowBackground(final String hexColor) {
+            if (hexColor == null || hexColor.trim().isEmpty()) return;
+            runOnUiThread(() -> {
+                try {
+                    int parsed = android.graphics.Color.parseColor(hexColor.trim());
+                    if (getWindow() != null && getWindow().getDecorView() != null) {
+                        getWindow().getDecorView().setBackgroundColor(parsed);
+                    }
+                } catch (Exception ignored) {}
+            });
+        }
+
+        @JavascriptInterface
+        public boolean hasGoogleSignIn() {
+            return true;
+        }
+
+        @JavascriptInterface
+        public String getAppSigningSha1() {
+            return computeAppSigningSha1();
+        }
+
+        @JavascriptInterface
+        public String getAppSigningSha256() {
+            return computeAppSigningSha256();
+        }
+
+        @JavascriptInterface
+        public boolean signInWithGoogleNative(final String serverClientId) {
+            if (serverClientId == null || serverClientId.trim().isEmpty()) {
+                try {
+                    JSONObject err = new JSONObject();
+                    err.put("success", false);
+                    err.put("errorCode", -3);
+                    err.put("message", "Missing Firebase OAuth client ID.");
+                    notifyJsCallback("__onAndroidGoogleSignIn", err.toString());
+                } catch (Exception ignored) {}
+                return false;
+            }
+            runOnUiThread(() -> {
+                try {
+                    GoogleSignInOptions gso = new GoogleSignInOptions.Builder(GoogleSignInOptions.DEFAULT_SIGN_IN)
+                        .requestIdToken(serverClientId.trim())
+                        .requestEmail()
+                        .requestProfile()
+                        .build();
+                    GoogleSignInClient client = GoogleSignIn.getClient(MainActivity.this, gso);
+                    client.signOut().addOnCompleteListener(MainActivity.this, task -> {
+                        try {
+                            Intent signInIntent = client.getSignInIntent();
+                            startActivityForResult(signInIntent, REQ_GOOGLE_SIGNIN);
+                        } catch (Exception launchErr) {
+                            try {
+                                JSONObject err = new JSONObject();
+                                err.put("success", false);
+                                err.put("errorCode", -4);
+                                err.put("message", launchErr.getMessage() != null ? launchErr.getMessage() : "Unable to launch Google Sign-In.");
+                                err.put("sha1", computeAppSigningSha1());
+                                err.put("sha256", computeAppSigningSha256());
+                                err.put("packageName", getPackageName());
+                                notifyJsCallback("__onAndroidGoogleSignIn", err.toString());
+                            } catch (Exception ignored) {}
+                        }
+                    });
+                } catch (Exception e) {
+                    try {
+                        JSONObject err = new JSONObject();
+                        err.put("success", false);
+                        err.put("errorCode", -5);
+                        err.put("message", e.getMessage() != null ? e.getMessage() : "Google Play Services unavailable.");
+                        err.put("sha1", computeAppSigningSha1());
+                        err.put("sha256", computeAppSigningSha256());
+                        err.put("packageName", getPackageName());
+                        notifyJsCallback("__onAndroidGoogleSignIn", err.toString());
+                    } catch (Exception ignored) {}
+                }
+            });
+            return true;
+        }
+
+        @JavascriptInterface
+        public void signOutGoogleNative(final String serverClientId) {
+            if (serverClientId == null || serverClientId.trim().isEmpty()) return;
+            runOnUiThread(() -> {
+                try {
+                    GoogleSignInOptions gso = new GoogleSignInOptions.Builder(GoogleSignInOptions.DEFAULT_SIGN_IN)
+                        .requestIdToken(serverClientId.trim())
+                        .requestEmail()
+                        .build();
+                    GoogleSignIn.getClient(MainActivity.this, gso).signOut();
+                } catch (Exception ignored) {}
+            });
         }
 
         @JavascriptInterface
@@ -487,6 +1008,11 @@ public class MainActivity extends BridgeActivity {
         public void stopUrl() {
             audioSessionSeq.incrementAndGet();
             releaseNativePlayer();
+            try {
+                Intent stopAdhan = new Intent(MainActivity.this, SanctuaryAdhanService.class);
+                stopAdhan.setAction(SanctuaryAdhanService.ACTION_STOP_ADHAN);
+                startService(stopAdhan);
+            } catch (Exception ignored) {}
         }
 
         @JavascriptInterface
@@ -550,6 +1076,63 @@ public class MainActivity extends BridgeActivity {
             try {
                 SanctuaryAlarmReceiver.cancelByPrefix(getApplicationContext(), prefix);
             } catch (Exception ignored) {}
+        }
+
+        @JavascriptInterface
+        public boolean showImmediateNotification(
+            final String title,
+            final String body,
+            final String rawChannelId,
+            final String actionUrl,
+            final int notifId
+        ) {
+            try {
+                if (Build.VERSION.SDK_INT >= 33) {
+                    if (ContextCompat.checkSelfPermission(MainActivity.this, "android.permission.POST_NOTIFICATIONS") != PackageManager.PERMISSION_GRANTED) {
+                        return false;
+                    }
+                }
+                String channelId = SanctuaryAlarmReceiver.normalizeChannelId(rawChannelId);
+                SanctuaryAlarmReceiver.ensureChannel(getApplicationContext(), channelId);
+
+                int requestCode = notifId > 0 ? notifId : (int) (System.currentTimeMillis() & 0x7FFFFFFF);
+                Intent launchIntent = new Intent(MainActivity.this, MainActivity.class);
+                launchIntent.setFlags(Intent.FLAG_ACTIVITY_NEW_TASK | Intent.FLAG_ACTIVITY_CLEAR_TOP | Intent.FLAG_ACTIVITY_SINGLE_TOP);
+                if (actionUrl != null && !actionUrl.trim().isEmpty()) {
+                    launchIntent.putExtra(SanctuaryAlarmReceiver.EXTRA_ACTION_URL, actionUrl);
+                }
+
+                PendingIntent pi = PendingIntent.getActivity(
+                    getApplicationContext(),
+                    requestCode,
+                    launchIntent,
+                    PendingIntent.FLAG_UPDATE_CURRENT | PendingIntent.FLAG_IMMUTABLE
+                );
+
+                Uri soundUri = RingtoneManager.getDefaultUri(RingtoneManager.TYPE_NOTIFICATION);
+                NotificationCompat.Builder builder = new NotificationCompat.Builder(getApplicationContext(), channelId)
+                    .setSmallIcon(R.drawable.ic_stat_sanctuary)
+                    .setColor(0xFF10B981)
+                    .setContentTitle((title != null && !title.trim().isEmpty()) ? title : "Habibi Sanctuary")
+                    .setContentText(body != null ? body : "")
+                    .setStyle(new NotificationCompat.BigTextStyle().bigText(body != null ? body : ""))
+                    .setPriority(NotificationCompat.PRIORITY_HIGH)
+                    .setVisibility(NotificationCompat.VISIBILITY_PUBLIC)
+                    .setAutoCancel(true)
+                    .setDefaults(NotificationCompat.DEFAULT_VIBRATE | NotificationCompat.DEFAULT_LIGHTS)
+                    .setContentIntent(pi);
+
+                if (soundUri != null) {
+                    builder.setSound(soundUri);
+                }
+
+                NotificationManager nm = (NotificationManager) getSystemService(NOTIFICATION_SERVICE);
+                if (nm == null) return false;
+                nm.notify(requestCode, builder.build());
+                return true;
+            } catch (Exception e) {
+                return false;
+            }
         }
     }
 }

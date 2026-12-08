@@ -34,6 +34,7 @@ import {
   CURATED_THEMES,
   SPIRITUAL_MOODS,
   ThemeService,
+  ThemeColorMode,
   SpiritualTheme,
   CustomThemeConfig,
   SpiritualMoodOption
@@ -82,6 +83,24 @@ export default function ThemeCustomizerView({
 }: ThemeCustomizerViewProps) {
   // Tab: 'curated' | 'mood' | 'builder' | 'saved'
   const [activeStudioTab, setActiveStudioTab] = useState<'curated' | 'mood' | 'builder' | 'saved'>('curated');
+  const [colorMode, setColorMode] = useState<ThemeColorMode>(() => ThemeService.getColorMode());
+
+  useEffect(() => {
+    const onThemeChange = (e: Event) => {
+      const next = (e as CustomEvent)?.detail?.colorMode;
+      if (next === 'light' || next === 'dark') {
+        setColorMode(next);
+      }
+    };
+    window.addEventListener('app_theme_changed', onThemeChange);
+    return () => window.removeEventListener('app_theme_changed', onThemeChange);
+  }, []);
+
+  const handleSetColorMode = (mode: ThemeColorMode) => {
+    setColorMode(mode);
+    ThemeService.setColorMode(mode);
+    triggerAppliedToast(`Switched all themes to ${mode === 'light' ? 'Daylight Light Mode' : 'Nightfall Dark Mode'}`);
+  };
 
   // Category filter for curated themes
   const [selectedCategory, setSelectedCategory] = useState<string>('all');
@@ -122,6 +141,7 @@ export default function ThemeCustomizerView({
   // Copied state indicator
   const [copiedCode, setCopiedCode] = useState(false);
   const [appliedNotification, setAppliedNotification] = useState<string | null>(null);
+  const [pendingDeleteId, setPendingDeleteId] = useState<string | null>(null);
 
   // Interactive Tasbih preview counter
   const [previewDhikrCount, setPreviewDhikrCount] = useState<number>(33);
@@ -170,13 +190,18 @@ export default function ThemeCustomizerView({
 
   const handleDeleteSavedCustom = (id: string, e: React.MouseEvent) => {
     e.stopPropagation();
-    if (confirm('Are you sure you want to delete this custom theme preset?')) {
-      ThemeService.deleteCustomTheme(id);
-      setSavedThemes(ThemeService.getSavedCustomThemes());
-      if (theme === 'custom' && activeCustomConfig?.id === id) {
-        handleApplyCuratedTheme('aloha');
-      }
+    if (pendingDeleteId !== id) {
+      setPendingDeleteId(id);
+      setTimeout(() => setPendingDeleteId((prev) => (prev === id ? null : prev)), 3500);
+      return;
     }
+    setPendingDeleteId(null);
+    ThemeService.deleteCustomTheme(id);
+    setSavedThemes(ThemeService.getSavedCustomThemes());
+    if (theme === 'custom' && activeCustomConfig?.id === id) {
+      handleApplyCuratedTheme('aloha');
+    }
+    triggerAppliedToast('Custom preset deleted.');
   };
 
   const triggerAppliedToast = (msg: string) => {
@@ -223,7 +248,7 @@ export default function ThemeCustomizerView({
             initial={{ opacity: 0, y: -20, scale: 0.95 }}
             animate={{ opacity: 1, y: 0, scale: 1 }}
             exit={{ opacity: 0, y: -20, scale: 0.95 }}
-            className="fixed top-6 right-6 z-50 p-4 rounded-2xl bg-brand-primary text-black font-bold text-xs shadow-2xl shadow-brand-primary/40 flex items-center gap-3 border border-white/20"
+            className="fixed top-6 right-6 z-50 p-4 rounded-2xl bg-brand-primary text-on-primary font-bold text-xs shadow-2xl shadow-brand-primary/40 flex items-center gap-3 border border-white/20"
           >
             <Sparkles size={18} className="animate-spin" />
             <span>{appliedNotification}</span>
@@ -267,10 +292,38 @@ export default function ThemeCustomizerView({
             </div>
           </div>
 
-          <div className="flex items-center gap-3 w-full md:w-auto shrink-0 flex-wrap">
+          <div className="flex items-center gap-2.5 w-full md:w-auto shrink-0 flex-wrap">
+            {/* Universal Dark / Light Mode Segmented Toggle */}
+            <div className="inline-flex items-center p-1 rounded-xl bg-black/30 border border-white/15 shrink-0">
+              <button
+                type="button"
+                onClick={() => handleSetColorMode('dark')}
+                className={`btn-3d px-3 py-1.5 rounded-lg text-xs font-bold flex items-center gap-1.5 transition-all cursor-pointer ${
+                  colorMode === 'dark'
+                    ? 'bg-brand-primary text-on-primary shadow-sm'
+                    : 'text-slate-300 hover:text-white'
+                }`}
+              >
+                <Moon size={13} />
+                <span>Dark</span>
+              </button>
+              <button
+                type="button"
+                onClick={() => handleSetColorMode('light')}
+                className={`btn-3d px-3 py-1.5 rounded-lg text-xs font-bold flex items-center gap-1.5 transition-all cursor-pointer ${
+                  colorMode === 'light'
+                    ? 'bg-brand-primary text-on-primary shadow-sm'
+                    : 'text-slate-300 hover:text-white'
+                }`}
+              >
+                <Sun size={13} />
+                <span>Light</span>
+              </button>
+            </div>
+
             <button
               onClick={copyThemeShareCode}
-              className="flex-1 md:flex-initial py-2.5 px-4 rounded-xl bg-black/30 border border-white/15 hover:border-brand-primary text-slate-200 hover:text-white text-xs font-bold flex items-center justify-center gap-2 transition-all cursor-pointer whitespace-nowrap"
+              className="btn-3d flex-1 md:flex-initial py-2.5 px-4 rounded-xl bg-black/30 border border-white/15 hover:border-brand-primary text-slate-200 hover:text-white text-xs font-bold flex items-center justify-center gap-2 transition-all cursor-pointer whitespace-nowrap"
               title="Copy Theme Configuration JSON"
             >
               {copiedCode ? <Check size={14} className="text-emerald-400" /> : <Copy size={14} />}
@@ -279,7 +332,7 @@ export default function ThemeCustomizerView({
 
             <button
               onClick={() => handleApplyCuratedTheme('aloha')}
-              className="flex-1 md:flex-initial py-2.5 px-4 rounded-xl bg-black/30 border border-white/15 hover:border-brand-primary text-slate-300 hover:text-white text-xs font-bold flex items-center justify-center gap-2 transition-all cursor-pointer whitespace-nowrap"
+              className="btn-3d flex-1 md:flex-initial py-2.5 px-4 rounded-xl bg-black/30 border border-white/15 hover:border-brand-primary text-slate-300 hover:text-white text-xs font-bold flex items-center justify-center gap-2 transition-all cursor-pointer whitespace-nowrap"
               title="Reset to Aloha Oceanic Gold default"
             >
               <RefreshCw size={14} />
@@ -347,7 +400,7 @@ export default function ThemeCustomizerView({
                 onClick={() => setSelectedCategory(cat.id)}
                 className={`py-2 px-1 border-b-2 text-xs font-bold whitespace-nowrap transition-all cursor-pointer shrink-0 ${
                   selectedCategory === cat.id
-                    ? 'border-brand-primary text-white'
+                    ? 'border-brand-primary text-brand-primary'
                     : 'border-transparent text-slate-400 hover:text-white'
                 }`}
               >
@@ -364,7 +417,7 @@ export default function ThemeCustomizerView({
                 <div
                   key={item.id}
                   onClick={() => handleApplyCuratedTheme(item.id)}
-                  className={`p-5 rounded-2xl bg-gradient-to-br from-brand-sidebar/85 via-[#081b28]/80 to-brand-depth/95 border transition-all flex flex-col justify-between gap-4 group cursor-pointer shadow-xl ${
+                  className={`card-3d p-5 rounded-2xl bg-gradient-to-br from-brand-sidebar/85 via-[#081b28]/80 to-brand-depth/95 border transition-all flex flex-col justify-between gap-4 group cursor-pointer shadow-xl ${
                     isSelected
                       ? 'border-brand-primary ring-1 ring-brand-primary/35'
                       : 'border-white/10 hover:border-brand-primary/35'
@@ -408,21 +461,23 @@ export default function ThemeCustomizerView({
                   <div className="space-y-2.5 pt-2">
                     <div className="flex items-center gap-2">
                       <div
-                        className="w-7 h-7 rounded-lg border border-white/20 flex items-center justify-center text-white"
+                        className="w-7 h-7 rounded-lg border border-slate-300 dark:border-white/20 flex items-center justify-center text-white shadow-xs"
                         style={{ backgroundColor: item.colors.primary }}
                         title={`Primary Accent: ${item.colors.primary}`}
                       >
                         <Sparkles size={11} />
                       </div>
                       <div
-                        className="w-7 h-7 rounded-lg border border-white/20 flex items-center justify-center text-white"
+                        className="w-7 h-7 rounded-lg border border-slate-300 dark:border-white/20 flex items-center justify-center text-white shadow-xs"
                         style={{ backgroundColor: item.colors.secondary }}
                         title={`Secondary Hue: ${item.colors.secondary}`}
                       >
                         <Waves size={11} />
                       </div>
                       <div
-                        className="w-7 h-7 rounded-lg border border-white/20 flex items-center justify-center text-white"
+                        className={`w-7 h-7 rounded-lg border border-slate-300 dark:border-white/20 flex items-center justify-center shadow-xs ${
+                          item.category === 'light' ? 'text-slate-900' : 'text-white'
+                        }`}
                         style={{ backgroundColor: item.colors.depth }}
                         title={`Background Depth: ${item.colors.depth}`}
                       >
@@ -503,7 +558,7 @@ export default function ThemeCustomizerView({
 
                     <button
                       type="button"
-                      className="px-4 py-1.5 bg-brand-primary text-black font-black text-xs rounded-lg transition-all hover:brightness-110 cursor-pointer whitespace-nowrap self-start sm:self-auto"
+                      className="px-4 py-1.5 bg-brand-primary text-on-primary font-black text-xs rounded-lg transition-all hover:brightness-110 cursor-pointer whitespace-nowrap self-start sm:self-auto"
                     >
                       Apply Mood
                     </button>
@@ -541,7 +596,7 @@ export default function ThemeCustomizerView({
                 <button
                   type="button"
                   onClick={randomizeCustomPalette}
-                  className="px-3 py-2 bg-white/5 hover:bg-white/10 text-slate-300 border border-white/10 rounded-xl text-xs font-bold flex items-center gap-1.5 transition-all cursor-pointer"
+                  className="btn-3d px-3 py-2 bg-white/5 hover:bg-white/10 text-slate-300 border border-white/10 rounded-xl text-xs font-bold flex items-center gap-1.5 transition-all cursor-pointer"
                 >
                   <Wand2 size={14} className="text-amber-400" /> Randomize Harmony
                 </button>
@@ -549,7 +604,7 @@ export default function ThemeCustomizerView({
                 <button
                   type="button"
                   onClick={handleSaveAndApplyCustomTheme}
-                  className="px-5 py-2 bg-brand-primary text-black font-black text-xs uppercase tracking-wider rounded-xl shadow-lg shadow-brand-primary/30 transition-all hover:scale-105 cursor-pointer"
+                  className="btn-3d btn-3d-aurora sheen-3d px-5 py-2 bg-brand-primary text-on-primary font-black text-xs uppercase tracking-wider rounded-xl shadow-lg shadow-brand-primary/30 transition-all cursor-pointer"
                 >
                   Save & Apply Custom Theme
                 </button>
@@ -733,7 +788,7 @@ export default function ThemeCustomizerView({
                       onClick={() => setCustomForm({ ...customForm, glowIntensity: intensity })}
                       className={`py-2 rounded-xl text-[10px] font-black uppercase transition-all cursor-pointer ${
                         customForm.glowIntensity === intensity
-                          ? 'bg-brand-primary text-black font-black shadow-md'
+                          ? 'bg-brand-primary text-on-primary font-black shadow-md'
                           : 'bg-white/5 text-slate-400 hover:text-white'
                       }`}
                     >
@@ -760,7 +815,7 @@ export default function ThemeCustomizerView({
                       onClick={() => setCustomForm({ ...customForm, patternType: pat.id as any })}
                       className={`py-2 rounded-xl text-[10px] font-black uppercase transition-all cursor-pointer ${
                         customForm.patternType === pat.id
-                          ? 'bg-brand-primary text-black font-black shadow-md'
+                          ? 'bg-brand-primary text-on-primary font-black shadow-md'
                           : 'bg-white/5 text-slate-400 hover:text-white'
                       }`}
                     >
@@ -789,7 +844,7 @@ export default function ThemeCustomizerView({
               <button
                 type="button"
                 onClick={() => setActiveStudioTab('builder')}
-                className="px-5 py-2.5 bg-brand-primary text-black font-black text-xs uppercase tracking-wider rounded-xl transition-all hover:brightness-110 cursor-pointer"
+                className="px-5 py-2.5 bg-brand-primary text-on-primary font-black text-xs uppercase tracking-wider rounded-xl transition-all hover:brightness-110 cursor-pointer"
               >
                 Open Custom Palette Studio
               </button>
@@ -831,10 +886,15 @@ export default function ThemeCustomizerView({
                       <button
                         type="button"
                         onClick={(e) => handleDeleteSavedCustom(st.id, e)}
-                        className="min-h-[40px] min-w-[40px] flex items-center justify-center text-slate-400 hover:text-red-400 transition-colors cursor-pointer"
-                        title="Delete custom preset"
+                        className={`min-h-[40px] px-2.5 rounded-lg flex items-center justify-center gap-1 transition-colors cursor-pointer text-[11px] font-bold ${
+                          pendingDeleteId === st.id
+                            ? 'bg-rose-500/20 text-rose-300 border border-rose-500/40'
+                            : 'text-slate-400 hover:text-red-400'
+                        }`}
+                        title={pendingDeleteId === st.id ? 'Tap again to confirm delete' : 'Delete custom preset'}
                       >
                         <Trash2 size={15} />
+                        {pendingDeleteId === st.id && <span>Confirm</span>}
                       </button>
                     </div>
 
@@ -845,7 +905,7 @@ export default function ThemeCustomizerView({
 
                       <button
                         type="button"
-                        className="ml-auto px-4 py-1.5 bg-brand-primary text-black font-black text-xs rounded-lg hover:brightness-110 transition-all cursor-pointer"
+                        className="ml-auto px-4 py-1.5 bg-brand-primary text-on-primary font-black text-xs rounded-lg hover:brightness-110 transition-all cursor-pointer"
                       >
                         Activate
                       </button>
@@ -882,7 +942,7 @@ export default function ThemeCustomizerView({
           {/* Mock Top Navigation */}
           <div className="flex items-center justify-between border-b border-white/10 pb-3">
             <div className="flex items-center gap-3">
-              <div className="w-9 h-9 rounded-xl bg-brand-primary flex items-center justify-center text-brand-depth font-black">
+              <div className="w-9 h-9 rounded-xl bg-brand-primary flex items-center justify-center text-on-primary font-black">
                 <BookOpen size={16} />
               </div>
               <div>
@@ -924,7 +984,7 @@ export default function ThemeCustomizerView({
               <button
                 type="button"
                 onClick={() => setPreviewDhikrCount(prev => prev + 1)}
-                className="w-11 h-11 rounded-full bg-brand-primary text-black font-black text-xs flex items-center justify-center active:scale-90 transition-transform cursor-pointer"
+                className="w-11 h-11 rounded-full bg-brand-primary text-on-primary font-black text-xs flex items-center justify-center active:scale-90 transition-transform cursor-pointer"
                 title="Tap to count Dhikr"
               >
                 +1

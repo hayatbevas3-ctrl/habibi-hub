@@ -41,15 +41,24 @@ import {
 import { trialService } from '../services/trialService.ts';
 import { gatePassService } from '../services/gatePassService.ts';
 import { db, doc, onSnapshot, updateDoc, serverTimestamp, deleteDoc, collection, query, where, getDocs } from '../lib/sanctuaryStore.ts';
-import { auth, updateProfile, deleteUser, signInWithGoogle } from '../lib/sanctuaryAuth.ts';
+import {
+  auth,
+  updateProfile,
+  deleteUser,
+  signInWithGoogle,
+  signOut,
+  getAuthProviderKind,
+  resetPasswordWithEmail,
+  mapFirebaseAuthError,
+} from '../lib/sanctuaryAuth.ts';
 import { handleFirestoreError, OperationType } from '../lib/utils.ts';
 import { LANGUAGES, GLOBAL_ADHAN_LIST } from '../constants.ts';
 import { notificationService } from '../services/notificationService';
 import { offlineService, SyncProgress } from '../services/offlineService';
+import { NativeAudioBridge } from '../services/nativeAudioService.ts';
 import { getAudioStreamUrl } from '../lib/api.ts';
 
 import { apiFetch } from '../lib/api';
-import { restDbClient } from '../lib/restDbClient.ts';
 import ProfilePictureLightboxModal from './ProfilePictureLightboxModal';
 import SubscriptionStatusCard from './SubscriptionStatusCard';
 import islamicGeometryBg from '../assets/images/resource_islamic_geometry_1795771957337.jpg';
@@ -63,8 +72,13 @@ interface ProfileImageProps {
 
 function ProfileImage({ src, name, size = 'lg', isEditing = false }: ProfileImageProps) {
   const [error, setError] = useState(false);
-  const [loading, setLoading] = useState(true);
+  const [loading, setLoading] = useState(() => Boolean(src) && !src.startsWith('data:'));
   const initials = name?.split(' ').map(n => n[0]).join('').toUpperCase().substring(0, 2) || 'U';
+
+  useEffect(() => {
+    setError(false);
+    setLoading(Boolean(src) && !src.startsWith('data:'));
+  }, [src]);
 
   const sizeClasses = size === 'lg' ? 'w-32 h-32 md:w-40 md:h-40 rounded-full' : 'w-10 h-10 rounded-full';
 
@@ -95,7 +109,7 @@ function ProfileImage({ src, name, size = 'lg', isEditing = false }: ProfileImag
       )}
       
       {isEditing && (
-        <div className="absolute inset-0 bg-black/40 backdrop-blur-[2px] flex items-center justify-center opacity-0 group-hover:opacity-100 transition-opacity">
+        <div data-keep-dark="true" className="absolute inset-0 bg-black/45 backdrop-blur-[2px] flex items-center justify-center opacity-0 group-hover:opacity-100 transition-opacity">
            <Camera size={24} className="text-white" />
         </div>
       )}
@@ -139,18 +153,33 @@ export default function ProfileView({
   const [isGeneratingBio, setIsGeneratingBio] = useState(false);
   const [saving, setSaving] = useState(false);
   const [nameError, setNameError] = useState<string | null>(null);
-  const [googleAuthLoading, setGoogleAuthLoading] = useState(false);
-  const [googleAuthError, setGoogleAuthError] = useState<string | null>(null);
+  const [androidAuthLoading, setAndroidAuthLoading] = useState(false);
 
-  const handleProfileGoogleSignIn = async () => {
+  const handleProfileGoogleSwitch = async () => {
     try {
-      setGoogleAuthLoading(true);
-      setGoogleAuthError(null);
+      setAndroidAuthLoading(true);
+      await signOut(auth);
       await signInWithGoogle();
     } catch (err: any) {
-      setGoogleAuthError(err?.message || 'Google Sign-In failed.');
+      if (!err?.cancelled) {
+        notificationService.notify('Google Account Notice', err?.message || 'Could not switch Google account right now.', 'system');
+      }
     } finally {
-      setGoogleAuthLoading(false);
+      setAndroidAuthLoading(false);
+    }
+  };
+
+  const handleProfilePasswordReset = async () => {
+    const email = auth.currentUser?.email || currentUser?.email;
+    if (!email) return;
+    try {
+      setAndroidAuthLoading(true);
+      await resetPasswordWithEmail(email);
+      notificationService.notify('Password Reset Sent', `A password reset link was sent to ${email}.`, 'system');
+    } catch (err: any) {
+      notificationService.notify('Password Reset Error', mapFirebaseAuthError(err), 'system');
+    } finally {
+      setAndroidAuthLoading(false);
     }
   };
 
@@ -212,27 +241,43 @@ export default function ProfileView({
   };
 
   const handleFileChange = async (e: React.ChangeEvent<HTMLInputElement>) => {
-    if (e.target.files && e.target.files.length > 0) {
-      const file = e.target.files[0];
-      const reader = new FileReader();
-      reader.addEventListener('load', () => {
-        setTempImage(reader.result as string);
-        setShowCropper(true);
-      });
-      reader.readAsDataURL(file);
-    }
+    const file = e.target.files?.[0];
+    e.target.value = '';
+    if (!file) return;
+    const reader = new FileReader();
+    reader.addEventListener('load', () => {
+      setCrop({ x: 0, y: 0 });
+      setZoom(1);
+      setCroppedAreaPixels(null);
+      setTempImage(reader.result as string);
+      setShowCropper(true);
+    });
+    reader.readAsDataURL(file);
   };
 
   const handleCropSave = async () => {
     try {
-      if (tempImage && croppedAreaPixels) {
-        const croppedImageBase64 = await getCroppedImg(tempImage, croppedAreaPixels);
-        setEditPhoto(croppedImageBase64);
-        setShowCropper(false);
-        setTempImage(null);
+      if (!tempImage) return;
+      let pixels = croppedAreaPixels;
+      if (!pixels) {
+        const img = await createImage(tempImage);
+        const side = Math.min(img.width, img.height);
+        pixels = {
+          x: Math.max(0, Math.floor((img.width - side) / 2)),
+          y: Math.max(0, Math.floor((img.height - side) / 2)),
+          width: side,
+          height: side,
+        };
       }
+      const croppedImageBase64 = await getCroppedImg(tempImage, pixels);
+      if (croppedImageBase64) {
+        setEditPhoto(croppedImageBase64);
+        setIsEditing(true);
+      }
+      setShowCropper(false);
+      setTempImage(null);
     } catch (e) {
-      console.error(e);
+      console.error('Failed to crop profile image:', e);
     }
   };
 
@@ -261,10 +306,23 @@ export default function ProfileView({
     type: 'idle' | 'loading' | 'success' | 'error';
     message: string;
   }>({ type: 'idle', message: '' });
+  const [isShakingVipPass, setIsShakingVipPass] = useState(false);
+  const vipPassShakeTimerRef = useRef<number | null>(null);
+
+  const triggerVipPassShake = () => {
+    NativeAudioBridge.playErrorSound();
+    if (vipPassShakeTimerRef.current) window.clearTimeout(vipPassShakeTimerRef.current);
+    setIsShakingVipPass(false);
+    requestAnimationFrame(() => {
+      setIsShakingVipPass(true);
+      vipPassShakeTimerRef.current = window.setTimeout(() => setIsShakingVipPass(false), 460);
+    });
+  };
 
   const handleRedeemVipGatePass = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!vipPassInput.trim()) {
+      triggerVipPassShake();
       setVipPassStatus({
         type: 'error',
         message: 'Please enter a valid 15-character Gate Pass starting with MH (e.g. MH-VIP-7K9P3M2X).'
@@ -286,12 +344,14 @@ export default function ProfileView({
           setUserData({ ...userData, isPremium: true });
         }
       } else {
+        triggerVipPassShake();
         setVipPassStatus({
           type: 'error',
           message: result.message
         });
       }
     } catch (err: any) {
+      triggerVipPassShake();
       setVipPassStatus({
         type: 'error',
         message: err?.message || 'Failed to redeem pass. Please try again.'
@@ -300,83 +360,15 @@ export default function ProfileView({
   };
 
   useEffect(() => {
-    if (!currentUser) {
-      setLoading(false);
-      return;
-    }
-
-    if (currentUser.uid.startsWith('local_') || currentUser.uid.startsWith('rest_')) {
-      const restUser = restDbClient.isLoggedIn() ? restDbClient.getUser() : null;
-      if (restUser && currentUser.uid.startsWith('rest_')) {
-        const data = {
-          displayName: restUser.displayName,
-          photoURL: restUser.photoURL || `https://api.dicebear.com/7.x/avataaars/svg?seed=${restUser.uid}`,
-          bio: restUser.bio || 'Wandering the offline path...',
-          hasanat: restUser.hasanat || 0,
-          streak: restUser.streak || 0,
-          versesRead: restUser.versesRead || 0,
-          duaCount: restUser.duaCount || 0,
-          isPremium: !!restUser.isPremium,
-          role: restUser.role || 'user',
-          createdAt: restUser.createdAt || new Date().toISOString(),
-          lastSeen: new Date().toISOString()
-        };
-        setUserData(data);
-        setEditName(data.displayName || '');
-        setEditPhoto(data.photoURL || '');
-        setEditBio(data.bio || '');
-        restDbClient.getProfile().then((fresh) => {
-          const updatedData = {
-            ...data,
-            displayName: fresh.displayName,
-            photoURL: fresh.photoURL || `https://api.dicebear.com/7.x/avataaars/svg?seed=${fresh.uid}`,
-            bio: fresh.bio || 'Wandering the offline path...',
-            hasanat: fresh.hasanat || 0,
-            streak: fresh.streak || 0,
-            versesRead: fresh.versesRead || 0,
-            duaCount: fresh.duaCount || 0,
-            isPremium: !!fresh.isPremium,
-            role: fresh.role || 'user'
-          };
-          setUserData(updatedData);
-          setEditName(updatedData.displayName || '');
-          setEditPhoto(updatedData.photoURL || '');
-          setEditBio(updatedData.bio || '');
-        }).catch(() => {});
-      } else {
-        const key = `sanctuary_profile_${currentUser.uid}`;
-        const existingData = localStorage.getItem(key);
-        if (existingData) {
-          const data = JSON.parse(existingData);
-          setUserData(data);
-          setEditName(data.displayName || '');
-          setEditPhoto(data.photoURL || '');
-          setEditBio(data.bio || '');
-        } else {
-          const defaultData = {
-            displayName: currentUser.displayName || 'Spirit Seeker',
-            photoURL: currentUser.photoURL || `https://api.dicebear.com/7.x/avataaars/svg?seed=${currentUser.uid}`,
-            bio: 'Wandering the offline path...',
-            hasanat: Number(localStorage.getItem(`hasanat_local_${currentUser.uid}`)) || 0,
-            streak: Number(localStorage.getItem(`hadith_streak_${currentUser.uid}`)) || 0,
-            createdAt: new Date().toISOString(),
-            lastSeen: new Date().toISOString()
-          };
-          setUserData(defaultData);
-          setEditName(defaultData.displayName);
-          setEditPhoto(defaultData.photoURL);
-          setEditBio(defaultData.bio);
-          localStorage.setItem(key, JSON.stringify(defaultData));
-        }
-      }
+    if (!currentUser?.uid) {
       setLoading(false);
       return;
     }
 
     const userRef = doc(db, 'users', currentUser.uid);
-    const unsubscribe = onSnapshot(userRef, (doc) => {
-      if (doc.exists()) {
-        const data = doc.data();
+    const unsubscribe = onSnapshot(userRef, (docSnap) => {
+      if (docSnap.exists()) {
+        const data = docSnap.data();
         setUserData(data);
         setEditName(data.displayName || '');
         setEditPhoto(data.photoURL || '');
@@ -389,7 +381,7 @@ export default function ProfileView({
     });
 
     return () => unsubscribe();
-  }, [currentUser]);
+  }, [currentUser?.uid]);
 
   useEffect(() => {
     localStorage.setItem('prayer-reminders', JSON.stringify(reminders));
@@ -413,94 +405,41 @@ export default function ProfileView({
 
   const handleSave = async () => {
     if (!currentUser) return;
-    
-    // Validation
-    if (!editName.trim()) {
+
+    const trimmedName = editName.trim();
+    if (!trimmedName) {
       setNameError('Divine identity requires a name.');
       return;
     }
-    if (editName.length > 50) {
+    if (trimmedName.length > 50) {
       setNameError('Name is too long (max 50 characters).');
       return;
     }
     setNameError(null);
 
+    const nextBio = (editBio || '').trim().slice(0, 500);
+    const nextPhoto = (editPhoto || '').trim() || `https://api.dicebear.com/7.x/avataaars/svg?seed=${currentUser.uid}`;
+
     setSaving(true);
     try {
-      if (currentUser.uid.startsWith('local_') || currentUser.uid.startsWith('rest_')) {
-        if (currentUser.uid.startsWith('rest_')) {
-          const success = await restDbClient.sync({
-            hasanat: userData.hasanat || 0,
-            streak: userData.streak || 0,
-            bookmarks: userData.bookmarks || [],
-            bio: editBio,
-            displayName: editName,
-            photoURL: editPhoto
-          });
-          if (success) {
-            const updated = await restDbClient.getProfile();
-            const resolvedPhoto = updated.photoURL || editPhoto || `https://api.dicebear.com/7.x/avataaars/svg?seed=${updated.uid}`;
-            setUserData({
-              ...userData,
-              displayName: updated.displayName,
-              photoURL: resolvedPhoto,
-              bio: updated.bio || 'Wandering the offline path...'
-            });
-            const localProfile = {
-              uid: updated.uid,
-              email: updated.email,
-              displayName: updated.displayName,
-              photoURL: resolvedPhoto,
-              isRest: true
-            };
-            localStorage.setItem('sanctuary_local_user', JSON.stringify(localProfile));
-            window.dispatchEvent(new CustomEvent('sanctuary_auth_state_change', { detail: { user: localProfile } }));
-            localStorage.setItem('temp_onboarding_name', editName);
-            notificationService.notify('Profile Synchronized', 'Your cloud identity records have been updated.', 'system');
-            setIsEditing(false);
-            return;
-          }
-        } else {
-          const key = `sanctuary_profile_${currentUser.uid}`;
-          const updatedData = {
-            ...userData,
-            displayName: editName,
-            photoURL: editPhoto,
-            bio: editBio,
-            lastSeen: new Date().toISOString()
-          };
-          localStorage.setItem(key, JSON.stringify(updatedData));
-          setUserData(updatedData);
-          localStorage.setItem('temp_onboarding_name', editName);
-          
-          notificationService.notify('Profile Synchronized', 'Your guest identity records have been updated.', 'system');
-          setIsEditing(false);
-          // Dispatch an event to notify App.tsx that profile changed so it updates any cached guest names
-          window.dispatchEvent(new CustomEvent('guest_profile_updated'));
-          return;
-        }
-      }
-
-      // 1. Update Auth Profile - use a lightweight reference to avoid "URL too long" error
-      const authPhotoURL = editPhoto.startsWith('data:') 
-        ? `https://api.dicebear.com/7.x/avataaars/svg?seed=${currentUser.uid}` 
-        : editPhoto;
-
       await updateProfile(currentUser, {
-        displayName: editName,
-        photoURL: authPhotoURL
+        displayName: trimmedName,
+        photoURL: nextPhoto,
+        bio: nextBio
       });
 
-      const userRef = doc(db, 'users', currentUser.uid);
-      await updateDoc(userRef, {
-        displayName: editName,
-        photoURL: editPhoto,
-        bio: editBio,
-        lastSeen: serverTimestamp(),
-        emailVerified: currentUser.emailVerified
-      });
+      setUserData((prev: any) => ({
+        ...(prev || {}),
+        displayName: trimmedName,
+        photoURL: nextPhoto,
+        bio: nextBio,
+        lastSeen: new Date().toISOString()
+      }));
+      window.dispatchEvent(new CustomEvent('sanctuary_user_updated', {
+        detail: { uid: currentUser.uid, displayName: trimmedName, photoURL: nextPhoto, bio: nextBio }
+      }));
 
-      notificationService.notify('Profile Synchronized', 'Your sacred identity records have been updated.', 'system');
+      notificationService.notify('Profile Synchronized', 'Your photo and bio have been saved to your Sanctuary profile.', 'system');
       setIsEditing(false);
     } catch (error) {
       handleFirestoreError(error, OperationType.WRITE, `users/${currentUser.uid}`);
@@ -672,20 +611,23 @@ export default function ProfileView({
   const [incomingRequests, setIncomingRequests] = useState<any[]>([]);
 
   useEffect(() => {
-    if (!currentUser || currentUser.uid.startsWith('local_')) return;
+    const uid = auth.currentUser?.uid || currentUser?.uid;
+    if (!uid || !auth.currentUser) return;
 
     const q = query(
       collection(db, 'friend_requests'),
-      where('toId', '==', currentUser.uid),
+      where('toId', '==', uid),
       where('status', '==', 'pending')
     );
 
     const unsubscribe = onSnapshot(q, (snapshot) => {
       setIncomingRequests(snapshot.docs.map(doc => ({ id: doc.id, ...doc.data() })));
+    }, (error) => {
+      handleFirestoreError(error, OperationType.LIST, 'friend_requests');
     });
 
     return () => unsubscribe();
-  }, [currentUser]);
+  }, [currentUser?.uid]);
 
   const handleAcceptRequest = async (request: any) => {
     try {
@@ -768,10 +710,27 @@ export default function ProfileView({
                 <Camera size={18} />
               </div>
             ) : (
-              <div className="absolute inset-0 bg-black/40 rounded-full opacity-0 group-hover/avatar:opacity-100 transition-opacity flex flex-col items-center justify-center text-white text-[10px] font-bold gap-1 backdrop-blur-[1px]">
-                <Sparkles size={16} className="text-brand-primary" />
-                <span>View Full Photo</span>
-              </div>
+              <>
+                <div data-keep-dark="true" className="absolute inset-0 bg-black/45 rounded-full opacity-0 group-hover/avatar:opacity-100 transition-opacity flex flex-col items-center justify-center text-white text-[10px] font-bold gap-1 backdrop-blur-[1px]">
+                  <Sparkles size={16} className="text-brand-primary" />
+                  <span>View Full Photo</span>
+                </div>
+                <button
+                  type="button"
+                  onClick={(e) => {
+                    e.stopPropagation();
+                    setEditName(userData.displayName || '');
+                    setEditPhoto(userData.photoURL || '');
+                    setEditBio(userData.bio || '');
+                    setIsEditing(true);
+                    fileInputRef.current?.click();
+                  }}
+                  title="Change profile photo"
+                  className="absolute -bottom-1 -right-1 w-9 h-9 bg-brand-primary hover:brightness-110 text-brand-depth rounded-full flex items-center justify-center shadow-xl z-20 border-2 border-brand-depth cursor-pointer transition-transform active:scale-95"
+                >
+                  <Camera size={15} />
+                </button>
+              </>
             )}
           </div>
 
@@ -806,10 +765,23 @@ export default function ProfileView({
                 {userData.displayName || 'Unidentified Wanderer'}
               </h1>
 
-              {userData.bio && (
+              {userData.bio ? (
                 <p className="text-sm text-slate-300 font-medium italic mb-2 max-w-lg mx-auto md:mx-0">
                   &quot;{userData.bio}&quot;
                 </p>
+              ) : (
+                <button
+                  type="button"
+                  onClick={() => {
+                    setEditName(userData.displayName || '');
+                    setEditPhoto(userData.photoURL || '');
+                    setEditBio('');
+                    setIsEditing(true);
+                  }}
+                  className="text-xs text-slate-400 hover:text-brand-primary italic mb-2 cursor-pointer transition-colors"
+                >
+                  + Add a bio to your Sanctuary profile
+                </button>
               )}
 
               <div className="flex items-center justify-center md:justify-start gap-4 text-slate-400 font-medium">
@@ -828,10 +800,16 @@ export default function ProfileView({
             {!isEditing && (
               <div className="flex flex-col sm:flex-row items-center gap-3">
                 <button
-                  onClick={() => setIsEditing(true)}
+                  onClick={() => {
+                    setEditName(userData.displayName || '');
+                    setEditPhoto(userData.photoURL || '');
+                    setEditBio(userData.bio || '');
+                    setNameError(null);
+                    setIsEditing(true);
+                  }}
                   className="w-full sm:w-auto flex items-center justify-center gap-2 px-5 py-2.5 border border-brand-primary/35 hover:bg-brand-primary/10 rounded-xl text-[11px] font-black text-brand-primary uppercase tracking-widest transition-all cursor-pointer min-h-[40px]"
                 >
-                  <Edit2 size={13} /> Edit Sacred Profile
+                  <Edit2 size={13} /> Edit Profile, Photo &amp; Bio
                 </button>
 
                 {currentUser?.uid?.startsWith('local_') && (
@@ -847,38 +825,6 @@ export default function ProfileView({
               </div>
             )}
 
-            {(currentUser?.uid?.startsWith('local_') || currentUser?.uid?.startsWith('guest_') || currentUser?.isAnonymous) && (
-              <div className="pt-4 border-t border-white/10 space-y-3">
-                <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
-                  <div className="flex items-start gap-3">
-                    <Shield size={16} className="text-amber-400 mt-0.5 shrink-0" />
-                    <div>
-                      <h4 className="text-xs font-black text-white uppercase tracking-wider">Sync with Google or Sanctuary Account</h4>
-                      <p className="text-[11px] text-slate-300 leading-relaxed">
-                        Sign in with Google to save your Hasanat, streaks, bookmarks, and reminders across devices.
-                      </p>
-                    </div>
-                  </div>
-                  <button
-                    type="button"
-                    onClick={handleProfileGoogleSignIn}
-                    disabled={googleAuthLoading}
-                    className="px-4 py-2.5 bg-white hover:bg-slate-100 text-slate-900 font-bold text-xs rounded-xl flex items-center justify-center gap-2 shadow shrink-0 cursor-pointer disabled:opacity-50"
-                  >
-                    <svg viewBox="0 0 24 24" className="w-4 h-4 shrink-0" aria-hidden="true">
-                      <path fill="#4285F4" d="M23.745 12.27c0-.7-.06-1.4-.19-2.07H12v4.51h6.6c-.29 1.52-1.14 2.82-2.4 3.68v3.05h3.88c2.27-2.09 3.665-5.17 3.665-9.17Z" />
-                      <path fill="#34A853" d="M12 24c3.24 0 5.95-1.08 7.93-2.91l-3.88-3.05c-1.08.72-2.45 1.16-4.05 1.16-3.12 0-5.77-2.11-6.72-4.96H1.29v3.14C3.26 21.3 7.37 24 12 24Z" />
-                      <path fill="#FBBC05" d="M5.28 14.24c-.24-.72-.38-1.49-.38-2.24s.14-1.52.38-2.24V6.62H1.29C.47 8.24 0 10.06 0 12s.47 3.76 1.29 5.38l3.99-3.14Z" />
-                      <path fill="#EA4335" d="M12 4.75c1.77 0 3.35.61 4.6 1.8l3.42-3.42C17.95 1.19 15.24 0 12 0 7.37 0 3.26 2.7 1.29 6.62l3.99 3.14c.95-2.85 3.6-4.96 6.72-4.96Z" />
-                    </svg>
-                    <span>{googleAuthLoading ? 'Connecting...' : 'Continue with Google'}</span>
-                  </button>
-                </div>
-                {googleAuthError && (
-                  <p className="text-[11px] font-semibold text-red-300">{googleAuthError}</p>
-                )}
-              </div>
-            )}
           </div>
         </div>
       </div>
@@ -927,10 +873,19 @@ export default function ProfileView({
                     />
                   </div>
                   <button
+                    type="button"
                     onClick={() => fileInputRef.current?.click()}
                     className="px-4 border border-brand-primary/35 rounded-xl text-[10px] font-black text-brand-primary uppercase tracking-widest hover:bg-brand-primary/10 transition-all cursor-pointer min-h-[40px]"
                   >
                     Upload
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setEditPhoto(`https://api.dicebear.com/7.x/avataaars/svg?seed=${currentUser.uid}`)}
+                    className="px-3 border border-white/15 rounded-xl text-[10px] font-bold text-slate-300 uppercase tracking-wider hover:bg-white/5 transition-all cursor-pointer min-h-[40px]"
+                    title="Reset to default avatar"
+                  >
+                    Reset
                   </button>
                 </div>
               </div>
@@ -938,8 +893,11 @@ export default function ProfileView({
 
             <div className="space-y-2">
               <div className="flex items-center justify-between">
-                <label className="text-[10px] font-bold text-slate-400 uppercase tracking-widest">Divine Bio</label>
+                <label className="text-[10px] font-bold text-slate-400 uppercase tracking-widest">
+                  Divine Bio <span className="text-slate-500 font-mono ml-1">({(editBio || '').length}/500)</span>
+                </label>
                 <button
+                  type="button"
                   onClick={generateBio}
                   disabled={isGeneratingBio}
                   className="flex items-center gap-1.5 text-[10px] font-black text-brand-primary uppercase tracking-widest hover:text-white transition-colors disabled:opacity-50 cursor-pointer"
@@ -950,6 +908,7 @@ export default function ProfileView({
               </div>
               <textarea
                 value={editBio || ''}
+                maxLength={500}
                 onChange={(e) => setEditBio(e.target.value)}
                 placeholder="Share your spiritual journey in a few words..."
                 className="w-full bg-transparent border-b border-white/20 py-3 text-xs focus:border-brand-primary outline-none transition-all text-white resize-none h-20"
@@ -958,17 +917,20 @@ export default function ProfileView({
 
             <div className="flex gap-3 pt-2">
               <button
+                type="button"
                 onClick={handleSave}
                 disabled={saving}
                 className="flex-1 py-3.5 bg-brand-primary text-brand-depth rounded-xl text-xs font-black uppercase tracking-widest active:scale-95 disabled:opacity-50 transition-all cursor-pointer min-h-[44px]"
               >
-                {saving ? 'Syncing Records...' : 'Ascend Changes'}
+                {saving ? 'Saving to Database...' : 'Save Profile Changes'}
               </button>
               <button
+                type="button"
                 onClick={() => {
                   setIsEditing(false);
                   setEditName(userData.displayName || '');
                   setEditPhoto(userData.photoURL || '');
+                  setEditBio(userData.bio || '');
                   setNameError(null);
                 }}
                 className="px-6 py-3.5 border border-white/15 rounded-xl text-xs font-black uppercase tracking-widest text-slate-300 hover:text-red-400 transition-all cursor-pointer min-h-[44px]"
@@ -1066,7 +1028,7 @@ export default function ProfileView({
         )}
 
         <form onSubmit={handleRedeemVipGatePass} className="space-y-2">
-          <div className="flex flex-col sm:flex-row gap-3">
+          <div className={`flex flex-col sm:flex-row gap-3 rounded-xl transition-all ${isShakingVipPass ? 'animate-shake-3d code-box-error-3d' : ''}`}>
             <div className="relative flex-1">
               <KeyRound size={16} className="absolute left-0 top-1/2 -translate-y-1/2 text-amber-400" />
               <input
@@ -1085,7 +1047,7 @@ export default function ProfileView({
             <button
               type="submit"
               disabled={vipPassStatus.type === 'loading'}
-              className="px-6 py-3 bg-gradient-to-r from-amber-400 to-orange-500 hover:brightness-110 text-brand-depth font-black text-xs uppercase tracking-wider rounded-xl transition-all active:scale-95 cursor-pointer disabled:opacity-50 flex items-center justify-center gap-2 min-h-[44px]"
+              className="btn-3d btn-3d-aurora sheen-3d px-6 py-3 bg-gradient-to-r from-amber-400 to-orange-500 hover:brightness-110 text-brand-depth font-black text-xs uppercase tracking-wider rounded-xl transition-all cursor-pointer disabled:opacity-50 flex items-center justify-center gap-2 min-h-[44px]"
             >
               <Ticket size={14} />
               <span>{vipPassStatus.type === 'loading' ? 'Verifying...' : 'Redeem 1-Month Pass'}</span>
@@ -1119,9 +1081,19 @@ export default function ProfileView({
       <div className="grid grid-cols-1 md:grid-cols-2 gap-6">
         {/* SETTINGS SECTION 1: APPEARANCE */}
         <section className="p-6 rounded-3xl bg-gradient-to-br from-brand-sidebar/85 via-[#081b28]/80 to-brand-depth/95 border border-white/10 shadow-xl space-y-6">
-          <div className="flex items-center gap-2.5">
-            <Sparkles size={16} className="text-brand-primary" />
-            <h3 className="text-xs font-black text-white uppercase tracking-widest">Aura & Themes</h3>
+          <div className="flex items-center justify-between gap-2">
+            <div className="flex items-center gap-2.5">
+              <Sparkles size={16} className="text-brand-primary" />
+              <h3 className="text-xs font-black text-white uppercase tracking-widest">Aura & Themes</h3>
+            </div>
+            <button
+              type="button"
+              onClick={() => setDarkMode(!darkMode)}
+              className="px-3 py-1.5 rounded-xl bg-brand-primary/15 border border-brand-primary/30 text-brand-primary text-[11px] font-bold flex items-center gap-1.5 cursor-pointer hover:bg-brand-primary/25 transition-all"
+            >
+              {darkMode ? <Sun size={13} /> : <Moon size={13} />}
+              <span>{darkMode ? 'Light Mode' : 'Dark Mode'}</span>
+            </button>
           </div>
 
           <div className="space-y-6">
@@ -1129,9 +1101,9 @@ export default function ProfileView({
               <p className="text-[10px] font-black text-slate-400 uppercase tracking-widest">Select Your Sanctuary Essence</p>
               <div className="grid grid-cols-2 gap-3">
                 {[
-                  { id: 'light', label: 'Celestial Blue', desc: 'Light & Airy', icon: Sun, color: 'bg-blue-500' },
-                  { id: 'dark', label: 'Deep Soul', desc: 'Cosmic Reflection', icon: Moon, color: 'bg-slate-900' },
-                  { id: 'green', label: 'Eden Green', desc: 'Paradise Growth', icon: Leaf, color: 'bg-emerald-600' },
+                  { id: 'light_cool', label: 'Pearl Breeze', desc: 'Crisp & Cool', icon: Sun, color: 'bg-emerald-500' },
+                  { id: 'aloha', label: 'Aloha Gold', desc: 'Royal Serenity', icon: Moon, color: 'bg-amber-600' },
+                  { id: 'emerald', label: 'Eden Green', desc: 'Paradise Growth', icon: Leaf, color: 'bg-emerald-600' },
                   { id: 'purple', label: 'Mystic Night', desc: 'Royal Spirit', icon: Zap, color: 'bg-purple-600' }
                 ].map((t) => (
                   <button
@@ -1562,25 +1534,37 @@ export default function ProfileView({
         </div>
 
         <div className="p-6 rounded-2xl bg-gradient-to-br from-brand-sidebar/85 via-[#081b28]/80 to-brand-depth/95 border border-white/10 shadow-xl flex flex-col justify-center gap-3">
-          <button
-            type="button"
-            onClick={handleProfileGoogleSignIn}
-            disabled={googleAuthLoading}
-            className="w-full flex items-center justify-between py-3 px-1 border-b border-white/10 hover:border-white/30 transition-all group cursor-pointer disabled:opacity-50"
-          >
-            <div className="flex items-center gap-3">
-              <svg viewBox="0 0 24 24" className="w-4 h-4 shrink-0" aria-hidden="true">
-                <path fill="#4285F4" d="M23.745 12.27c0-.7-.06-1.4-.19-2.07H12v4.51h6.6c-.29 1.52-1.14 2.82-2.4 3.68v3.05h3.88c2.27-2.09 3.665-5.17 3.665-9.17Z" />
-                <path fill="#34A853" d="M12 24c3.24 0 5.95-1.08 7.93-2.91l-3.88-3.05c-1.08.72-2.45 1.16-4.05 1.16-3.12 0-5.77-2.11-6.72-4.96H1.29v3.14C3.26 21.3 7.37 24 12 24Z" />
-                <path fill="#FBBC05" d="M5.28 14.24c-.24-.72-.38-1.49-.38-2.24s.14-1.52.38-2.24V6.62H1.29C.47 8.24 0 10.06 0 12s.47 3.76 1.29 5.38l3.99-3.14Z" />
-                <path fill="#EA4335" d="M12 4.75c1.77 0 3.35.61 4.6 1.8l3.42-3.42C17.95 1.19 15.24 0 12 0 7.37 0 3.26 2.7 1.29 6.62l3.99 3.14c.95-2.85 3.6-4.96 6.72-4.96Z" />
-              </svg>
-              <span className="text-xs font-black text-white uppercase tracking-widest">
-                {googleAuthLoading ? 'Connecting...' : (currentUser?.email ? 'Switch Google Account' : 'Sign in with Google')}
-              </span>
-            </div>
-            <ArrowRight size={15} className="text-slate-400 group-hover:translate-x-1 transition-transform" />
-          </button>
+          {getAuthProviderKind(auth.currentUser) === 'google' ? (
+            <button
+              type="button"
+              onClick={handleProfileGoogleSwitch}
+              disabled={androidAuthLoading}
+              className="w-full flex items-center justify-between py-3 px-1 border-b border-white/10 hover:border-white/30 transition-all group cursor-pointer disabled:opacity-50"
+            >
+              <div className="flex items-center gap-3">
+                <Smartphone size={18} className="text-brand-primary shrink-0" />
+                <span className="text-xs font-black text-white uppercase tracking-widest">
+                  {androidAuthLoading ? 'Connecting...' : 'Switch Google Account'}
+                </span>
+              </div>
+              <ArrowRight size={15} className="text-slate-400 group-hover:translate-x-1 transition-transform" />
+            </button>
+          ) : (
+            <button
+              type="button"
+              onClick={handleProfilePasswordReset}
+              disabled={androidAuthLoading}
+              className="w-full flex items-center justify-between py-3 px-1 border-b border-white/10 hover:border-white/30 transition-all group cursor-pointer disabled:opacity-50"
+            >
+              <div className="flex items-center gap-3">
+                <KeyRound size={18} className="text-brand-primary shrink-0" />
+                <span className="text-xs font-black text-white uppercase tracking-widest">
+                  {androidAuthLoading ? 'Sending...' : 'Reset Password'}
+                </span>
+              </div>
+              <ArrowRight size={15} className="text-slate-400 group-hover:translate-x-1 transition-transform" />
+            </button>
+          )}
 
           <button
             onClick={onLogout}

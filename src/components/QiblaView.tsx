@@ -1,6 +1,5 @@
 import { useState, useEffect, useCallback, useMemo, useRef } from 'react';
 import { motion, AnimatePresence } from 'motion/react';
-import L from 'leaflet';
 import {
   Compass,
   Info,
@@ -18,15 +17,21 @@ import {
 } from 'lucide-react';
 import {
   OpenStreetMapView,
+  OsmMapController,
   OsmMapStyle,
   OsmMarkerItem,
   OsmPolylineItem,
   OsmCircleItem,
   escapeOsmHtml,
   geocodePlaceOsm,
-  getNativeGeoUri,
   getOsmDirectionsUrl,
 } from '../lib/openStreetMap.tsx';
+import { NativeAudioBridge } from '../services/nativeAudioService.ts';
+import {
+  getSavedGpsLocation,
+  openMapDirectionsOrPin,
+  resolveCurrentLocation,
+} from '../services/geolocationService.ts';
 import {
   CoreLandmarkCategory,
   CORE_LANDMARK_CATEGORIES,
@@ -40,7 +45,7 @@ import {
   WORLD_COUNTRY_LANDMARKS,
   WORLD_REGION_META,
   WorldRegionId,
-  fetchNominatimMosquesFallback,
+  fetchNearbyMosquesGlobal,
   fetchOsmLandmarksAround,
   formatDistanceShort,
   getAllCuratedGlobalLandmarks,
@@ -69,7 +74,7 @@ export default function QiblaView({
   addHasanat?: (amount: number) => void;
   incrementDua?: () => void;
 } = {}) {
-  const leafletMapRef = useRef<L.Map | null>(null);
+  const leafletMapRef = useRef<OsmMapController | null>(null);
 
   const [heading, setHeading] = useState(0);
   const [qiblaDirection, setQiblaDirection] = useState(0);
@@ -185,25 +190,23 @@ export default function QiblaView({
       const isNearKaaba =
         Math.abs(lat - KAABA_COORDS.lat) < 0.03 && Math.abs(lng - KAABA_COORDS.lng) < 0.03;
 
-      const { items } = await fetchOsmLandmarksAround(lat, lng, 4, { lat, lng }, {
-        includeExtras: false,
-        cityZone: isNearKaaba ? 'Makkah' : 'Local',
-      });
-
-      let coreLocal = items.filter((i) => (CORE_LANDMARK_CATEGORIES as string[]).includes(i.category));
-      if (!isNearKaaba && coreLocal.length === 0) {
-        const wider = await fetchOsmLandmarksAround(lat, lng, 12, { lat, lng }, {
+      if (!isNearKaaba) {
+        const result = await fetchNearbyMosquesGlobal(lat, lng, {
+          initialRadiusKm: 6,
+          maxRadiusKm: 50,
           includeExtras: false,
           cityZone: 'Local',
+          distanceOrigin: { lat, lng },
         });
-        coreLocal = wider.items.filter((i) => (CORE_LANDMARK_CATEGORIES as string[]).includes(i.category));
-        if (coreLocal.filter((i) => i.category === 'mosque').length === 0) {
-          const nomMosques = await fetchNominatimMosquesFallback(lat, lng, 20, { lat, lng }, 'Local');
-          coreLocal = [...nomMosques, ...coreLocal];
-        }
-      }
-      if (!isNearKaaba) {
+        const coreLocal = result.items.filter((i) =>
+          (CORE_LANDMARK_CATEGORIES as string[]).includes(i.category)
+        );
         setLocalServices(coreLocal);
+        const nearestMosque = coreLocal.find((i) => i.category === 'mosque') || coreLocal[0];
+        if (nearestMosque && nearestMosque.distanceKm > 5) {
+          setMapZoom(nearestMosque.distanceKm > 20 ? 11 : 12);
+          setFlyNonce((n) => n + 1);
+        }
       } else {
         setLocalServices([]);
       }
@@ -216,58 +219,71 @@ export default function QiblaView({
     [loadMakkahLandmarks, loadMadinahLandmarks]
   );
 
-  const detectGpsLocation = useCallback(() => {
-    if (!navigator.geolocation) {
-      setError('Geolocation is not supported by your browser. Showing Holy Kaaba & Makkah landmarks.');
-      setLocation(KAABA_COORDS);
-      setQiblaDirection(calculateQibla(KAABA_COORDS.lat, KAABA_COORDS.lng));
-      fetchNearbyEssentialServices(KAABA_COORDS.lat, KAABA_COORDS.lng);
+  const detectGpsLocation = useCallback(async () => {
+    const cached = getSavedGpsLocation();
+    if (cached && !location) {
+      setLocation({ lat: cached.lat, lng: cached.lng });
+      setQiblaDirection(calculateQibla(cached.lat, cached.lng));
+      setMapCenter({ lat: cached.lat, lng: cached.lng });
+    }
+
+    const resolved = await resolveCurrentLocation({
+      timeoutMs: 9000,
+      allowCachedFallback: true,
+      allowIpFallback: true,
+      promptPermissionIfNeeded: true,
+    });
+
+    if (resolved) {
+      setError(null);
+      setLocation({ lat: resolved.lat, lng: resolved.lng });
+      setQiblaDirection(calculateQibla(resolved.lat, resolved.lng));
+      setMapCenter({ lat: resolved.lat, lng: resolved.lng });
+      setMapZoom(15);
+      setFlyNonce((n) => n + 1);
+      fetchNearbyEssentialServices(resolved.lat, resolved.lng);
       return;
     }
 
-    navigator.geolocation.getCurrentPosition(
-      (pos) => {
-        const { latitude, longitude } = pos.coords;
-        setError(null);
-        setLocation({ lat: latitude, lng: longitude });
-        setQiblaDirection(calculateQibla(latitude, longitude));
-        setMapCenter({ lat: latitude, lng: longitude });
-        setMapZoom(15);
-        setFlyNonce((n) => n + 1);
-        fetchNearbyEssentialServices(latitude, longitude);
-      },
-      () => {
-        setError('Location access declined. Displaying Qibla & verified landmarks around Masjid Al-Haram, Makkah.');
-        setLocation(KAABA_COORDS);
-        setQiblaDirection(0);
-        setMapCenter(KAABA_COORDS);
-        setMapZoom(15);
-        setFlyNonce((n) => n + 1);
-        fetchNearbyEssentialServices(KAABA_COORDS.lat, KAABA_COORDS.lng);
-      },
-      { timeout: 10000, enableHighAccuracy: true }
-    );
-  }, [fetchNearbyEssentialServices]);
+    setError('Location unavailable. Displaying Qibla & verified landmarks around Masjid Al-Haram, Makkah.');
+    setLocation(KAABA_COORDS);
+    setQiblaDirection(0);
+    setMapCenter(KAABA_COORDS);
+    setMapZoom(15);
+    setFlyNonce((n) => n + 1);
+    fetchNearbyEssentialServices(KAABA_COORDS.lat, KAABA_COORDS.lng);
+  }, [fetchNearbyEssentialServices, location]);
 
   useEffect(() => {
-    detectGpsLocation();
+    void detectGpsLocation();
+
+    const stopNativeCompass = NativeAudioBridge.isAndroidNative()
+      ? NativeAudioBridge.startNativeCompass((deg) => {
+          setHasSensorSignal(true);
+          setHeading(deg);
+        })
+      : () => {};
 
     const handleOrientation = (e: DeviceOrientationEvent) => {
-      setHasSensorSignal(true);
-      if ((e as any).webkitCompassHeading) {
+      if ((e as any).webkitCompassHeading !== undefined && (e as any).webkitCompassHeading !== null) {
+        setHasSensorSignal(true);
         setHeading((e as any).webkitCompassHeading);
       } else if (e.alpha !== null) {
-        setHeading(360 - e.alpha);
+        setHasSensorSignal(true);
+        setHeading((360 - e.alpha + 360) % 360);
       }
     };
 
-    if ('ondeviceorientationabsolute' in window) {
-      (window as any).addEventListener('deviceorientationabsolute', handleOrientation);
-    } else if ('ondeviceorientation' in window) {
-      (window as any).addEventListener('deviceorientation', handleOrientation);
+    if (!NativeAudioBridge.isAndroidNative()) {
+      if ('ondeviceorientationabsolute' in window) {
+        (window as any).addEventListener('deviceorientationabsolute', handleOrientation);
+      } else if ('ondeviceorientation' in window) {
+        (window as any).addEventListener('deviceorientation', handleOrientation);
+      }
     }
 
     return () => {
+      stopNativeCompass();
       (window as any).removeEventListener('deviceorientationabsolute', handleOrientation);
       (window as any).removeEventListener('deviceorientation', handleOrientation);
     };
@@ -358,23 +374,18 @@ export default function QiblaView({
     const curated = materializeCuratedLandmarks(preset?.landmarks || [], coords);
     setGlobalServices(curated);
 
-    const { items } = await fetchOsmLandmarksAround(coords.lat, coords.lng, 5, coords, {
+    const result = await fetchNearbyMosquesGlobal(coords.lat, coords.lng, {
+      initialRadiusKm: 6,
+      maxRadiusKm: 40,
       includeExtras: false,
       cityZone: 'Global',
+      distanceOrigin: coords,
+      presetSeeds: preset?.landmarks || [],
     });
-    const coreOsm = items.filter((i) => (CORE_LANDMARK_CATEGORIES as string[]).includes(i.category));
-    const merged: SanctuaryLandmark[] = [...curated];
-    const seen = new Set(curated.map((c) => `${c.category}_${c.name.toLowerCase().slice(0, 18)}`));
-    for (const item of coreOsm) {
-      const k = `${item.category}_${item.name.toLowerCase().slice(0, 18)}`;
-      if (!seen.has(k)) {
-        seen.add(k);
-        merged.push(item);
-      }
-    }
+    const merged = result.items.filter((i) => (CORE_LANDMARK_CATEGORIES as string[]).includes(i.category));
     setGlobalServices(merged);
     if (merged.length > 0) {
-      setSelectedService(merged[0]);
+      setSelectedService(merged.find((i) => i.category === 'mosque') || merged[0]);
     }
     setLoadingServices(false);
   };
@@ -479,7 +490,7 @@ export default function QiblaView({
         title: 'Your Active Location',
         iconSize: [22, 22],
         zIndexOffset: 850,
-        html: `<div style="width:20px;height:20px;background:#3b82f6;border:3px solid #ffffff;border-radius:50%;box-shadow:0 0 0 8px rgba(59,130,246,0.3);"></div>`,
+        html: `<div style="width:20px;height:20px;background:#047857;border:3px solid #f8fafc;border-radius:50%;box-shadow:0 0 0 8px rgba(4,120,87,0.3);"></div>`,
         popupHtml: `<div style="padding:4px 2px;color:#0f172a;"><p style="font-weight:700;font-size:12px;margin:0 0 2px;">Your Active Location</p><p style="font-size:11px;color:#475569;margin:0;">Qibla Angle: ${Math.round(qiblaDirection)}° N</p></div>`,
         onClick: () => setActivePopupId('__user__'),
       });
@@ -496,7 +507,7 @@ export default function QiblaView({
         title: svc.name,
         iconSize: [size, size],
         zIndexOffset: isSelected ? 1000 : 20,
-        html: `<div style="width:${size}px;height:${size}px;background:${meta.color};border:${isSelected ? '3px solid #ffffff' : '2px solid rgba(255,255,255,0.92)'};border-radius:12px;box-shadow:0 4px 12px rgba(0,0,0,0.45);display:flex;align-items:center;justify-content:center;font-size:${isSelected ? 20 : 16}px;cursor:pointer;">${meta.emoji}</div>`,
+        html: `<div style="width:${size}px;height:${size}px;background:${meta.color};border:${isSelected ? '3px solid #f8fafc' : '2px solid rgba(248,250,252,0.92)'};border-radius:12px;box-shadow:0 4px 12px rgba(15,23,42,0.35);display:flex;align-items:center;justify-content:center;font-size:${isSelected ? 20 : 16}px;cursor:pointer;">${meta.emoji}</div>`,
         popupHtml: `
           <div style="padding:4px 2px;max-width:225px;color:#0f172a;">
             <p style="font-size:10px;font-weight:700;text-transform:uppercase;color:#475569;margin:0 0 2px;">${meta.emoji} ${escapeOsmHtml(svc.subLabel)}${svc.cityZone === 'Makkah' ? ' · Makkah' : svc.cityZone === 'Madinah' ? ' · Madinah' : ''}</p>
@@ -525,7 +536,7 @@ export default function QiblaView({
           <div
             className={`w-14 h-14 rounded-2xl flex items-center justify-center transition-all ${
               isAligned
-                ? 'bg-brand-primary text-brand-depth shadow-[0_0_32px_rgba(168,85,247,0.4)]'
+                ? 'bg-brand-primary text-on-primary shadow-[0_0_28px_var(--color-brand-primary)]'
                 : 'bg-brand-primary/10 text-brand-primary'
             }`}
           >
@@ -553,7 +564,7 @@ export default function QiblaView({
               type="button"
               onClick={() => setActiveView(tab.id)}
               className={`min-h-[38px] px-3.5 py-1.5 rounded-lg text-xs font-bold transition-colors cursor-pointer whitespace-nowrap ${
-                activeView === tab.id ? 'bg-brand-primary text-brand-depth' : 'text-slate-300 hover:text-white'
+                activeView === tab.id ? 'bg-brand-primary text-on-primary' : 'text-slate-300 hover:text-white'
               }`}
             >
               {tab.label}
@@ -588,7 +599,7 @@ export default function QiblaView({
                     onClick={() => handleScopeChange(scope.id)}
                     className={`min-h-[36px] px-3 py-1.5 rounded-xl text-xs font-bold transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
                       locationScope === scope.id
-                        ? 'bg-brand-primary text-brand-depth'
+                        ? 'bg-brand-primary text-on-primary'
                         : 'bg-white/5 text-slate-300 hover:text-white'
                     }`}
                   >
@@ -608,7 +619,7 @@ export default function QiblaView({
                       setMapZoom(15);
                       setFlyNonce((n) => n + 1);
                     }}
-                    className="min-h-[36px] px-3 py-1.5 rounded-xl bg-blue-500/15 hover:bg-blue-500/25 border border-blue-500/30 text-blue-300 text-xs font-bold cursor-pointer whitespace-nowrap"
+                    className="min-h-[36px] px-3 py-1.5 rounded-xl bg-emerald-500/15 hover:bg-emerald-500/25 border border-emerald-500/30 text-emerald-700 dark:text-emerald-300 text-xs font-bold cursor-pointer whitespace-nowrap"
                   >
                     Focus My GPS
                   </button>
@@ -711,7 +722,10 @@ export default function QiblaView({
             )}
           </div>
 
-          <div className="relative h-[430px] sm:h-[500px] rounded-3xl overflow-hidden border border-brand-border shadow-2xl bg-slate-900">
+          <div
+            data-maplibre-wrapper="true"
+            className="relative isolate z-0 h-[430px] sm:h-[500px] rounded-3xl overflow-hidden border border-brand-border shadow-2xl bg-slate-100 dark:bg-slate-900"
+          >
             <OpenStreetMapView
               center={mapCenter}
               zoom={mapZoom}
@@ -728,14 +742,14 @@ export default function QiblaView({
             />
 
             {/* Top Filter Icons Strip */}
-            <div className="absolute top-3 left-3 right-3 z-[800] flex items-center justify-between gap-2 pointer-events-none">
+            <div data-keep-dark="true" data-maplibre-overlay="true" className="absolute top-3 left-3 right-3 z-20 flex items-center justify-between gap-2 pointer-events-none">
               <div className="flex items-center gap-1.5 overflow-x-auto scrollbar-hide p-1.5 rounded-2xl bg-slate-950/85 backdrop-blur-md border border-white/15 shadow-xl pointer-events-auto max-w-full">
                 <button
                   type="button"
                   onClick={() => setSelectedServiceCat('all')}
                   className={`min-h-[36px] px-3 py-1 rounded-xl text-xs font-bold transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
                     selectedServiceCat === 'all'
-                      ? 'bg-brand-primary text-brand-depth'
+                      ? 'bg-brand-primary text-on-primary'
                       : 'text-slate-200 hover:bg-white/10'
                   }`}
                 >
@@ -750,7 +764,7 @@ export default function QiblaView({
                       type="button"
                       onClick={() => setSelectedServiceCat(cat)}
                       className={`min-h-[36px] px-2.5 py-1 rounded-xl text-xs font-semibold flex items-center gap-1.5 transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
-                        active ? 'bg-brand-primary text-brand-depth' : 'text-slate-200 hover:bg-white/10'
+                        active ? 'bg-brand-primary text-on-primary' : 'text-slate-200 hover:bg-white/10'
                       }`}
                     >
                       <span>{meta.emoji}</span>
@@ -763,7 +777,7 @@ export default function QiblaView({
             </div>
 
             {/* Bottom-Right Map Controls */}
-            <div className="absolute bottom-7 right-3 z-[800] flex flex-col gap-1.5">
+            <div data-keep-dark="true" data-maplibre-overlay="true" className="absolute bottom-7 right-3 z-20 flex flex-col gap-1.5">
               <button
                 type="button"
                 onClick={() => setMapStyle((s) => (s === 'roadmap' ? 'satellite' : 'roadmap'))}
@@ -787,7 +801,7 @@ export default function QiblaView({
                 aria-label="Zoom out"
                 onClick={() => {
                   const m = leafletMapRef.current;
-                  if (m) m.setZoom(Math.max(3, (m.getZoom() ?? mapZoom) - 1));
+                  if (m) m.setZoom(Math.max(2, (m.getZoom() ?? mapZoom) - 1));
                 }}
                 className="w-10 h-10 self-end rounded-xl bg-slate-950/90 border border-white/15 text-white flex items-center justify-center shadow-lg cursor-pointer"
               >
@@ -796,8 +810,8 @@ export default function QiblaView({
               <button
                 type="button"
                 aria-label="Locate my position"
-                onClick={detectGpsLocation}
-                className="w-10 h-10 self-end rounded-xl bg-brand-primary text-brand-depth flex items-center justify-center shadow-lg cursor-pointer"
+                onClick={() => void detectGpsLocation()}
+                className="w-10 h-10 self-end rounded-xl bg-brand-primary text-on-primary flex items-center justify-center shadow-lg cursor-pointer"
               >
                 {loadingServices ? <RefreshCw size={15} className="animate-spin" /> : <Locate size={16} />}
               </button>
@@ -805,7 +819,7 @@ export default function QiblaView({
 
             {/* Selected Service Floating Card */}
             {selectedService && (
-              <div className="absolute bottom-7 left-3 right-16 sm:right-auto sm:w-80 z-[800] p-4 rounded-2xl bg-slate-950/92 backdrop-blur-xl border border-brand-primary/40 shadow-2xl space-y-2.5">
+              <div data-keep-dark="true" data-maplibre-overlay="true" className="absolute bottom-7 left-3 right-16 sm:right-auto sm:w-80 z-20 p-4 rounded-2xl bg-slate-950/92 backdrop-blur-xl border border-brand-primary/40 shadow-2xl space-y-2.5">
                 <div className="flex items-start justify-between gap-2">
                   <div className="min-w-0">
                     <p className="text-[11px] font-bold text-brand-primary flex items-center gap-1">
@@ -841,22 +855,31 @@ export default function QiblaView({
                 </div>
 
                 <div className="flex gap-2">
-                  <a
-                    href={getOsmDirectionsUrl(selectedService.lat, selectedService.lng, location)}
-                    target="_blank"
-                    rel="noopener noreferrer"
-                    className="flex-1 min-h-[38px] bg-brand-primary text-brand-depth font-bold rounded-xl text-xs flex items-center justify-center gap-1.5"
+                  <button
+                    type="button"
+                    onClick={() => {
+                      const dirUrl = getOsmDirectionsUrl(selectedService.lat, selectedService.lng, location);
+                      if (NativeAudioBridge.isAndroidNative()) {
+                        NativeAudioBridge.openExternalUrl(dirUrl);
+                      } else {
+                        window.open(dirUrl, '_blank', 'noopener,noreferrer');
+                      }
+                    }}
+                    className="flex-1 min-h-[38px] bg-brand-primary text-on-primary font-bold rounded-xl text-xs flex items-center justify-center gap-1.5 cursor-pointer"
                   >
                     <Navigation size={13} />
                     OSM Route
-                  </a>
-                  <a
-                    href={getNativeGeoUri(selectedService.lat, selectedService.lng, selectedService.name)}
-                    className="min-h-[38px] px-3 bg-white/10 text-white font-semibold rounded-xl text-xs flex items-center justify-center gap-1"
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() =>
+                      openMapDirectionsOrPin(selectedService.lat, selectedService.lng, selectedService.name, location)
+                    }
+                    className="min-h-[38px] px-3 bg-white/10 text-white font-semibold rounded-xl text-xs flex items-center justify-center gap-1 cursor-pointer"
                   >
                     <ExternalLink size={13} />
                     Maps App
-                  </a>
+                  </button>
                 </div>
               </div>
             )}
@@ -936,14 +959,14 @@ export default function QiblaView({
                 <div className="w-1.5 h-32 bg-gradient-to-t from-brand-primary to-transparent rounded-full flex flex-col items-center justify-start">
                   <div
                     className={`w-4 h-4 rounded-full mt-[-8px] transition-all duration-500 ${
-                      isAligned ? 'bg-brand-primary scale-125 shadow-[0_0_20px_#a855f7]' : 'bg-slate-500'
+                      isAligned ? 'bg-brand-primary scale-125 shadow-[0_0_20px_var(--color-brand-primary)]' : 'bg-slate-500'
                     }`}
                   />
                   {isAligned && (
                     <motion.div
                       initial={{ opacity: 0, y: -20 }}
                       animate={{ opacity: 1, y: -36 }}
-                      className="absolute whitespace-nowrap bg-brand-primary text-brand-depth px-3 py-1 rounded-lg text-[10px] font-black uppercase tracking-widest"
+                      className="absolute whitespace-nowrap bg-brand-primary text-on-primary px-3 py-1 rounded-lg text-[10px] font-black uppercase tracking-widest"
                     >
                       Aligned
                     </motion.div>
@@ -1070,7 +1093,7 @@ export default function QiblaView({
               <button
                 type="button"
                 onClick={() => setIsCalibrating(false)}
-                className="w-full py-3.5 bg-brand-primary text-brand-depth font-black text-xs uppercase tracking-widest rounded-2xl cursor-pointer"
+                className="w-full py-3.5 bg-brand-primary text-on-primary font-black text-xs uppercase tracking-widest rounded-2xl cursor-pointer"
               >
                 Done
               </button>

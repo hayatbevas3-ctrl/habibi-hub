@@ -377,14 +377,14 @@ export default function AdhanCallerModal({
           className="relative w-full max-w-2xl bg-brand-depth border border-white/10 rounded-3xl overflow-hidden shadow-2xl my-auto text-app-text"
         >
           {/* Hero Mosque Header with Dynamic Background */}
-          <div className="relative h-64 sm:h-72 w-full overflow-hidden">
+          <div data-keep-dark="true" className="relative h-64 sm:h-72 w-full overflow-hidden">
             <img 
               src={currentAdhan.image} 
               alt={currentAdhan.name}
               className="w-full h-full object-cover transition-transform duration-1000 scale-105"
             />
             {/* Multi-tier Gradient Overlay for maximum legibility */}
-            <div className="absolute inset-0 bg-gradient-to-t from-brand-depth via-black/50 to-black/60" />
+            <div className="absolute inset-0 bg-gradient-to-t from-slate-950 via-black/50 to-black/60" />
 
             {/* Top Bar Controls */}
             <div className="absolute top-4 left-4 right-4 flex items-center justify-between z-10">

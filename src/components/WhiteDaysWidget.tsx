@@ -119,25 +119,38 @@ export default function WhiteDaysWidget({
     return null;
   }
 
-  const toggleReminder = () => {
+  const toggleReminder = async () => {
     const nextState = !remindersEnabled;
     setRemindersEnabled(nextState);
-    saveSettings({ enabled: nextState, threeDaysEarly: threeDaysEarlyAlert });
+    saveSettings({
+      enabled: nextState,
+      threeDaysEarly: threeDaysEarlyAlert,
+      advanceAlerts: threeDaysEarlyAlert,
+      eveningBefore: true,
+      suhoorMorning: true
+    });
 
     if (nextState) {
-      notificationService.requestPermission();
+      await notificationService.requestPermission();
       notificationService.notify(
         'White Days Fasting Alarms Active',
         'You will receive reminders for the 13th, 14th, and 15th of the Hijri month.',
         'whitedays'
       );
     }
+    void notificationService.scheduleWhiteDaysNotifications();
   };
 
   const toggleThreeDaysEarly = () => {
     const nextState = !threeDaysEarlyAlert;
     setThreeDaysEarlyAlert(nextState);
-    saveSettings({ enabled: remindersEnabled, threeDaysEarly: nextState });
+    saveSettings({
+      enabled: remindersEnabled,
+      threeDaysEarly: nextState,
+      advanceAlerts: nextState,
+      eveningBefore: true,
+      suhoorMorning: true
+    });
     
     if (nextState) {
       notificationService.notify(
@@ -146,6 +159,7 @@ export default function WhiteDaysWidget({
         'whitedays'
       );
     }
+    void notificationService.scheduleWhiteDaysNotifications();
   };
 
   const saveSettings = (obj: any) => {

@@ -16,10 +16,11 @@ import {
   serverTimestamp,
   db
 } from '../lib/sanctuaryStore.ts';
-import { auth } from '../lib/sanctuaryAuth.ts';
+import { auth, onAuthStateChanged } from '../lib/sanctuaryAuth.ts';
 import { calculateTahajjudTimings, getUpcomingWhiteDays, RamadanStatus } from './islamicScheduleService.ts';
 import { NativeAudioBridge } from './nativeAudioService.ts';
 import { apiFetch } from '../lib/api.ts';
+import { GLOBAL_ADHAN_LIST } from '../constants.ts';
 
 export interface AppNotification {
   id: string;
@@ -65,10 +66,12 @@ class NotificationService {
   private static instance: NotificationService;
   private notifications: AppNotification[] = [];
   private announcementUnsubscribe: (() => void) | null = null;
+  private announcementAuthUnsubscribe: (() => void) | null = null;
   private userNotificationUnsubscribe: (() => void) | null = null;
   private currentUserWatcherId: string | null = null;
   private pushSubscriptionPromise: Promise<PushSubscription | null> | null = null;
   private lastSyncedPushUserId: string | undefined = undefined;
+  private lastResyncMs = 0;
 
   private constructor() {
     this.loadFromStorage();
@@ -85,11 +88,19 @@ class NotificationService {
     const runCatchup = () => {
       if (document.visibilityState === 'visible') {
         void this.checkMissedOrDueNotifications();
+        void this.resyncNativeSchedules();
       }
     };
     document.addEventListener('visibilitychange', runCatchup);
-    window.addEventListener('focus', () => void this.checkMissedOrDueNotifications());
+    window.addEventListener('focus', () => {
+      void this.checkMissedOrDueNotifications();
+      void this.resyncNativeSchedules();
+    });
     window.addEventListener('online', () => void this.checkMissedOrDueNotifications());
+    NativeAudioBridge.onAppResume(() => {
+      void this.checkMissedOrDueNotifications();
+      void this.resyncNativeSchedules();
+    });
   }
 
   private async registerNativeActionTypes() {
@@ -197,6 +208,43 @@ class NotificationService {
     } catch {}
   }
 
+  private resolveSelectedAdhan(): { id: string; voice: string; audioUrl: string } {
+    const rawId = localStorage.getItem('preferred-adhan-id') || 'makkah';
+    const aliasMap: Record<string, string> = {
+      alafasy: 'mishary',
+      fajr_makkah: 'fajr',
+      alaqsa: 'aqsa',
+      minshawi: 'egypt'
+    };
+    const normalizedId = aliasMap[rawId] || rawId;
+    if (normalizedId === 'custom') {
+      const customUrl = (localStorage.getItem('preferred-adhan-custom-url') || '').trim();
+      const customName = (localStorage.getItem('preferred-adhan-custom-name') || 'Custom Adhan').trim();
+      if (customUrl) {
+        return { id: 'custom', voice: customName, audioUrl: customUrl };
+      }
+    }
+    const found =
+      GLOBAL_ADHAN_LIST.find((a) => a.id === normalizedId || a.id === rawId) ||
+      GLOBAL_ADHAN_LIST[0];
+    return {
+      id: found?.id || 'makkah',
+      voice: found?.name || found?.title || 'Makkah Al-Mukarramah',
+      audioUrl: found?.audioUrl || ''
+    };
+  }
+
+  private getStoredPrayerTimes(): Record<string, string> {
+    try {
+      const raw = localStorage.getItem('sanctuary_last_prayer_times');
+      if (raw) {
+        const parsed = JSON.parse(raw);
+        if (parsed && typeof parsed === 'object') return parsed;
+      }
+    } catch {}
+    return {};
+  }
+
   private scheduleAndroidAlarmManager(
     prefix: string,
     notifications: Array<{
@@ -226,7 +274,8 @@ class NotificationService {
           actionUrl: n.extra?.actionUrl || '/#/notifications',
           prayerName: n.extra?.prayerName || '',
           prayerTime: n.extra?.prayerTime || '',
-          isExactPrayerAdhan: Boolean(n.extra?.isExactPrayerAdhan)
+          isExactPrayerAdhan: Boolean(n.extra?.isExactPrayerAdhan),
+          adhanUrl: typeof n.extra?.adhanUrl === 'string' ? n.extra.adhanUrl : ''
         };
       })
       .filter((x): x is NonNullable<typeof x> => x !== null);
@@ -309,7 +358,7 @@ class NotificationService {
   }
 
   private async syncAlertsToPushServer(alerts: any[], replacePrefix: string) {
-    if (Capacitor.isNativePlatform() || !alerts.length) return;
+    if (Capacitor.isNativePlatform()) return;
     try {
       const subscription = await this.ensurePushSubscription();
       if (!subscription?.endpoint) return;
@@ -319,7 +368,7 @@ class NotificationService {
         body: JSON.stringify({
           endpoint: subscription.endpoint,
           replacePrefix,
-          alerts
+          alerts: Array.isArray(alerts) ? alerts : []
         })
       });
     } catch {}
@@ -405,93 +454,112 @@ class NotificationService {
     }
   }
 
+  stopUserNotificationsWatcher() {
+    if (this.userNotificationUnsubscribe) {
+      try {
+        this.userNotificationUnsubscribe();
+      } catch {}
+      this.userNotificationUnsubscribe = null;
+    }
+    this.currentUserWatcherId = null;
+  }
+
   /**
    * Watch the 'announcements' collection for new document additions
    * and trigger local device notifications with custom payload deep-linking to YouTube / Khatam Journey videos.
    */
   initAnnouncementWatcher() {
-    if (this.announcementUnsubscribe) {
+    if (this.announcementAuthUnsubscribe) {
       return;
     }
 
-    try {
-      const q = query(collection(db, 'announcements'), orderBy('createdAt', 'desc'), limit(20));
-      
-      let isFirstSnapshot = true;
-      const PROCESSED_KEY = 'sanctuary_notified_announcements';
-      const getProcessed = (): Set<string> => {
-        try {
-          const raw = localStorage.getItem(PROCESSED_KEY);
-          return raw ? new Set(JSON.parse(raw)) : new Set();
-        } catch (e) {
-          return new Set();
-        }
-      };
-      const markProcessed = (id: string) => {
-        try {
-          const current = getProcessed();
-          current.add(id);
-          const arr = Array.from(current).slice(-100);
-          localStorage.setItem(PROCESSED_KEY, JSON.stringify(arr));
-        } catch (e) {}
-      };
+    const startAnnouncementsStream = () => {
+      if (this.announcementUnsubscribe || !auth.currentUser) return;
+      try {
+        const q = query(collection(db, 'announcements'), orderBy('createdAt', 'desc'), limit(20));
 
-      this.announcementUnsubscribe = onSnapshot(q, (snapshot) => {
-        const processed = getProcessed();
-
-        if (isFirstSnapshot) {
-          // On initialization, register all pre-existing announcements as seen
-          snapshot.docs.forEach((doc) => {
-            markProcessed(doc.id);
-          });
-          isFirstSnapshot = false;
-          return;
-        }
-
-        snapshot.docChanges().forEach((change) => {
-          if (change.type === 'added') {
-            const doc = change.doc;
-            const docId = doc.id;
-            if (processed.has(docId)) return;
-            markProcessed(docId);
-
-            const data = doc.data();
-            const title = data.title || '📢 New Sanctuary Announcement';
-            const message = data.message || data.body || 'A new spiritual update has been posted to the sanctuary.';
-            const type: AppNotification['type'] = (data.type === 'khatam_video' || data.type === 'video') ? 'khatam' : (data.type === 'haramain_live' ? 'system' : (data.type || 'system'));
-            
-            // Build custom payload deep-linking to the exact target (Khatam, Haramain Live, or targetUrl)
-            let actionUrl = data.targetUrl || '/khatam';
-            const videoId = data.videoId || data.youtubeId;
-            const mediaUrl = data.mediaUrl || data.url;
-
-            if (data.type === 'haramain_live') {
-              actionUrl = videoId
-                ? `/premium?tab=streams&video=${encodeURIComponent(videoId)}`
-                : '/premium?tab=streams';
-            } else if (data.type === 'khatam_video' || videoId || (mediaUrl && (mediaUrl.includes('youtu.be') || mediaUrl.includes('youtube.com')))) {
-              if (videoId) {
-                actionUrl = `/khatam?video=${encodeURIComponent(videoId)}`;
-              } else if (mediaUrl) {
-                actionUrl = `/khatam?mediaUrl=${encodeURIComponent(mediaUrl)}`;
-              } else {
-                actionUrl = '/khatam';
-              }
-            }
-
-            // Trigger local device notification across Native Capacitor and Web Notification APIs
-            this.notify(title, message, type, actionUrl, {
-              videoId: videoId || undefined,
-            });
-            console.log(`[NotificationService] New announcement received & notified: ${docId}`, { title, actionUrl });
+        let isFirstSnapshot = true;
+        const PROCESSED_KEY = 'sanctuary_notified_announcements';
+        const getProcessed = (): Set<string> => {
+          try {
+            const raw = localStorage.getItem(PROCESSED_KEY);
+            return raw ? new Set(JSON.parse(raw)) : new Set();
+          } catch (e) {
+            return new Set();
           }
+        };
+        const markProcessed = (id: string) => {
+          try {
+            const current = getProcessed();
+            current.add(id);
+            const arr = Array.from(current).slice(-100);
+            localStorage.setItem(PROCESSED_KEY, JSON.stringify(arr));
+          } catch (e) {}
+        };
+
+        this.announcementUnsubscribe = onSnapshot(q, (snapshot) => {
+          const processed = getProcessed();
+
+          if (isFirstSnapshot) {
+            snapshot.docs.forEach((doc) => {
+              markProcessed(doc.id);
+            });
+            isFirstSnapshot = false;
+            return;
+          }
+
+          snapshot.docChanges().forEach((change) => {
+            if (change.type === 'added') {
+              const doc = change.doc;
+              const docId = doc.id;
+              if (processed.has(docId)) return;
+              markProcessed(docId);
+
+              const data = doc.data();
+              const title = data.title || '📢 New Sanctuary Announcement';
+              const message = data.message || data.body || 'A new spiritual update has been posted to the sanctuary.';
+              const type: AppNotification['type'] = (data.type === 'khatam_video' || data.type === 'video') ? 'khatam' : (data.type === 'haramain_live' ? 'system' : (data.type || 'system'));
+
+              let actionUrl = data.targetUrl || '/khatam';
+              const videoId = data.videoId || data.youtubeId;
+              const mediaUrl = data.mediaUrl || data.url;
+
+              if (data.type === 'haramain_live') {
+                actionUrl = videoId
+                  ? `/premium?tab=streams&video=${encodeURIComponent(videoId)}`
+                  : '/premium?tab=streams';
+              } else if (data.type === 'khatam_video' || videoId || (mediaUrl && (mediaUrl.includes('youtu.be') || mediaUrl.includes('youtube.com')))) {
+                if (videoId) {
+                  actionUrl = `/khatam?video=${encodeURIComponent(videoId)}`;
+                } else if (mediaUrl) {
+                  actionUrl = `/khatam?mediaUrl=${encodeURIComponent(mediaUrl)}`;
+                } else {
+                  actionUrl = '/khatam';
+                }
+              }
+
+              this.notify(title, message, type, actionUrl, {
+                videoId: videoId || undefined,
+              });
+              console.log(`[NotificationService] New announcement received & notified: ${docId}`, { title, actionUrl });
+            }
+          });
+        }, (err) => {
+          console.warn("[NotificationService] Announcements listener error:", err);
         });
-      }, (err) => {
-        console.warn("[NotificationService] Announcements listener error:", err);
-      });
-    } catch (e) {
-      console.warn("[NotificationService] Failed to initialize announcement watcher:", e);
-    }
+      } catch (e) {
+        console.warn("[NotificationService] Failed to initialize announcement watcher:", e);
+      }
+    };
+
+    this.announcementAuthUnsubscribe = onAuthStateChanged(auth, (fbUser) => {
+      if (fbUser) {
+        startAnnouncementsStream();
+      } else if (this.announcementUnsubscribe) {
+        this.announcementUnsubscribe();
+        this.announcementUnsubscribe = null;
+      }
+    });
   }
 
   async initOneSignal() {
@@ -615,10 +683,46 @@ class NotificationService {
           lightColor: '#F59E0B'
         });
 
+        await LocalNotifications.createChannel({
+          id: 'system_v2',
+          name: 'Sanctuary Updates & Rewards',
+          description: 'Daily Hasanat rewards, subscription notices, and Sanctuary updates',
+          importance: 4,
+          visibility: 1,
+          vibration: true,
+          lights: true,
+          lightColor: '#10B981'
+        });
+
         console.log("Native v2 notification channels initialized successfully for APK build.");
       } catch (e) {
         console.warn("Failed to create native notification channels:", e);
       }
+    }
+  }
+
+  async resyncNativeSchedules() {
+    const now = Date.now();
+    if (now - this.lastResyncMs < 1500) return;
+    this.lastResyncMs = now;
+    try {
+      const stored = this.getStoredPrayerTimes();
+      const hasPrayerTimes = stored && Object.keys(stored).length > 0;
+      const ramadanForced = localStorage.getItem('force-ramadan-mode') === 'true';
+
+      if (hasPrayerTimes) {
+        await Promise.allSettled([
+          this.schedulePrayerNotifications(stored),
+          this.scheduleTahajjudNotifications(stored),
+          this.scheduleRamadanNotifications(stored, ramadanForced),
+        ]);
+      }
+      await Promise.allSettled([
+        this.scheduleDailyAdhkarAndDuaReminders(),
+        this.scheduleWhiteDaysNotifications(),
+      ]);
+    } catch (e) {
+      console.warn("[NotificationService] Schedule resync warning:", e);
     }
   }
 
@@ -627,30 +731,62 @@ class NotificationService {
     const settings = saved ? JSON.parse(saved) : { enabled: true, offset: 'last_third' };
 
     if (!settings.enabled) {
-      console.log("Tahajjud alarms are disabled by user preference.");
+      localStorage.setItem('sanctuary_scheduled_tahajjud', '[]');
+      if ('serviceWorker' in navigator) {
+        try {
+          const registration = await navigator.serviceWorker.ready;
+          registration?.active?.postMessage({ type: 'SCHEDULE_TAHAJJUD_NOTIFICATIONS', schedule: [] });
+        } catch {}
+      }
+      void this.syncAlertsToPushServer([], 'tahajjud-');
+      if (Capacitor.isNativePlatform()) {
+        NativeAudioBridge.cancelNativeAlarmsByPrefix('tahajjud-');
+        try {
+          const pending = await LocalNotifications.getPending();
+          const existing = pending.notifications
+            .filter(n => n.id >= 4000 && n.id <= 4050)
+            .map(n => ({ id: n.id }));
+          if (existing.length > 0) {
+            await LocalNotifications.cancel({ notifications: existing });
+          }
+        } catch {}
+      }
       return;
     }
 
-    const maghrib = prayerTimes['Maghrib'] || '18:40';
-    const fajr = prayerTimes['Fajr'] || '05:15';
-    const fajrParsed = parseHourMinute(fajr);
-    if (!fajrParsed) return;
+    const stored = this.getStoredPrayerTimes();
+    const maghrib = prayerTimes?.['Maghrib'] || stored['Maghrib'] || '18:40';
+    const fajr = prayerTimes?.['Fajr'] || stored['Fajr'] || '05:15';
+    const maghribParsed = parseHourMinute(maghrib) || [18, 40];
+    const fajrParsed = parseHourMinute(fajr) || [5, 15];
+    const [mH, mM] = maghribParsed;
     const [fH, fM] = fajrParsed;
-    const tahajjudInfo = calculateTahajjudTimings(maghrib, `${String(fH).padStart(2, '0')}:${String(fM).padStart(2, '0')}`);
+
+    const selectedAdhan = this.resolveSelectedAdhan();
+    const tahajjudAudioUrl =
+      (settings.sound === 'custom' && settings.customSoundUrl)
+        ? String(settings.customSoundUrl)
+        : selectedAdhan.audioUrl;
 
     const nativeTahajjudList: any[] = [];
     const webTahajjudList: any[] = [];
+    const todayBase = new Date();
+    todayBase.setHours(0, 0, 0, 0);
 
     for (let dayOffset = 0; dayOffset <= 6; dayOffset++) {
-      const targetDate = new Date();
-      targetDate.setDate(targetDate.getDate() + dayOffset);
-
-      const fajrDate = new Date(targetDate);
+      // Target Fajr morning for dayOffset (0 = today pre-Fajr or tomorrow if already past)
+      const fajrDate = new Date(todayBase.getTime() + dayOffset * 24 * 60 * 60 * 1000);
       fajrDate.setHours(fH, fM, 0, 0);
 
-      // Determine alarm time based on offset preference
-      let alarmDate = new Date(tahajjudInfo.startTime);
-      alarmDate.setDate(targetDate.getDate());
+      // Corresponding Maghrib is evening before Fajr when Fajr is earlier in clock than Maghrib
+      const maghribDate = new Date(fajrDate);
+      if (fH < mH || (fH === mH && fM <= mM)) {
+        maghribDate.setDate(maghribDate.getDate() - 1);
+      }
+      maghribDate.setHours(mH, mM, 0, 0);
+
+      const nightDurationMs = Math.max(60 * 60 * 1000, fajrDate.getTime() - maghribDate.getTime());
+      let alarmDate = new Date(fajrDate.getTime() - nightDurationMs / 3);
 
       if (settings.offset === '60_min_before_fajr') {
         alarmDate = new Date(fajrDate.getTime() - 60 * 60 * 1000);
@@ -670,7 +806,8 @@ class NotificationService {
           type: 'tahajjud',
           title: '🌌 Tahajjud & Last Third of the Night',
           body: 'The gates of divine mercy are open. "Is there anyone asking that I may give?" Answer the call to Qiyam.',
-          actionUrl: '/#/resources?resId=adhkar'
+          actionUrl: '/#/resources?resId=adhkar',
+          adhanUrl: tahajjudAudioUrl
         });
 
         nativeTahajjudList.push({
@@ -683,7 +820,11 @@ class NotificationService {
           autoCancel: true,
           actionTypeId: 'SANCTUARY_TAHAJJUD_ACTIONS',
           schedule: { at: alarmDate, allowWhileIdle: true },
-          extra: { actionUrl: '/#/resources?resId=adhkar&category=sleep', type: 'tahajjud' }
+          extra: {
+            actionUrl: '/#/resources?resId=adhkar&category=sleep',
+            type: 'tahajjud',
+            adhanUrl: tahajjudAudioUrl
+          }
         });
       }
     }
@@ -732,12 +873,40 @@ class NotificationService {
 
   async scheduleWhiteDaysNotifications() {
     const saved = localStorage.getItem('whitedays-reminder-settings');
-    const settings = saved ? JSON.parse(saved) : { enabled: true, advanceAlerts: true, eveningBefore: true, suhoorMorning: true };
+    const settings = saved
+      ? JSON.parse(saved)
+      : { enabled: true, advanceAlerts: true, threeDaysEarly: true, eveningBefore: true, suhoorMorning: true };
 
     if (!settings.enabled) {
-      console.log("White days alarms are disabled by user preference.");
+      localStorage.setItem('sanctuary_scheduled_whitedays', '[]');
+      if ('serviceWorker' in navigator) {
+        try {
+          const registration = await navigator.serviceWorker.ready;
+          registration?.active?.postMessage({ type: 'SCHEDULE_WHITEDAYS_NOTIFICATIONS', schedule: [] });
+        } catch {}
+      }
+      void this.syncAlertsToPushServer([], 'whitedays-');
+      if (Capacitor.isNativePlatform()) {
+        NativeAudioBridge.cancelNativeAlarmsByPrefix('whitedays-');
+        try {
+          const pending = await LocalNotifications.getPending();
+          const existing = pending.notifications
+            .filter(n => n.id >= 5000 && n.id <= 5090)
+            .map(n => ({ id: n.id }));
+          if (existing.length > 0) {
+            await LocalNotifications.cancel({ notifications: existing });
+          }
+        } catch {}
+      }
       return;
     }
+
+    const advanceEnabled = settings.advanceAlerts !== false && settings.threeDaysEarly !== false;
+    const eveningBeforeEnabled = settings.eveningBefore !== false;
+    const suhoorMorningEnabled = settings.suhoorMorning !== false;
+
+    const storedTimes = this.getStoredPrayerTimes();
+    const fajrParsed = parseHourMinute(storedTimes['Fajr'] || '05:15') || [5, 15];
 
     const { currentMonthDays, nextMonthDays } = getUpcomingWhiteDays();
     const allMonths = [
@@ -756,103 +925,22 @@ class NotificationService {
       const day13Date = new Date(day13.gregorianDate);
 
       // 1. 3 Days Before (Day 10 at 20:00 / 8 PM)
-      const alert3DaysEarly = new Date(day13Date);
-      alert3DaysEarly.setDate(alert3DaysEarly.getDate() - 3);
-      alert3DaysEarly.setHours(20, 0, 0, 0);
+      if (advanceEnabled) {
+        const alert3DaysEarly = new Date(day13Date);
+        alert3DaysEarly.setDate(alert3DaysEarly.getDate() - 3);
+        alert3DaysEarly.setHours(20, 0, 0, 0);
 
-      if (alert3DaysEarly.getTime() > Date.now()) {
-        const title = `🌙 White Days in 3 Days (13th ${monthName})`;
-        const body = `Prepare your soul and schedule: The 3 blessed Sunnah White Days fasts begin in 3 days.`;
-        webWhiteDaysList.push({
-          time: alert3DaysEarly.toISOString(),
-          title,
-          body,
-          actionUrl: '/#/resources?resId=calendar'
-        });
-        nativeWhiteDaysList.push({
-          id: idCounter++,
-          title,
-          body,
-          channelId: 'whitedays_v2',
-          smallIcon: 'ic_stat_sanctuary',
-          iconColor: '#10b981',
-          autoCancel: true,
-          schedule: { at: alert3DaysEarly, allowWhileIdle: true },
-          extra: { actionUrl: '/#/resources?resId=calendar', type: 'whitedays' }
-        });
-      }
-
-      // 2. 2 Days Before (Day 11 at 20:00 / 8 PM)
-      const alert2DaysEarly = new Date(day13Date);
-      alert2DaysEarly.setDate(alert2DaysEarly.getDate() - 2);
-      alert2DaysEarly.setHours(20, 0, 0, 0);
-
-      if (alert2DaysEarly.getTime() > Date.now()) {
-        const title = `🌙 White Days in 2 Days (13th ${monthName})`;
-        const body = `Fasting 3 days of each month equals fasting the entire lifetime. Set your intention for Sunnah fasting.`;
-        webWhiteDaysList.push({
-          time: alert2DaysEarly.toISOString(),
-          title,
-          body,
-          actionUrl: '/#/resources?resId=calendar'
-        });
-        nativeWhiteDaysList.push({
-          id: idCounter++,
-          title,
-          body,
-          channelId: 'whitedays_v2',
-          smallIcon: 'ic_stat_sanctuary',
-          iconColor: '#10b981',
-          autoCancel: true,
-          schedule: { at: alert2DaysEarly, allowWhileIdle: true },
-          extra: { actionUrl: '/#/resources?resId=calendar', type: 'whitedays' }
-        });
-      }
-
-      // 3. 1 Day Before / Eve of 13th (Day 12 at 20:00 / 8 PM)
-      const alert1DayEarly = new Date(day13Date);
-      alert1DayEarly.setDate(alert1DayEarly.getDate() - 1);
-      alert1DayEarly.setHours(20, 0, 0, 0);
-
-      if (alert1DayEarly.getTime() > Date.now()) {
-        const title = `🌙 White Days Fasting Begins Tomorrow! (13th ${monthName})`;
-        const body = `Tomorrow is the 13th of ${monthName}. Make your Niyyah (intention) and set your Suhoor alarm.`;
-        webWhiteDaysList.push({
-          time: alert1DayEarly.toISOString(),
-          title,
-          body,
-          actionUrl: '/#/resources?resId=calendar'
-        });
-        nativeWhiteDaysList.push({
-          id: idCounter++,
-          title,
-          body,
-          channelId: 'whitedays_v2',
-          smallIcon: 'ic_stat_sanctuary',
-          iconColor: '#10b981',
-          autoCancel: true,
-          schedule: { at: alert1DayEarly, allowWhileIdle: true },
-          extra: { actionUrl: '/#/resources?resId=calendar', type: 'whitedays' }
-        });
-      }
-
-      // 4. Individual White Days (13th, 14th, 15th) - Suhoor Morning Alert at 04:30 AM
-      days.forEach((wd) => {
-        const morningDate = new Date(wd.gregorianDate);
-        morningDate.setHours(4, 30, 0, 0);
-
-        if (morningDate.getTime() > Date.now()) {
-          const ordinal = wd.hijriDay === 13 ? '1st' : wd.hijriDay === 14 ? '2nd' : '3rd';
-          const title = `✨ ${ordinal} White Day Fast Today (${wd.hijriDay}th ${wd.hijriMonthName})`;
-          const body = `Suhoor Mubarak! Fasting on the ${wd.hijriDay}th of ${wd.hijriMonthName} brings multiplied blessings.`;
-
+        if (alert3DaysEarly.getTime() > Date.now()) {
+          const title = `🌙 White Days in 3 Days (13th ${monthName})`;
+          const body = `Prepare your soul and schedule: The 3 blessed Sunnah White Days fasts begin in 3 days.`;
           webWhiteDaysList.push({
-            time: morningDate.toISOString(),
+            id: `whitedays-${alert3DaysEarly.getTime()}`,
+            time: alert3DaysEarly.toISOString(),
+            type: 'whitedays',
             title,
             body,
             actionUrl: '/#/resources?resId=calendar'
           });
-
           nativeWhiteDaysList.push({
             id: idCounter++,
             title,
@@ -861,14 +949,110 @@ class NotificationService {
             smallIcon: 'ic_stat_sanctuary',
             iconColor: '#10b981',
             autoCancel: true,
-            schedule: { at: morningDate, allowWhileIdle: true },
+            schedule: { at: alert3DaysEarly, allowWhileIdle: true },
             extra: { actionUrl: '/#/resources?resId=calendar', type: 'whitedays' }
           });
         }
-      });
+
+        // 2. 2 Days Before (Day 11 at 20:00 / 8 PM)
+        const alert2DaysEarly = new Date(day13Date);
+        alert2DaysEarly.setDate(alert2DaysEarly.getDate() - 2);
+        alert2DaysEarly.setHours(20, 0, 0, 0);
+
+        if (alert2DaysEarly.getTime() > Date.now()) {
+          const title = `🌙 White Days in 2 Days (13th ${monthName})`;
+          const body = `Fasting 3 days of each month equals fasting the entire lifetime. Set your intention for Sunnah fasting.`;
+          webWhiteDaysList.push({
+            id: `whitedays-${alert2DaysEarly.getTime()}`,
+            time: alert2DaysEarly.toISOString(),
+            type: 'whitedays',
+            title,
+            body,
+            actionUrl: '/#/resources?resId=calendar'
+          });
+          nativeWhiteDaysList.push({
+            id: idCounter++,
+            title,
+            body,
+            channelId: 'whitedays_v2',
+            smallIcon: 'ic_stat_sanctuary',
+            iconColor: '#10b981',
+            autoCancel: true,
+            schedule: { at: alert2DaysEarly, allowWhileIdle: true },
+            extra: { actionUrl: '/#/resources?resId=calendar', type: 'whitedays' }
+          });
+        }
+      }
+
+      // 3. 1 Day Before / Eve of 13th (Day 12 at 20:00 / 8 PM)
+      if (eveningBeforeEnabled) {
+        const alert1DayEarly = new Date(day13Date);
+        alert1DayEarly.setDate(alert1DayEarly.getDate() - 1);
+        alert1DayEarly.setHours(20, 0, 0, 0);
+
+        if (alert1DayEarly.getTime() > Date.now()) {
+          const title = `🌙 White Days Fasting Begins Tomorrow! (13th ${monthName})`;
+          const body = `Tomorrow is the 13th of ${monthName}. Make your Niyyah (intention) and set your Suhoor alarm.`;
+          webWhiteDaysList.push({
+            id: `whitedays-${alert1DayEarly.getTime()}`,
+            time: alert1DayEarly.toISOString(),
+            type: 'whitedays',
+            title,
+            body,
+            actionUrl: '/#/resources?resId=calendar'
+          });
+          nativeWhiteDaysList.push({
+            id: idCounter++,
+            title,
+            body,
+            channelId: 'whitedays_v2',
+            smallIcon: 'ic_stat_sanctuary',
+            iconColor: '#10b981',
+            autoCancel: true,
+            schedule: { at: alert1DayEarly, allowWhileIdle: true },
+            extra: { actionUrl: '/#/resources?resId=calendar', type: 'whitedays' }
+          });
+        }
+      }
+
+      // 4. Individual White Days (13th, 14th, 15th) - Suhoor Morning Alert (~45m before Fajr, fallback 04:30 AM)
+      if (suhoorMorningEnabled) {
+        days.forEach((wd) => {
+          const fajrDate = new Date(wd.gregorianDate);
+          fajrDate.setHours(fajrParsed[0], fajrParsed[1], 0, 0);
+          const morningDate = new Date(fajrDate.getTime() - 45 * 60 * 1000);
+
+          if (morningDate.getTime() > Date.now()) {
+            const ordinal = wd.hijriDay === 13 ? '1st' : wd.hijriDay === 14 ? '2nd' : '3rd';
+            const title = `✨ ${ordinal} White Day Fast Today (${wd.hijriDay}th ${wd.hijriMonthName})`;
+            const body = `Suhoor Mubarak! Fasting on the ${wd.hijriDay}th of ${wd.hijriMonthName} brings multiplied blessings.`;
+
+            webWhiteDaysList.push({
+              id: `whitedays-${morningDate.getTime()}`,
+              time: morningDate.toISOString(),
+              type: 'whitedays',
+              title,
+              body,
+              actionUrl: '/#/resources?resId=calendar'
+            });
+
+            nativeWhiteDaysList.push({
+              id: idCounter++,
+              title,
+              body,
+              channelId: 'whitedays_v2',
+              smallIcon: 'ic_stat_sanctuary',
+              iconColor: '#10b981',
+              autoCancel: true,
+              schedule: { at: morningDate, allowWhileIdle: true },
+              extra: { actionUrl: '/#/resources?resId=calendar', type: 'whitedays' }
+            });
+          }
+        });
+      }
     });
 
-    localStorage.setItem('sanctuary_scheduled_whitedays', JSON.stringify(webWhiteDaysList.map((w) => ({ ...w, id: `whitedays-${new Date(w.time).getTime()}`, type: 'whitedays' }))));
+    localStorage.setItem('sanctuary_scheduled_whitedays', JSON.stringify(webWhiteDaysList));
 
     // Sync to SW & Server Push
     if ('serviceWorker' in navigator) {
@@ -884,10 +1068,7 @@ class NotificationService {
         console.warn("SW White Days sync failed:", e);
       }
     }
-    void this.syncAlertsToPushServer(
-      webWhiteDaysList.map((w) => ({ ...w, id: `whitedays-${new Date(w.time).getTime()}`, type: 'whitedays' })),
-      'whitedays-'
-    );
+    void this.syncAlertsToPushServer(webWhiteDaysList, 'whitedays-');
 
     // Native Android AlarmManager + Capacitor fallback
     if (Capacitor.isNativePlatform()) {
@@ -1121,20 +1302,31 @@ class NotificationService {
     }
 
     if (Capacitor.isNativePlatform()) {
-      try {
-        await LocalNotifications.schedule({
-          notifications: [{
-            id: 9996,
-            title,
-            body,
-            channelId: 'ramadan',
-            smallIcon: 'ic_stat_sanctuary',
-            iconColor: '#F59E0B',
-            schedule: { at: new Date(Date.now() + delaySeconds * 1000), allowWhileIdle: true },
-            extra: { actionUrl: '/#/ramadan', type: 'prayer' }
-          }]
-        });
-      } catch {}
+      const triggerAt = new Date(Date.now() + delaySeconds * 1000);
+      const handled = this.scheduleAndroidAlarmManager('ramadan-test-', [{
+        id: 9996,
+        title,
+        body,
+        channelId: 'ramadan_v2',
+        schedule: { at: triggerAt },
+        extra: { actionUrl: '/#/ramadan', type: 'ramadan' }
+      }]);
+      if (!handled) {
+        try {
+          await LocalNotifications.schedule({
+            notifications: [{
+              id: 9996,
+              title,
+              body,
+              channelId: 'ramadan_v2',
+              smallIcon: 'ic_stat_sanctuary',
+              iconColor: '#F59E0B',
+              schedule: { at: triggerAt, allowWhileIdle: true },
+              extra: { actionUrl: '/#/ramadan', type: 'ramadan' }
+            }]
+          });
+        } catch {}
+      }
     }
 
     setTimeout(() => {
@@ -1150,6 +1342,7 @@ class NotificationService {
 
     const title = "🌌 Tahajjud & Last Third of Night Alarm";
     const body = "The Lord descends to the lowest heaven. Stand in devotion and make Du'a in this blessed hour.";
+    const selectedAdhan = this.resolveSelectedAdhan();
 
     if ('serviceWorker' in navigator) {
       try {
@@ -1160,25 +1353,39 @@ class NotificationService {
             delayMs: delaySeconds * 1000,
             title,
             body,
-            tag: 'tahajjud-test'
+            tag: 'tahajjud-test',
+            actionUrl: '/#/resources?resId=adhkar'
           });
         }
       } catch (e) {}
     }
 
     if (Capacitor.isNativePlatform()) {
-      try {
-        await LocalNotifications.schedule({
-          notifications: [{
-            id: 9998,
-            title,
-            body,
-            channelId: 'tahajjud',
-            schedule: { at: new Date(Date.now() + delaySeconds * 1000), allowWhileIdle: true },
-            extra: { actionUrl: '/#/resources?resId=adhkar' }
-          }]
-        });
-      } catch (e) {}
+      const triggerAt = new Date(Date.now() + delaySeconds * 1000);
+      const handled = this.scheduleAndroidAlarmManager('tahajjud-test-', [{
+        id: 9998,
+        title,
+        body,
+        channelId: 'tahajjud_v2',
+        schedule: { at: triggerAt },
+        extra: { actionUrl: '/#/resources?resId=adhkar', type: 'tahajjud', adhanUrl: selectedAdhan.audioUrl }
+      }]);
+      if (!handled) {
+        try {
+          await LocalNotifications.schedule({
+            notifications: [{
+              id: 9998,
+              title,
+              body,
+              channelId: 'tahajjud_v2',
+              smallIcon: 'ic_stat_sanctuary',
+              iconColor: '#10b981',
+              schedule: { at: triggerAt, allowWhileIdle: true },
+              extra: { actionUrl: '/#/resources?resId=adhkar', type: 'tahajjud' }
+            }]
+          });
+        } catch (e) {}
+      }
     }
 
     setTimeout(() => {
@@ -1204,25 +1411,39 @@ class NotificationService {
             delayMs: delaySeconds * 1000,
             title,
             body,
-            tag: 'whitedays-test'
+            tag: 'whitedays-test',
+            actionUrl: '/#/resources?resId=calendar'
           });
         }
       } catch (e) {}
     }
 
     if (Capacitor.isNativePlatform()) {
-      try {
-        await LocalNotifications.schedule({
-          notifications: [{
-            id: 9997,
-            title,
-            body,
-            channelId: 'whitedays',
-            schedule: { at: new Date(Date.now() + delaySeconds * 1000), allowWhileIdle: true },
-            extra: { actionUrl: '/#/resources?resId=calendar' }
-          }]
-        });
-      } catch (e) {}
+      const triggerAt = new Date(Date.now() + delaySeconds * 1000);
+      const handled = this.scheduleAndroidAlarmManager('whitedays-test-', [{
+        id: 9997,
+        title,
+        body,
+        channelId: 'whitedays_v2',
+        schedule: { at: triggerAt },
+        extra: { actionUrl: '/#/resources?resId=calendar', type: 'whitedays' }
+      }]);
+      if (!handled) {
+        try {
+          await LocalNotifications.schedule({
+            notifications: [{
+              id: 9997,
+              title,
+              body,
+              channelId: 'whitedays_v2',
+              smallIcon: 'ic_stat_sanctuary',
+              iconColor: '#10b981',
+              schedule: { at: triggerAt, allowWhileIdle: true },
+              extra: { actionUrl: '/#/resources?resId=calendar', type: 'whitedays' }
+            }]
+          });
+        } catch (e) {}
+      }
     }
 
     setTimeout(() => {
@@ -1399,33 +1620,48 @@ class NotificationService {
   }
 
   async schedulePrayerNotifications(prayerTimes: Record<string, string>) {
+    try {
+      if (prayerTimes && Object.keys(prayerTimes).length > 0) {
+        localStorage.setItem('sanctuary_last_prayer_times', JSON.stringify(prayerTimes));
+      }
+    } catch {}
+
     // 1. Read user reminder preferences
     const savedReminders = localStorage.getItem('prayer-reminders');
     const settings = savedReminders ? JSON.parse(savedReminders) : { 
-      Global: true, Fajr: true, Dhuhr: true, Asr: true, Maghrib: true, Isha: true 
+      Global: true, Fajr: true, Dhuhr: true, Asr: true, Maghrib: true, Isha: true, Adhan: true
     };
 
     if (settings.Global === false) {
-      console.log("Prayer notifications are globally disabled in settings.");
+      localStorage.setItem('sanctuary_scheduled_prayers', JSON.stringify({ updatedAt: Date.now(), schedule: [], nextSchedule: [] }));
+      if ('serviceWorker' in navigator) {
+        try {
+          const registration = await navigator.serviceWorker.ready;
+          registration?.active?.postMessage({ type: 'SCHEDULE_PRAYER_NOTIFICATIONS', schedule: [] });
+          registration?.active?.postMessage({ type: 'SCHEDULE_NEXT_PRAYER_NOTIFICATIONS', schedule: [] });
+        } catch {}
+      }
+      void this.syncAlertsToPushServer([], 'prayer-');
+      void this.syncAlertsToPushServer([], 'nextprayer-');
+      if (Capacitor.isNativePlatform()) {
+        NativeAudioBridge.cancelNativeAlarmsByPrefix('prayer-');
+        try {
+          const pending = await LocalNotifications.getPending();
+          const prayerPendingIds = pending.notifications
+            .filter(n => n.id >= 2000 && n.id <= 2900)
+            .map(n => ({ id: n.id }));
+          if (prayerPendingIds.length > 0) {
+            await LocalNotifications.cancel({ notifications: prayerPendingIds });
+          }
+        } catch {}
+      }
       return;
     }
 
-    const preferredAdhanId = localStorage.getItem('preferred-adhan-id') || 'makkah';
-    const adhanVoiceTitles: Record<string, string> = {
-      makkah: 'Makkah Al-Mukarramah',
-      madinah: 'Al-Madinah Al-Munawwarah',
-      alafasy: 'Mishary Rashid Alafasy',
-      fajr_makkah: 'Fajr Makkah Al-Haram',
-      alaqsa: 'Al-Aqsa Mosque (Al-Quds)',
-      minshawi: 'Sheikh Mohamed Siddiq El-Minshawi',
-      abdulbasit: 'Sheikh Abdulbasit Abdusamad',
-      dubai: 'Dubai Adhan',
-      lebanon: 'Sheikh Abd Alrazaq Saleh',
-      nasreddine: 'Nasreddine Toubar',
-      arkan: 'Sheikh Abdul Wali Al-Arkani',
-      brunei: 'Sultan Omar Ali Saifuddien'
-    };
-    const adhanVoice = adhanVoiceTitles[preferredAdhanId] || 'Sacred Recitation';
+    const selectedAdhan = this.resolveSelectedAdhan();
+    const adhanVoice = selectedAdhan.voice;
+    const adhanAudioEnabled = settings.Adhan !== false;
+    const adhanUrl = adhanAudioEnabled ? selectedAdhan.audioUrl : '';
 
     const prayersToCheck = ['Fajr', 'Dhuhr', 'Asr', 'Maghrib', 'Isha'];
     const webScheduleItems: any[] = [];
@@ -1455,7 +1691,9 @@ class NotificationService {
             prayer,
             time: scheduleTime.toISOString(),
             displayTime: cleanDisplayTime,
-            id: `prayer-${prayer}-${scheduleTime.getTime()}`
+            id: `prayer-${prayer}-${scheduleTime.getTime()}`,
+            adhanUrl,
+            adhanId: selectedAdhan.id
           });
 
           nativeNotifications.push({
@@ -1469,10 +1707,11 @@ class NotificationService {
             actionTypeId: 'SANCTUARY_PRAYER_ACTIONS',
             schedule: { at: scheduleTime, allowWhileIdle: true },
             extra: {
-              actionUrl: `/?athan=${encodeURIComponent(prayer)}&time=${encodeURIComponent(cleanDisplayTime)}#/adhan`,
+              actionUrl: `/?athan=${encodeURIComponent(prayer)}&time=${encodeURIComponent(cleanDisplayTime)}&autoplay=true#/adhan`,
               prayerName: prayer,
               prayerTime: cleanDisplayTime,
-              isExactPrayerAdhan: true,
+              isExactPrayerAdhan: adhanAudioEnabled,
+              adhanUrl,
               type: 'prayer'
             }
           });
@@ -1525,7 +1764,9 @@ class NotificationService {
           registration.active.postMessage({
             type: 'SCHEDULE_PRAYER_NOTIFICATIONS',
             schedule: webScheduleItems,
-            adhanVoice
+            adhanVoice,
+            adhanUrl,
+            adhanId: selectedAdhan.id
           });
           registration.active.postMessage({
             type: 'SCHEDULE_NEXT_PRAYER_NOTIFICATIONS',
@@ -1550,8 +1791,10 @@ class NotificationService {
         type: 'athan',
         prayerName: item.prayer,
         prayerTime: item.displayTime,
+        adhanUrl: item.adhanUrl || adhanUrl,
+        adhanId: item.adhanId || selectedAdhan.id,
         time: item.time,
-        actionUrl: `/?athan=${encodeURIComponent(item.prayer)}&time=${encodeURIComponent(item.displayTime)}#/adhan`
+        actionUrl: `/?athan=${encodeURIComponent(item.prayer)}&time=${encodeURIComponent(item.displayTime)}&autoplay=true#/adhan`
       })),
       'prayer-'
     );
@@ -1646,8 +1889,29 @@ class NotificationService {
               `🕌 Time for ${item.prayer} (${item.displayTime})`,
               `The sacred call to prayer for ${item.prayer} has entered.`,
               'prayer',
-              `/?athan=${encodeURIComponent(item.prayer)}&time=${encodeURIComponent(item.displayTime)}#/adhan`
+              `/?athan=${encodeURIComponent(item.prayer)}&time=${encodeURIComponent(item.displayTime)}&autoplay=true#/adhan`
             );
+            try {
+              const savedReminders = localStorage.getItem('prayer-reminders');
+              const reminderSettings = savedReminders ? JSON.parse(savedReminders) : {};
+              const athanDayKey = `${item.prayer}-${new Date().toDateString()}`;
+              if (
+                reminderSettings.Global !== false &&
+                reminderSettings.Adhan !== false &&
+                typeof window !== 'undefined' &&
+                !localStorage.getItem(`sanctuary_athan_fired_${athanDayKey}`)
+              ) {
+                localStorage.setItem(`sanctuary_athan_fired_${athanDayKey}`, '1');
+                const selectedAdhan = this.resolveSelectedAdhan();
+                window.dispatchEvent(new CustomEvent('trigger_test_adhan', {
+                  detail: {
+                    prayerName: item.prayer,
+                    prayerTime: item.displayTime,
+                    adhanId: item.adhanId || selectedAdhan.id
+                  }
+                }));
+              }
+            } catch {}
           } else if (item.kind === 'next') {
             await this.notify(
               item.title || `⏳ Next Prayer: ${item.prayerName}`,
@@ -1713,15 +1977,19 @@ class NotificationService {
   }
 
   async triggerTestClosedAppAthan(delaySeconds: number = 4, prayerName: string = 'Asr') {
-    const preferredAdhanId = localStorage.getItem('preferred-adhan-id') || 'makkah';
+    const selectedAdhan = this.resolveSelectedAdhan();
     const now = new Date();
     const timeStr = `${String(now.getHours()).padStart(2, '0')}:${String(now.getMinutes()).padStart(2, '0')}`;
 
     // Request permission if not already granted
     const isGranted = await this.requestPermission();
     if (!isGranted) {
-      alert("Please allow notification permissions to receive Athan calls when the app is closed.");
-      return;
+      if (typeof window !== 'undefined') {
+        window.dispatchEvent(new CustomEvent('sanctuary_notification_notice', {
+          detail: { message: 'Please allow notification permissions in device settings to receive Athan calls when closed.' }
+        }));
+      }
+      return false;
     }
 
     // Dispatch test to Service Worker
@@ -1734,7 +2002,9 @@ class NotificationService {
             delayMs: delaySeconds * 1000,
             prayerName,
             prayerTime: timeStr,
-            adhanVoice: 'Makkah Al-Mukarramah'
+            adhanVoice: selectedAdhan.voice,
+            adhanUrl: selectedAdhan.audioUrl,
+            adhanId: selectedAdhan.id
           });
         }
       } catch (err) {
@@ -1742,25 +2012,60 @@ class NotificationService {
       }
     }
 
-    // If native Capacitor
+    // Web/tab-background fallback so Adhan audio still plays even if OS notification sound is silent
+    if (!Capacitor.isNativePlatform() && typeof window !== 'undefined') {
+      setTimeout(() => {
+        window.dispatchEvent(new CustomEvent('trigger_test_adhan', {
+          detail: {
+            prayerName,
+            prayerTime: timeStr,
+            adhanId: selectedAdhan.id
+          }
+        }));
+      }, delaySeconds * 1000);
+    }
+
+    // If native Capacitor (use AlarmManager foreground Adhan service + v2 notification channel)
     if (Capacitor.isNativePlatform()) {
       const scheduleTime = new Date(Date.now() + delaySeconds * 1000);
-      try {
-        await LocalNotifications.schedule({
-          notifications: [{
-            id: 9999,
-            title: `🕌 Time for ${prayerName} (${timeStr})`,
-            body: `The sacred call to prayer has begun (Makkah Al-Mukarramah). Come to prayer, come to success.`,
-            channelId: 'prayer',
-            schedule: { at: scheduleTime, allowWhileIdle: true },
-            extra: {
-              actionUrl: `/?athan=${encodeURIComponent(prayerName)}&time=${encodeURIComponent(timeStr)}#adhan`,
-              prayerName
-            }
-          }]
-        });
-      } catch (e) {
-        console.warn("Native test schedule failed:", e);
+      const actionUrl = `/?athan=${encodeURIComponent(prayerName)}&time=${encodeURIComponent(timeStr)}&autoplay=true#/adhan`;
+      const handled = this.scheduleAndroidAlarmManager('prayer-test-', [{
+        id: 9999,
+        title: `🕌 Time for ${prayerName} (${timeStr})`,
+        body: `The sacred call to prayer has begun (${selectedAdhan.voice}). Come to prayer, come to success.`,
+        channelId: 'prayer_v2',
+        schedule: { at: scheduleTime },
+        extra: {
+          actionUrl,
+          prayerName,
+          prayerTime: timeStr,
+          isExactPrayerAdhan: true,
+          adhanUrl: selectedAdhan.audioUrl
+        }
+      }]);
+      if (!handled) {
+        try {
+          await LocalNotifications.schedule({
+            notifications: [{
+              id: 9999,
+              title: `🕌 Time for ${prayerName} (${timeStr})`,
+              body: `The sacred call to prayer has begun (${selectedAdhan.voice}). Come to prayer, come to success.`,
+              channelId: 'prayer_v2',
+              smallIcon: 'ic_stat_sanctuary',
+              iconColor: '#10b981',
+              schedule: { at: scheduleTime, allowWhileIdle: true },
+              extra: {
+                actionUrl,
+                prayerName,
+                prayerTime: timeStr,
+                isExactPrayerAdhan: true,
+                adhanUrl: selectedAdhan.audioUrl
+              }
+            }]
+          });
+        } catch (e) {
+          console.warn("Native test schedule failed:", e);
+        }
       }
     }
   }
@@ -2039,56 +2344,75 @@ class NotificationService {
     const shouldPlaySound =
       type === 'adhkar'
         ? adhkarSoundEnabled
-        : (reminders.Adhan !== false || type === 'community' || type === 'ramadan' || type === 'tahajjud');
+        : (reminders.Adhan !== false || type === 'community' || type === 'ramadan' || type === 'tahajjud' || type === 'system');
 
-    if (shouldPlaySound) {
-      this.playNotificationSound();
-      this.vibrate();
-    }
+    const notifNumericId = Math.floor(10000 + Math.random() * 900000);
+    const resolvedChannelId =
+      type === 'ramadan'
+        ? 'ramadan_v2'
+        : type === 'tahajjud'
+        ? 'tahajjud_v2'
+        : type === 'whitedays'
+        ? 'whitedays_v2'
+        : type === 'community' || type === 'feed' || type === 'market'
+        ? 'community_v2'
+        : type === 'hadith' || type === 'adhkar'
+        ? 'adhkar_v2'
+        : type === 'system'
+        ? 'system_v2'
+        : 'prayer_v2';
 
-    // Native Capacitor support (avoid duplicate browser Notification popups inside Android WebView)
+    // Native Capacitor & Android APK delivery
     let deliveredViaNative = false;
     if (Capacitor.isNativePlatform()) {
       try {
-        const channelId =
-          type === 'ramadan'
-            ? 'ramadan_v2'
-            : type === 'tahajjud'
-            ? 'tahajjud_v2'
-            : type === 'whitedays'
-            ? 'whitedays_v2'
-            : type === 'community' || type === 'feed'
-            ? 'community_v2'
-            : type === 'hadith' || type === 'adhkar'
-            ? 'adhkar_v2'
-            : 'prayer_v2';
-
-        await LocalNotifications.schedule({
-          notifications: [
-            {
-              title,
-              body,
-              id: Math.floor(10000 + Math.random() * 900000),
-              channelId,
-              smallIcon: 'ic_stat_sanctuary',
-              iconColor: '#10b981',
-              autoCancel: true,
-              extra: {
-                actionUrl: actionUrl || '/#/notifications',
-                type,
-                postId: meta?.postId,
-                videoId: meta?.videoId,
-                productId: meta?.productId,
-                prayerName: meta?.prayerName,
-                prayerTime: meta?.prayerTime,
+        const perms = await LocalNotifications.checkPermissions();
+        if (perms.display === 'granted') {
+          await LocalNotifications.schedule({
+            notifications: [
+              {
+                title,
+                body,
+                id: notifNumericId,
+                channelId: resolvedChannelId,
+                smallIcon: 'ic_stat_sanctuary',
+                iconColor: '#10b981',
+                autoCancel: true,
+                extra: {
+                  actionUrl: actionUrl || '/#/notifications',
+                  type,
+                  postId: meta?.postId,
+                  videoId: meta?.videoId,
+                  productId: meta?.productId,
+                  prayerName: meta?.prayerName,
+                  prayerTime: meta?.prayerTime,
+                }
               }
-            }
-          ]
-        });
-        deliveredViaNative = true;
+            ]
+          });
+          deliveredViaNative = true;
+        }
       } catch (e) {
-        console.warn("Capacitor local notification schedule failed, falling back to web layer...", e);
+        console.warn("Capacitor local notification schedule failed, trying Android native bridge...", e);
       }
+
+      if (!deliveredViaNative) {
+        deliveredViaNative = NativeAudioBridge.showImmediateNotificationNative(
+          title,
+          body,
+          resolvedChannelId,
+          actionUrl || '/#/notifications',
+          notifNumericId
+        );
+      }
+    }
+
+    if (shouldPlaySound) {
+      // Avoid double audio blast when Android OS notification channel sound already plays
+      if (!deliveredViaNative) {
+        this.playNotificationSound();
+      }
+      this.vibrate();
     }
 
     // Trigger System Lock-Screen / Heads-Up Notification on Web / PWA
@@ -2157,13 +2481,14 @@ class NotificationService {
   }
 
   private playNotificationSound() {
-    // Offline-safe & APK-safe primary chime + native Android ringtone chime
+    // Offline-safe & APK-safe chime (avoid double-ringing native + WebAudio together)
     try {
-      NativeAudioBridge.playNotificationChime(0.35);
       const bridge = NativeAudioBridge.getAndroidBridge();
       if (bridge && typeof bridge.playNotificationSound === 'function') {
         bridge.playNotificationSound();
+        return;
       }
+      NativeAudioBridge.playNotificationChime(0.3);
     } catch {}
   }
 

@@ -42,7 +42,8 @@ export default function RamadanCountdownWidget({
 
   useEffect(() => {
     const update = () => {
-      setStatus(getRamadanStatus(currentTime));
+      if (document.visibilityState === 'hidden') return;
+      setStatus(getRamadanStatus(currentTime || new Date()));
     };
     update();
     const interval = setInterval(update, 1000);

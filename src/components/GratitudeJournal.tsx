@@ -33,17 +33,15 @@ import {
   doc, 
   addDoc, 
   deleteDoc, 
-  updateDoc, 
   query, 
   orderBy, 
+  limit,
   onSnapshot, 
   serverTimestamp,
-  increment,
   db
 } from '../lib/sanctuaryStore.ts';
 import { handleFirestoreError, OperationType } from '../lib/utils.ts';
 import { apiFetch } from '../lib/api.ts';
-import { restDbClient } from '../lib/restDbClient.ts';
 import { VoiceService } from '../services/voiceService.ts';
 import { notificationService } from '../services/notificationService.ts';
 import { GratitudeEntry } from '../types.ts';
@@ -203,105 +201,43 @@ export default function GratitudeJournal({
     }
   };
 
-  // Sync entries from SQL REST DB / Firestore / LocalStorage
+  // Sync entries from Firestore
   useEffect(() => {
-    if (!currentUser) return;
+    if (!currentUser?.uid) {
+      setIsLoading(false);
+      return;
+    }
     setIsLoading(true);
 
-    const isRestUser = currentUser.uid.startsWith('rest_') && restDbClient.isLoggedIn();
-    const isLocalUser = currentUser.uid.startsWith('local_') || (currentUser.uid.startsWith('rest_') && !restDbClient.isLoggedIn());
+    const entriesRef = collection(db, `users/${currentUser.uid}/gratitude_entries`);
+    const q = query(entriesRef, orderBy('createdAt', 'desc'), limit(100));
 
-    if (isRestUser) {
-      let cancelled = false;
-      const loadSqlEntries = async () => {
-        try {
-          const rows = await restDbClient.getGratitudeEntries();
-          if (cancelled) return;
-          const mapped: GratitudeEntry[] = rows.map((r: any) => ({
-            id: r.id,
-            userId: r.uid || currentUser.uid,
-            content: r.text || r.content || '',
-            category: r.category || 'faith',
-            mood: r.mood || 'alhamdulillah',
-            hasanatAwarded: 50,
-            dateStr: r.dateStr || (r.createdAt ? String(r.createdAt).slice(0, 10) : todayStr),
-            createdAt: r.createdAt || new Date().toISOString(),
-            aliyahReflection: r.reflection || undefined,
-            alhamdulillahCount: 1
-          }));
-          setEntries(mapped);
-        } catch (err) {
-          console.warn("SQL gratitude fetch failed:", err);
-        } finally {
-          if (!cancelled) setIsLoading(false);
-        }
-      };
-      loadSqlEntries();
-      return () => { cancelled = true; };
-    }
-
-    if (isLocalUser) {
-      const localKey = `sanctuary_gratitude_${currentUser.uid}`;
-      const loadLocalData = () => {
-        const raw = localStorage.getItem(localKey);
-        if (raw) {
-          try {
-            setEntries(JSON.parse(raw));
-          } catch (e) {
-            setEntries([]);
-          }
-        } else {
-          // Pre-seed with inspirational initial entry
-          const initialEntries: GratitudeEntry[] = [
-            {
-              id: 'init_1',
-              content: 'Alhamdulillah for the gift of another morning, breath in my lungs, and safety in my home.',
-              category: 'faith',
-              mood: 'alhamdulillah',
-              hasanatAwarded: 50,
-              dateStr: todayStr,
-              createdAt: new Date().toISOString(),
-              aliyahReflection: 'A beautiful and humble heart. Remembering that each breath is a granted favor invites continuous peace into your day.',
-              alhamdulillahCount: 1
-            }
-          ];
-          setEntries(initialEntries);
-          localStorage.setItem(localKey, JSON.stringify(initialEntries));
-        }
-        setIsLoading(false);
-      };
-
-      loadLocalData();
-      window.addEventListener('storage', loadLocalData);
-      return () => window.removeEventListener('storage', loadLocalData);
-    } else {
-      // Real-time Firestore sync
-      const entriesRef = collection(db, `users/${currentUser.uid}/gratitude_entries`);
-      const q = query(entriesRef, orderBy('createdAt', 'desc'));
-
-      const unsubscribe = onSnapshot(q, (snapshot) => {
-        const items = snapshot.docs.map(d => ({
+    const unsubscribe = onSnapshot(q, (snapshot) => {
+      const items = snapshot.docs.map(d => {
+        const data = d.data();
+        return {
           id: d.id,
-          ...d.data()
-        })) as GratitudeEntry[];
-
-        setEntries(items);
-        setIsLoading(false);
-      }, (err) => {
-        console.warn("Firestore gratitude sync error:", err);
-        handleFirestoreError(err, OperationType.LIST, `users/${currentUser.uid}/gratitude_entries`);
-        // Fallback to cache/local
-        const localKey = `sanctuary_gratitude_${currentUser.uid}`;
-        const raw = localStorage.getItem(localKey);
-        if (raw) {
-          try { setEntries(JSON.parse(raw)); } catch {}
-        }
-        setIsLoading(false);
+          userId: data.userId || currentUser.uid,
+          content: data.text || data.content || '',
+          category: data.category || 'faith',
+          mood: data.mood || 'alhamdulillah',
+          hasanatAwarded: 50,
+          dateStr: data.dateStr || todayStr,
+          createdAt: data.createdAt || new Date().toISOString(),
+          alhamdulillahCount: 1
+        } as GratitudeEntry;
       });
 
-      return () => unsubscribe();
-    }
-  }, [currentUser, todayStr]);
+      setEntries(items);
+      setIsLoading(false);
+    }, (err) => {
+      console.warn("Firestore gratitude sync error:", err);
+      handleFirestoreError(err, OperationType.LIST, `users/${currentUser.uid}/gratitude_entries`);
+      setIsLoading(false);
+    });
+
+    return () => unsubscribe();
+  }, [currentUser?.uid, todayStr]);
 
   // Next inspirational prompt
   const handleCyclePrompt = () => {
@@ -343,74 +279,30 @@ Provide a concise 1-2 sentence heartfelt, spiritually comforting reflection or b
   // Submit new gratitude entry
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (!content.trim() || isSubmitting) return;
+    if (!content.trim() || isSubmitting || !currentUser?.uid) return;
 
     setIsSubmitting(true);
 
     const isFirstToday = !hasLoggedToday;
-    const hasanatReward = isFirstToday ? 50 : 15; // +50 Hasanat for daily streak entry, +15 for extra entries
+    const hasanatReward = isFirstToday ? 50 : 15;
 
-    const newEntry: Omit<GratitudeEntry, 'id'> = {
+    const newEntry = {
       userId: currentUser.uid,
-      content: content.trim(),
+      text: content.trim().slice(0, 2000),
       category: selectedCategory,
       mood: selectedMood,
-      hasanatAwarded: hasanatReward,
       dateStr: todayStr,
       createdAt: serverTimestamp(),
-      aliyahReflection: aliyahReflection.trim() || undefined,
-      alhamdulillahCount: 1
     };
 
-    const isRestUser = currentUser.uid.startsWith('rest_') && restDbClient.isLoggedIn();
-    const isLocalUser = currentUser.uid.startsWith('local_') || (currentUser.uid.startsWith('rest_') && !restDbClient.isLoggedIn());
-
     try {
-      if (isRestUser) {
-        const saved = await restDbClient.addGratitudeEntry({
-          text: content.trim(),
-          category: selectedCategory,
-          mood: selectedMood,
-          dateStr: todayStr,
-          reflection: aliyahReflection.trim() || undefined
-        });
-        const createdItem: GratitudeEntry = {
-          id: saved?.id || `rest_grat_${Date.now()}`,
-          userId: currentUser.uid,
-          content: saved?.text || content.trim(),
-          category: saved?.category || selectedCategory,
-          mood: saved?.mood || selectedMood,
-          hasanatAwarded: hasanatReward,
-          dateStr: saved?.dateStr || todayStr,
-          createdAt: saved?.createdAt || new Date().toISOString(),
-          aliyahReflection: saved?.reflection || aliyahReflection.trim() || undefined,
-          alhamdulillahCount: 1
-        };
-        setEntries(prev => [createdItem, ...prev]);
-      } else if (isLocalUser) {
-        const localKey = `sanctuary_gratitude_${currentUser.uid}`;
-        const raw = localStorage.getItem(localKey);
-        const existing: GratitudeEntry[] = raw ? JSON.parse(raw) : [];
-        const createdItem: GratitudeEntry = {
-          ...newEntry,
-          id: `local_grat_${Date.now()}`,
-          createdAt: new Date().toISOString()
-        };
-        const updated = [createdItem, ...existing];
-        localStorage.setItem(localKey, JSON.stringify(updated));
-        setEntries(updated);
-      } else {
-        // Save to user subcollection
-        await addDoc(collection(db, `users/${currentUser.uid}/gratitude_entries`), newEntry);
-      }
+      await addDoc(collection(db, `users/${currentUser.uid}/gratitude_entries`), newEntry);
 
-      // Award Hasanat
       addHasanat(hasanatReward);
       setLastEarnedAmount(hasanatReward);
       setShowCelebration(true);
       setTimeout(() => setShowCelebration(false), 4000);
 
-      // Trigger Notification
       notificationService.notify(
         '🌿 Daily Shukr Recorded',
         `Alhamdulillah! +${hasanatReward} Hasanat awarded for logging your daily gratitude.`,
@@ -418,7 +310,6 @@ Provide a concise 1-2 sentence heartfelt, spiritually comforting reflection or b
         '/companion'
       );
 
-      // Reset Form
       setContent('');
       setAliyahReflection('');
     } catch (error) {
@@ -432,29 +323,10 @@ Provide a concise 1-2 sentence heartfelt, spiritually comforting reflection or b
   // Delete an entry
   const handleDeleteEntry = async (id: string, e: React.MouseEvent) => {
     e.stopPropagation();
-    if (!confirm("Are you sure you want to delete this gratitude entry?")) return;
-
-    const isRestUser = currentUser.uid.startsWith('rest_') && restDbClient.isLoggedIn();
-    const isLocalUser = currentUser.uid.startsWith('local_') || (currentUser.uid.startsWith('rest_') && !restDbClient.isLoggedIn());
+    if (!currentUser?.uid || !confirm("Are you sure you want to delete this gratitude entry?")) return;
 
     try {
-      if (isRestUser) {
-        const ok = await restDbClient.deleteGratitudeEntry(id);
-        if (ok) {
-          setEntries(prev => prev.filter(item => item.id !== id));
-        }
-      } else if (isLocalUser) {
-        const localKey = `sanctuary_gratitude_${currentUser.uid}`;
-        const raw = localStorage.getItem(localKey);
-        if (raw) {
-          const existing: GratitudeEntry[] = JSON.parse(raw);
-          const updated = existing.filter(item => item.id !== id);
-          localStorage.setItem(localKey, JSON.stringify(updated));
-          setEntries(updated);
-        }
-      } else {
-        await deleteDoc(doc(db, `users/${currentUser.uid}/gratitude_entries`, id));
-      }
+      await deleteDoc(doc(db, `users/${currentUser.uid}/gratitude_entries`, id));
     } catch (error) {
       handleFirestoreError(error, OperationType.DELETE, `users/${currentUser.uid}/gratitude_entries/${id}`);
     }
@@ -463,30 +335,10 @@ Provide a concise 1-2 sentence heartfelt, spiritually comforting reflection or b
   // Increment Alhamdulillah counter on an entry
   const handleSayAlhamdulillah = async (entry: GratitudeEntry, e: React.MouseEvent) => {
     e.stopPropagation();
-    addHasanat(5); // +5 Hasanat for saying Alhamdulillah
-    
-    const isLocalUser = currentUser.uid.startsWith('local_') || currentUser.uid.startsWith('rest_');
-
-    try {
-      if (isLocalUser) {
-        const localKey = `sanctuary_gratitude_${currentUser.uid}`;
-        const updated = entries.map(item => {
-          if (item.id === entry.id) {
-            return { ...item, alhamdulillahCount: (item.alhamdulillahCount || 0) + 1 };
-          }
-          return item;
-        });
-        localStorage.setItem(localKey, JSON.stringify(updated));
-        setEntries(updated);
-      } else {
-        const docRef = doc(db, `users/${currentUser.uid}/gratitude_entries`, entry.id);
-        await updateDoc(docRef, {
-          alhamdulillahCount: increment(1)
-        });
-      }
-    } catch (e) {
-      console.warn("Could not increment Alhamdulillah count", e);
-    }
+    addHasanat(5);
+    setEntries(prev => prev.map(item =>
+      item.id === entry.id ? { ...item, alhamdulillahCount: (item.alhamdulillahCount || 0) + 1 } : item
+    ));
   };
 
   // Copy entry to clipboard
@@ -787,9 +639,9 @@ Provide a concise 1-2 sentence heartfelt, spiritually comforting reflection or b
               onChange={(e) => setFilterCategory(e.target.value)}
               className="bg-transparent border-b border-white/20 px-2 py-1.5 text-xs text-slate-200 focus:outline-none focus:border-brand-primary cursor-pointer"
             >
-              <option value="all" className="bg-brand-depth text-white">All Domains</option>
+              <option value="all" className="bg-white dark:bg-brand-depth text-slate-900 dark:text-white">All Domains</option>
               {CATEGORIES.map(c => (
-                <option key={c.id} value={c.id} className="bg-brand-depth text-white">
+                <option key={c.id} value={c.id} className="bg-white dark:bg-brand-depth text-slate-900 dark:text-white">
                   {c.icon} {c.label}
                 </option>
               ))}

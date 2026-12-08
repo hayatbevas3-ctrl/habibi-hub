@@ -35,7 +35,6 @@ import {
   db
 } from '../lib/sanctuaryStore.ts';
 import { auth } from '../lib/sanctuaryAuth.ts';
-import { restDbClient } from '../lib/restDbClient.ts';
 import { handleFirestoreError, OperationType } from '../lib/utils.ts';
 import { notificationService } from '../services/notificationService.ts';
 import islamicGeometryBg from '../assets/images/resource_islamic_geometry_1795771957337.jpg';
@@ -146,20 +145,19 @@ export default function UmmahHubView({
       return;
     }
 
-    // Listen to all requests involving current user
-    const q = query(
-      collection(db, 'friend_requests'),
-      or(
-        where('fromId', '==', currentUser.uid),
-        where('toId', '==', currentUser.uid)
-      )
-    );
+    const uid = currentUser.uid;
+    const fromDocsRef = { current: [] as any[] };
+    const toDocsRef = { current: [] as any[] };
 
-    const unsubscribe = onSnapshot(q, (snapshot) => {
+    const recomputeRequests = () => {
       const mapping: Record<string, string> = {};
       const incomingList: FriendRequest[] = [];
+      const seenIds = new Set<string>();
 
-      snapshot.docs.forEach(docSnap => {
+      const allDocs = [...fromDocsRef.current, ...toDocsRef.current];
+      allDocs.forEach((docSnap) => {
+        if (seenIds.has(docSnap.id)) return;
+        seenIds.add(docSnap.id);
         const data = docSnap.data();
         const reqItem: FriendRequest = {
           id: docSnap.id,
@@ -174,9 +172,9 @@ export default function UmmahHubView({
           createdAt: data.createdAt
         };
 
-        if (data.fromId === currentUser.uid) {
+        if (data.fromId === uid) {
           mapping[data.toId] = data.status;
-        } else if (data.toId === currentUser.uid || (currentUser.email && data.toEmail === currentUser.email)) {
+        } else if (data.toId === uid || (currentUser.email && data.toEmail === currentUser.email)) {
           if (data.status === 'pending') {
             incomingList.push(reqItem);
             mapping[data.fromId] = 'incoming';
@@ -188,39 +186,40 @@ export default function UmmahHubView({
 
       setIncomingRequests(incomingList);
       setSentRequests(mapping);
+    };
+
+    const qFrom = query(collection(db, 'friend_requests'), where('fromId', '==', uid));
+    const qTo = query(collection(db, 'friend_requests'), where('toId', '==', uid));
+
+    const unsubFrom = onSnapshot(qFrom, (snapshot) => {
+      fromDocsRef.current = snapshot.docs;
+      recomputeRequests();
     }, (error) => {
-      console.warn("Ummah friend requests stream notice:", error);
+      console.warn("Ummah sent friend requests notice:", error);
     });
 
-    return () => unsubscribe();
+    const unsubTo = onSnapshot(qTo, (snapshot) => {
+      toDocsRef.current = snapshot.docs;
+      recomputeRequests();
+    }, (error) => {
+      console.warn("Ummah incoming friend requests notice:", error);
+    });
+
+    return () => {
+      unsubFrom();
+      unsubTo();
+    };
   }, [currentUser?.uid, currentUser?.email]);
 
-  // Load real members (SQL REST database + Firestore)
+  // Load real members from Firestore
   useEffect(() => {
-    if (!currentUser || currentUser.uid.startsWith('local_')) {
+    if (!currentUser?.uid) {
       setLoading(false);
       return;
     }
     const fetchUsers = async () => {
       try {
         setLoading(true);
-        if (currentUser.uid.startsWith('rest_') || restDbClient.isLoggedIn()) {
-          const rows = await restDbClient.getUsersDirectory('', 100);
-          const userList = rows
-            .map((data: any) => ({
-              uid: data.uid,
-              displayName: data.displayName || (data.email ? data.email.split('@')[0] : 'Sanctuary Member'),
-              email: data.email || '',
-              photoURL: data.photoURL || '',
-              hasanat: Number(data.hasanat) || 0,
-              lastSeen: data.lastSeen,
-              isPremium: !!data.isPremium
-            } as UmmahUser))
-            .filter(u => u.uid !== currentUser?.uid);
-          setUsers(userList);
-          return;
-        }
-
         const q = query(
           collection(db, 'users'),
           orderBy('hasanat', 'desc'),
@@ -229,12 +228,11 @@ export default function UmmahHubView({
 
         const snap = await getDocs(q);
         const userList = snap.docs
-          .map(doc => {
-            const data = doc.data();
+          .map(docSnap => {
+            const data = docSnap.data();
             return {
-              uid: doc.id,
-              displayName: data.displayName || data.name || (data.email ? data.email.split('@')[0] : 'Sanctuary Member'),
-              email: data.email || '',
+              uid: docSnap.id,
+              displayName: data.displayName || data.name || 'Sanctuary Member',
               photoURL: data.photoURL || '',
               hasanat: Number(data.hasanat) || 0,
               lastSeen: data.lastSeen,
@@ -242,16 +240,9 @@ export default function UmmahHubView({
             } as UmmahUser;
           })
           .filter(u => u.uid !== currentUser?.uid);
-        
+
         setUsers(userList);
       } catch (error) {
-        try {
-          const rows = await restDbClient.getUsersDirectory('', 100);
-          if (rows.length > 0) {
-            setUsers(rows.filter((u: any) => u.uid !== currentUser?.uid));
-            return;
-          }
-        } catch {}
         handleFirestoreError(error, OperationType.GET, 'users');
       } finally {
         setLoading(false);

@@ -961,6 +961,7 @@ export default function HaramainLiveSection({
               >
                 {/* Thumbnail */}
                 <div
+                  data-keep-dark="true"
                   className={`relative overflow-hidden bg-black shrink-0 ${
                     viewMode === 'list'
                       ? 'w-full sm:w-48 aspect-video rounded-2xl border border-white/10'
@@ -1379,6 +1380,7 @@ export default function HaramainLiveSection({
             onClick={handleCloseViewer}
           >
             <motion.div
+              data-keep-dark="true"
               initial={{ opacity: 0, y: 24 }}
               animate={{ opacity: 1, y: 0 }}
               exit={{ opacity: 0, y: 24 }}

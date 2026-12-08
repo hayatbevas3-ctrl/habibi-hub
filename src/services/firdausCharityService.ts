@@ -16,7 +16,7 @@ import {
   increment,
   db,
 } from '../lib/sanctuaryStore.ts';
-import { auth } from '../lib/sanctuaryAuth.ts';
+import { auth, onAuthStateChanged } from '../lib/sanctuaryAuth.ts';
 import { deductStoredCoins } from '../components/CoinShopModal';
 
 export type CampaignCategory = 'water' | 'orphans' | 'food' | 'education' | 'medical' | 'mosque';
@@ -196,22 +196,33 @@ export const firdausCharityService = {
 
   subscribeConfig(onUpdate: (cfg: FirdausCharityConfig) => void): () => void {
     onUpdate(this.getCachedConfig());
-    const unsub = onSnapshot(
-      doc(db, 'firdaus_charity_config', 'main'),
-      (snap) => {
-        if (snap.exists()) {
-          const merged = { ...DEFAULT_FIRDAUS_CONFIG, ...(snap.data() as Partial<FirdausCharityConfig>) };
-          writeLocal(CONFIG_STORAGE_KEY, merged);
-          onUpdate(merged);
-        } else {
+    let unsubDoc: (() => void) | null = null;
+    const unsubAuth = onAuthStateChanged(auth, (fbUser) => {
+      if (unsubDoc) {
+        unsubDoc();
+        unsubDoc = null;
+      }
+      if (!fbUser) return;
+      unsubDoc = onSnapshot(
+        doc(db, 'firdaus_charity_config', 'main'),
+        (snap) => {
+          if (snap.exists()) {
+            const merged = { ...DEFAULT_FIRDAUS_CONFIG, ...(snap.data() as Partial<FirdausCharityConfig>) };
+            writeLocal(CONFIG_STORAGE_KEY, merged);
+            onUpdate(merged);
+          } else {
+            onUpdate(this.getCachedConfig());
+          }
+        },
+        () => {
           onUpdate(this.getCachedConfig());
         }
-      },
-      () => {
-        onUpdate(this.getCachedConfig());
-      }
-    );
-    return unsub;
+      );
+    });
+    return () => {
+      if (unsubDoc) unsubDoc();
+      unsubAuth();
+    };
   },
 
   subscribeCampaigns(
@@ -219,36 +230,47 @@ export const firdausCharityService = {
     deletedIdsRef?: { current: string[] }
   ): () => void {
     onUpdate(this.getCachedCampaigns());
-    const unsub = onSnapshot(
-      collection(db, 'firdaus_charity_campaigns'),
-      (snap) => {
-        const deletedIds = new Set(
-          deletedIdsRef?.current || this.getCachedConfig().deletedDefaultIds || []
-        );
-        const firestoreMap: Record<string, FirdausCharityCampaign> = {};
-        snap.forEach((d) => {
-          firestoreMap[d.id] = { id: d.id, ...(d.data() as any) };
-        });
-
-        const mergedList: FirdausCharityCampaign[] = [];
-        for (const seed of DEFAULT_FIRDAUS_CAMPAIGNS) {
-          if (deletedIds.has(seed.id)) continue;
-          mergedList.push(firestoreMap[seed.id] ? { ...seed, ...firestoreMap[seed.id] } : seed);
-          delete firestoreMap[seed.id];
-        }
-        Object.values(firestoreMap).forEach((item) => {
-          if (!deletedIds.has(item.id)) mergedList.push(item);
-        });
-
-        mergedList.sort((a, b) => Number(Boolean(b.featured)) - Number(Boolean(a.featured)));
-        writeLocal(CAMPAIGNS_STORAGE_KEY, mergedList);
-        onUpdate(mergedList);
-      },
-      () => {
-        onUpdate(this.getCachedCampaigns());
+    let unsubCol: (() => void) | null = null;
+    const unsubAuth = onAuthStateChanged(auth, (fbUser) => {
+      if (unsubCol) {
+        unsubCol();
+        unsubCol = null;
       }
-    );
-    return unsub;
+      if (!fbUser) return;
+      unsubCol = onSnapshot(
+        collection(db, 'firdaus_charity_campaigns'),
+        (snap) => {
+          const deletedIds = new Set(
+            deletedIdsRef?.current || this.getCachedConfig().deletedDefaultIds || []
+          );
+          const firestoreMap: Record<string, FirdausCharityCampaign> = {};
+          snap.forEach((d) => {
+            firestoreMap[d.id] = { id: d.id, ...(d.data() as any) };
+          });
+
+          const mergedList: FirdausCharityCampaign[] = [];
+          for (const seed of DEFAULT_FIRDAUS_CAMPAIGNS) {
+            if (deletedIds.has(seed.id)) continue;
+            mergedList.push(firestoreMap[seed.id] ? { ...seed, ...firestoreMap[seed.id] } : seed);
+            delete firestoreMap[seed.id];
+          }
+          Object.values(firestoreMap).forEach((item) => {
+            if (!deletedIds.has(item.id)) mergedList.push(item);
+          });
+
+          mergedList.sort((a, b) => Number(Boolean(b.featured)) - Number(Boolean(a.featured)));
+          writeLocal(CAMPAIGNS_STORAGE_KEY, mergedList);
+          onUpdate(mergedList);
+        },
+        () => {
+          onUpdate(this.getCachedCampaigns());
+        }
+      );
+    });
+    return () => {
+      if (unsubCol) unsubCol();
+      unsubAuth();
+    };
   },
 
   subscribeDonations(

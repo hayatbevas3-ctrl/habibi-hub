@@ -1,5 +1,5 @@
 import { useState, useEffect, useRef } from 'react';
-import { SURAH_LIST, RECITERS, TRANSLATIONS, getAyahAudioUrl } from '../constants.ts';
+import { SURAH_LIST, RECITERS, TRANSLATIONS, getAyahAudioUrl, getAyahAudioFallbackUrls } from '../constants.ts';
 import { Surah, Ayah } from '../types.ts';
 import { 
   ChevronLeft, 
@@ -130,20 +130,29 @@ export default function SurahDetail({
   }, [surah.number]);
 
   useEffect(() => {
-    const handleScroll = () => {
+    let rafId = 0;
+    const computeScroll = () => {
+      rafId = 0;
       const scrolled = window.scrollY;
       const maxScroll = document.documentElement.scrollHeight - window.innerHeight;
-      if (maxScroll > 0) {
-        const pct = Math.min(100, Math.max(0, Math.round((scrolled / maxScroll) * 100)));
-        setScrollPercentage(pct);
-      } else {
-        setScrollPercentage(0);
+      const nextPct = maxScroll > 0
+        ? Math.min(100, Math.max(0, Math.round((scrolled / maxScroll) * 100)))
+        : 0;
+      setScrollPercentage((prev) => (prev === nextPct ? prev : nextPct));
+    };
+
+    const handleScroll = () => {
+      if (!rafId) {
+        rafId = window.requestAnimationFrame(computeScroll);
       }
     };
 
-    window.addEventListener('scroll', handleScroll);
-    handleScroll();
-    return () => window.removeEventListener('scroll', handleScroll);
+    window.addEventListener('scroll', handleScroll, { passive: true });
+    computeScroll();
+    return () => {
+      window.removeEventListener('scroll', handleScroll);
+      if (rafId) window.cancelAnimationFrame(rafId);
+    };
   }, [ayahs, isLoading]);
 
   useEffect(() => {
@@ -378,7 +387,8 @@ export default function SurahDetail({
       surahEnglishName: surah.englishName,
       textArabic: a.text,
       textTranslation: a.translation,
-      audioUrl: a.audioBlob ? URL.createObjectURL(a.audioBlob) : getAudioStreamUrl(a.audio)
+      audioUrl: a.audioBlob ? URL.createObjectURL(a.audioBlob) : getAudioStreamUrl(a.audio),
+      fallbackUrls: a.audioBlob ? undefined : getAyahAudioFallbackUrls(selectedReciter, surah.number, a.numberInSurah, a.number)
     }));
 
     const startIndex = ayahs.findIndex(a => a.number === ayah.number);
@@ -406,18 +416,25 @@ export default function SurahDetail({
       const updatedAyahs = [...ayahs];
       for (let i = 0; i < updatedAyahs.length; i++) {
         const ayah = updatedAyahs[i];
-        if (ayah.audio && !ayah.audioBlob) {
-          try {
-            const streamUrl = getAudioStreamUrl(ayah.audio);
-            const res = await fetch(streamUrl);
-            if (!res.ok) throw new Error("Network response was not ok");
-            const blob = await res.blob();
-            updatedAyahs[i] = {
-              ...ayah,
-              audioBlob: blob
-            };
-          } catch (e) {
-            console.warn(`Failed to cache audio for ayah ${ayah.number}, will stream normally`, e);
+        if (!ayah.audioBlob) {
+          const candidates = Array.from(new Set([
+            ...(ayah.audio ? [ayah.audio] : []),
+            ...getAyahAudioFallbackUrls(selectedReciter, surah.number, ayah.numberInSurah, ayah.number)
+          ]));
+          for (const candidate of candidates) {
+            try {
+              const streamUrl = getAudioStreamUrl(candidate);
+              const res = await fetch(streamUrl);
+              if (res.ok) {
+                const blob = await res.blob();
+                updatedAyahs[i] = {
+                  ...ayah,
+                  audio: candidate,
+                  audioBlob: blob
+                };
+                break;
+              }
+            } catch {}
           }
         }
         setDownloadProgress(Math.round(((i + 1) / updatedAyahs.length) * 100));
@@ -735,13 +752,10 @@ export default function SurahDetail({
       {/* Verses */}
       <div className="divide-y divide-white/[0.07]">
         {ayahs.map((ayah) => (
-          <motion.div 
+          <div
             key={ayah.number}
             id={`ayah-${ayah.number}`}
-            initial={{ opacity: 0, y: 16 }}
-            whileInView={{ opacity: 1, y: 0 }}
-            viewport={{ once: true, margin: '-100px' }}
-            className="group relative py-8 sm:py-10 px-1 sm:px-2 transition-colors duration-500"
+            className="group relative py-8 sm:py-10 px-1 sm:px-2 transition-colors duration-200"
           >
             {/* Verse Number & Actions */}
             <div className="flex items-center gap-3 md:gap-4 mb-6 md:mb-8 relative z-10">
@@ -839,7 +853,7 @@ export default function SurahDetail({
               className="mb-8 md:mb-10 text-center cursor-pointer select-none"
               onClick={() => handleRead(ayah.number)}
             >
-              <p className={`arabic-text text-3xl sm:text-4xl md:text-6xl leading-[2] md:leading-[1.8] drop-shadow-[0_0_15px_rgba(212,175,55,0.15)] group-hover:drop-shadow-[0_0_20px_rgba(212,175,55,0.25)] transition-all px-2 ${readAyahs.has(ayah.number) ? 'text-brand-primary' : 'text-white hover:text-brand-primary/80'}`}>
+              <p className={`arabic-text text-3xl sm:text-4xl md:text-6xl leading-[2] md:leading-[1.8] drop-shadow-[0_0_15px_rgba(212,175,55,0.15)] group-hover:drop-shadow-[0_0_20px_rgba(212,175,55,0.25)] transition-all px-2 ${readAyahs.has(ayah.number) ? 'text-brand-primary' : 'text-sky-200 hover:text-brand-primary/80'}`}>
                 {ayah.text}
               </p>
             </div>
@@ -865,7 +879,7 @@ export default function SurahDetail({
                 <button className="mt-4 text-brand-primary text-xs font-bold uppercase tracking-widest hover:underline">Read Complete Tafsir →</button>
               </motion.div>
             )}
-          </motion.div>
+          </div>
         ))}
       </div>
 

@@ -680,7 +680,7 @@ export default function FivePillarsView({
           src={islamicGeometryBg}
           alt=""
           aria-hidden="true"
-          className="absolute inset-0 w-full h-full object-cover opacity-20 pointer-events-none select-none"
+          className="absolute inset-0 w-full h-full object-cover opacity-10 dark:opacity-20 pointer-events-none select-none"
         />
         <div className="absolute inset-0 bg-gradient-to-r from-brand-depth/95 via-brand-depth/75 to-transparent pointer-events-none" />
 
@@ -703,7 +703,7 @@ export default function FivePillarsView({
 
             <h1 className="text-3xl sm:text-4xl md:text-5xl font-black text-white tracking-tight leading-tight">
               The Five Sacred Pillars of Islam <br className="hidden sm:inline" />
-              <span className="text-transparent bg-clip-text bg-gradient-to-r from-amber-300 via-amber-100 to-emerald-300 font-serif font-arabic">
+              <span className="text-transparent bg-clip-text bg-gradient-to-r from-blue-700 via-amber-700 to-emerald-700 dark:from-amber-300 dark:via-amber-100 dark:to-emerald-300 font-serif font-arabic">
                 أَرْكَانُ الْإِسْلَامِ الْخَمْسَةُ
               </span>
             </h1>
@@ -728,7 +728,7 @@ export default function FivePillarsView({
                   url: window.location.href
                 });
               }}
-              className="px-6 py-3 rounded-xl bg-amber-500 hover:bg-amber-400 text-brand-depth font-black text-xs uppercase tracking-widest transition-all flex items-center justify-center gap-2 cursor-pointer active:scale-95 shadow-lg"
+              className="px-6 py-3 rounded-xl bg-amber-500 hover:bg-amber-400 text-slate-950 font-black text-xs uppercase tracking-widest transition-all flex items-center justify-center gap-2 cursor-pointer active:scale-95 shadow-lg"
             >
               <Share2 size={16} />
               <span>Share Master Guide</span>

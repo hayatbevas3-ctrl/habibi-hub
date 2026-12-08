@@ -15,7 +15,7 @@ import {
   updateDoc,
   db,
 } from '../lib/sanctuaryStore.ts';
-import { auth } from '../lib/sanctuaryAuth.ts';
+import { auth, onAuthStateChanged } from '../lib/sanctuaryAuth.ts';
 import { AdminConfigService } from './adminConfigService.ts';
 import { notificationService } from './notificationService.ts';
 import { ShareablePayload, shareService } from './shareService.ts';
@@ -356,38 +356,50 @@ export class HaramainVideoService {
     let unsubMain: (() => void) | null = null;
     let unsubDel: (() => void) | null = null;
 
-    try {
-      const colRef = collection(db, 'haramain_videos');
-      unsubMain = onSnapshot(
-        colRef,
-        (snapshot) => {
-          const nextMap = new Map<string, HaramainVideoItem>();
-          snapshot.forEach((docSnap) => {
-            nextMap.set(docSnap.id, this.normalizeDoc(docSnap.id, docSnap.data()));
-          });
-          remoteVideosMap = nextMap;
-          computeMergedAndEmit();
-        },
-        (error) => {
-          console.warn('Firestore haramain_videos subscription warning:', error?.message || error);
-        }
-      );
+    const unsubAuth = onAuthStateChanged(auth, (fbUser) => {
+      if (unsubMain) {
+        unsubMain();
+        unsubMain = null;
+      }
+      if (unsubDel) {
+        unsubDel();
+        unsubDel = null;
+      }
+      if (!fbUser) return;
 
-      const delColRef = collection(db, 'deleted_haramain_videos');
-      unsubDel = onSnapshot(
-        delColRef,
-        (delSnap) => {
-          const nextDel = new Set<string>(this.getDeletedVideoIds());
-          delSnap.forEach((docSnap) => nextDel.add(docSnap.id));
-          remoteDeletedSet = nextDel;
-          localStorage.setItem(DELETED_VIDEOS_KEY, JSON.stringify(Array.from(nextDel)));
-          computeMergedAndEmit();
-        },
-        () => {}
-      );
-    } catch (e) {
-      console.warn('Haramain videos snapshot fallback:', e);
-    }
+      try {
+        const colRef = collection(db, 'haramain_videos');
+        unsubMain = onSnapshot(
+          colRef,
+          (snapshot) => {
+            const nextMap = new Map<string, HaramainVideoItem>();
+            snapshot.forEach((docSnap) => {
+              nextMap.set(docSnap.id, this.normalizeDoc(docSnap.id, docSnap.data()));
+            });
+            remoteVideosMap = nextMap;
+            computeMergedAndEmit();
+          },
+          (error) => {
+            console.warn('Firestore haramain_videos subscription warning:', error?.message || error);
+          }
+        );
+
+        const delColRef = collection(db, 'deleted_haramain_videos');
+        unsubDel = onSnapshot(
+          delColRef,
+          (delSnap) => {
+            const nextDel = new Set<string>(this.getDeletedVideoIds());
+            delSnap.forEach((docSnap) => nextDel.add(docSnap.id));
+            remoteDeletedSet = nextDel;
+            localStorage.setItem(DELETED_VIDEOS_KEY, JSON.stringify(Array.from(nextDel)));
+            computeMergedAndEmit();
+          },
+          () => {}
+        );
+      } catch (e) {
+        console.warn('Haramain videos snapshot fallback:', e);
+      }
+    });
 
     const handleLocalUpdate = (ev: any) => {
       if (ev?.detail?.videos) {
@@ -401,6 +413,7 @@ export class HaramainVideoService {
     return () => {
       if (unsubMain) unsubMain();
       if (unsubDel) unsubDel();
+      unsubAuth();
       window.removeEventListener('haramain_videos_updated', handleLocalUpdate);
     };
   }
@@ -833,51 +846,59 @@ export class HaramainVideoService {
     callback(initialLocal);
 
     let unsub: (() => void) | null = null;
-    try {
-      const q = query(collection(db, 'haramain_videos', videoId, 'comments'), orderBy('createdAt', 'asc'));
-      unsub = onSnapshot(
-        q,
-        (snapshot) => {
-          const remoteList: HaramainComment[] = [];
-          snapshot.forEach((docSnap) => {
-            const d = docSnap.data();
-            remoteList.push({
-              id: docSnap.id,
-              videoId,
-              userId: d.userId || 'seeker',
-              userName: d.userName || 'Sanctuary Seeker',
-              userAvatar: d.userAvatar || undefined,
-              userRole: d.userRole || undefined,
-              text: d.text || '',
-              parentCommentId: d.parentCommentId || undefined,
-              replyToUser: d.replyToUser || undefined,
-              likesCount: Number(d.likesCount || 0),
-              ameensCount: Number(d.ameensCount || 0),
-              likedBy: Array.isArray(d.likedBy) ? d.likedBy : [],
-              ameenedBy: Array.isArray(d.ameenedBy) ? d.ameenedBy : [],
-              createdAt: d.createdAt?.toDate ? d.createdAt.toDate().toISOString() : d.createdAt || new Date().toISOString(),
+    const unsubAuth = onAuthStateChanged(auth, (fbUser) => {
+      if (unsub) {
+        unsub();
+        unsub = null;
+      }
+      if (!fbUser) return;
+      try {
+        const q = query(collection(db, 'haramain_videos', videoId, 'comments'), orderBy('createdAt', 'asc'));
+        unsub = onSnapshot(
+          q,
+          (snapshot) => {
+            const remoteList: HaramainComment[] = [];
+            snapshot.forEach((docSnap) => {
+              const d = docSnap.data();
+              remoteList.push({
+                id: docSnap.id,
+                videoId,
+                userId: d.userId || 'seeker',
+                userName: d.userName || 'Sanctuary Seeker',
+                userAvatar: d.userAvatar || undefined,
+                userRole: d.userRole || undefined,
+                text: d.text || '',
+                parentCommentId: d.parentCommentId || undefined,
+                replyToUser: d.replyToUser || undefined,
+                likesCount: Number(d.likesCount || 0),
+                ameensCount: Number(d.ameensCount || 0),
+                likedBy: Array.isArray(d.likedBy) ? d.likedBy : [],
+                ameenedBy: Array.isArray(d.ameenedBy) ? d.ameenedBy : [],
+                createdAt: d.createdAt?.toDate ? d.createdAt.toDate().toISOString() : d.createdAt || new Date().toISOString(),
+              });
             });
-          });
 
-          const mergedMap = new Map<string, HaramainComment>();
-          this.getLocalComments(videoId).forEach((c) => mergedMap.set(c.id, c));
-          remoteList.forEach((c) => mergedMap.set(c.id, c));
-          const merged = Array.from(mergedMap.values()).sort(
-            (a, b) => (Date.parse(a.createdAt) || 0) - (Date.parse(b.createdAt) || 0)
-          );
-          this.saveLocalComments(videoId, merged);
-          callback(merged);
-        },
-        () => {
-          callback(this.getLocalComments(videoId));
-        }
-      );
-    } catch {
-      callback(initialLocal);
-    }
+            const mergedMap = new Map<string, HaramainComment>();
+            this.getLocalComments(videoId).forEach((c) => mergedMap.set(c.id, c));
+            remoteList.forEach((c) => mergedMap.set(c.id, c));
+            const merged = Array.from(mergedMap.values()).sort(
+              (a, b) => (Date.parse(a.createdAt) || 0) - (Date.parse(b.createdAt) || 0)
+            );
+            this.saveLocalComments(videoId, merged);
+            callback(merged);
+          },
+          () => {
+            callback(this.getLocalComments(videoId));
+          }
+        );
+      } catch {
+        callback(initialLocal);
+      }
+    });
 
     return () => {
       if (unsub) unsub();
+      unsubAuth();
     };
   }
 
@@ -927,10 +948,10 @@ export class HaramainVideoService {
       try {
         await setDoc(doc(db, 'haramain_videos', videoId, 'comments', commentId), {
           videoId,
-          userId: uid,
+          userId: auth.currentUser.uid,
           userName,
-          userAvatar: userAvatar || null,
-          userRole: commentObj.userRole || null,
+          ...(userAvatar ? { userAvatar } : {}),
+          ...(commentObj.userRole ? { userRole: commentObj.userRole } : {}),
           text: commentObj.text,
           ...(payload.parentCommentId ? { parentCommentId: payload.parentCommentId } : {}),
           ...(payload.replyToUser ? { replyToUser: payload.replyToUser } : {}),

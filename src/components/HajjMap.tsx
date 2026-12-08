@@ -1,5 +1,4 @@
 import { useEffect, useState, useCallback, useMemo, useRef } from 'react';
-import L from 'leaflet';
 import {
   Navigation,
   Locate,
@@ -19,15 +18,20 @@ import {
 } from 'lucide-react';
 import {
   OpenStreetMapView,
+  OsmMapController,
   OsmMapStyle,
   OsmMarkerItem,
   OsmPolylineItem,
   OsmCircleItem,
   escapeOsmHtml,
   geocodePlaceOsm,
-  getNativeGeoUri,
   getOsmDirectionsUrl,
 } from '../lib/openStreetMap.tsx';
+import { NativeAudioBridge } from '../services/nativeAudioService.ts';
+import {
+  openMapDirectionsOrPin,
+  resolveCurrentLocation,
+} from '../services/geolocationService.ts';
 import {
   LANDMARK_CATEGORY_META,
   LandmarkCategory,
@@ -282,7 +286,7 @@ const formatDistanceLabel = formatDistanceShort;
 function getSiteBadgeStyle(site: SacredSite) {
   let emoji = '📍';
   let bgColor = '#8b5cf6';
-  let borderColor = '#ffffff';
+  let borderColor = '#bae6fd';
 
   if (site.id === 'kaaba') {
     emoji = '🕋';
@@ -337,7 +341,7 @@ export default function HajjMap({
   onShowPremium?: () => void;
   initialMapMode?: 'sacred' | 'convenient' | 'both';
 }) {
-  const leafletMapRef = useRef<L.Map | null>(null);
+  const leafletMapRef = useRef<OsmMapController | null>(null);
 
   const [mapMode, setMapMode] = useState<'sacred' | 'convenient' | 'both'>(initialMapMode);
   const [tileStyle, setTileStyle] = useState<OsmMapStyle>('roadmap');
@@ -604,32 +608,29 @@ export default function HajjMap({
     }
   };
 
-  const locatePilgrim = () => {
-    if (!navigator.geolocation) {
-      setLocationStatus('Geolocation is not supported in this browser. Showing Makkah landmarks.');
-      return;
-    }
+  const locatePilgrim = async () => {
     setLocatingGps(true);
     setLocationStatus('Detecting your live GPS position...');
-    navigator.geolocation.getCurrentPosition(
-      (pos) => {
-        const { latitude, longitude } = pos.coords;
-        setUserLocation({ lat: latitude, lng: longitude });
-        setCityFilter('all');
-        flyToLocation(latitude, longitude, 14);
-        setLocationStatus(`Live GPS active (${latitude.toFixed(4)}, ${longitude.toFixed(4)}) + Makkah Landmarks`);
-        setLocatingGps(false);
-        fetchConvenientPlaces(latitude, longitude, searchRadiusKm, {
-          includeMakkahHubs: true,
-          appendToExisting: true,
-        });
-      },
-      () => {
-        setLocationStatus('GPS unavailable — showing Makkah & Madinah landmarks and nearby essentials.');
-        setLocatingGps(false);
-      },
-      { timeout: 10000, enableHighAccuracy: true }
-    );
+    const resolved = await resolveCurrentLocation({
+      timeoutMs: 9500,
+      allowCachedFallback: true,
+      allowIpFallback: true,
+      promptPermissionIfNeeded: true,
+    });
+    if (resolved) {
+      setUserLocation({ lat: resolved.lat, lng: resolved.lng });
+      setCityFilter('all');
+      flyToLocation(resolved.lat, resolved.lng, 14);
+      setLocationStatus(`Live GPS active (${resolved.lat.toFixed(4)}, ${resolved.lng.toFixed(4)}) + Makkah Landmarks`);
+      setLocatingGps(false);
+      fetchConvenientPlaces(resolved.lat, resolved.lng, searchRadiusKm, {
+        includeMakkahHubs: true,
+        appendToExisting: true,
+      });
+      return;
+    }
+    setLocationStatus('GPS unavailable — showing Makkah & Madinah landmarks and nearby essentials.');
+    setLocatingGps(false);
   };
 
   const handleSelectSite = (site: SacredSite) => {
@@ -744,7 +745,7 @@ export default function HajjMap({
         title: 'Your Live Location',
         iconSize: [22, 22],
         zIndexOffset: 900,
-        html: `<div style="width:20px;height:20px;background:#3b82f6;border:3px solid #ffffff;border-radius:50%;box-shadow:0 0 0 8px rgba(59,130,246,0.35);"></div>`,
+        html: `<div style="width:20px;height:20px;background:#2563eb;border:3px solid #bae6fd;border-radius:50%;box-shadow:0 0 0 8px rgba(59,130,246,0.35);"></div>`,
         popupHtml: `<div style="padding:4px 2px;text-align:center;color:#0f172a;"><p style="font-weight:700;font-size:12px;margin:0 0 2px;">Your Live Location</p><p style="font-size:11px;color:#475569;margin:0;">Distances calculated from here</p></div>`,
         onClick: () => setInfoTarget('user'),
       });
@@ -774,7 +775,7 @@ export default function HajjMap({
               <p style="font-weight:700;font-size:13px;margin:0 0 2px;line-height:1.3;">${escapeOsmHtml(site.name)}</p>
               <p style="font-size:11px;font-weight:700;color:#334155;margin:0 0 4px;">${distLabel} away</p>
               <p style="font-size:11px;color:#475569;margin:0 0 6px;">${escapeOsmHtml(site.significance.slice(0, 110))}...</p>
-              <a href="${dirUrl}" target="_blank" rel="noopener noreferrer" style="display:block;text-align:center;background:#0f172a;color:#ffffff;font-weight:700;padding:6px 8px;border-radius:8px;font-size:11px;text-decoration:none;">
+              <a href="${dirUrl}" target="_blank" rel="noopener noreferrer" style="display:block;text-align:center;background:#0f172a;color:#bae6fd;font-weight:700;padding:6px 8px;border-radius:8px;font-size:11px;text-decoration:none;">
                 OpenStreetMap Route
               </a>
             </div>
@@ -798,14 +799,14 @@ export default function HajjMap({
           title: place.name,
           iconSize: [size, size],
           zIndexOffset: isSelected ? 1000 : 25,
-          html: `<div style="width:${size}px;height:${size}px;background:${meta.color};border:${isSelected ? '3px solid #ffffff' : '2px solid rgba(255,255,255,0.9)'};border-radius:12px;box-shadow:0 4px 12px rgba(0,0,0,0.45);display:flex;align-items:center;justify-content:center;font-size:${isSelected ? 20 : 15}px;cursor:pointer;">${meta.emoji}</div>`,
+          html: `<div style="width:${size}px;height:${size}px;background:${meta.color};border:${isSelected ? '3px solid #bae6fd' : '2px solid rgba(186,230,253,0.9)'};border-radius:12px;box-shadow:0 4px 12px rgba(0,0,0,0.45);display:flex;align-items:center;justify-content:center;font-size:${isSelected ? 20 : 15}px;cursor:pointer;">${meta.emoji}</div>`,
           popupHtml: `
             <div style="padding:4px 2px;max-width:240px;color:#0f172a;">
               <p style="font-size:10px;font-weight:700;text-transform:uppercase;color:#475569;margin:0 0 2px;">${meta.emoji} ${escapeOsmHtml(place.subLabel)}</p>
               <p style="font-weight:700;font-size:13px;margin:0 0 2px;line-height:1.3;">${escapeOsmHtml(place.name)}</p>
               <p style="font-size:11px;color:#475569;margin:0 0 4px;">${escapeOsmHtml(place.address)}</p>
               <p style="font-size:11px;font-weight:700;color:#047857;margin:0 0 6px;">${formatDistanceLabel(place.distanceKm)} · ~${place.walkingMinutes} min walk</p>
-              <a href="${dirUrl}" target="_blank" rel="noopener noreferrer" style="display:block;text-align:center;background:#0f172a;color:#ffffff;font-weight:700;padding:6px 8px;border-radius:8px;font-size:11px;text-decoration:none;">
+              <a href="${dirUrl}" target="_blank" rel="noopener noreferrer" style="display:block;text-align:center;background:#0f172a;color:#bae6fd;font-weight:700;padding:6px 8px;border-radius:8px;font-size:11px;text-decoration:none;">
                 OpenStreetMap Route
               </a>
             </div>
@@ -845,7 +846,7 @@ export default function HajjMap({
               type="button"
               onClick={locatePilgrim}
               disabled={locatingGps}
-              className="min-h-[44px] px-4 py-2.5 bg-brand-primary text-brand-depth rounded-xl font-bold text-xs uppercase tracking-wider flex items-center gap-2 hover:brightness-110 active:scale-[0.98] transition-all cursor-pointer disabled:opacity-60 whitespace-nowrap shrink-0"
+              className="min-h-[44px] px-4 py-2.5 bg-brand-primary text-on-primary rounded-xl font-bold text-xs uppercase tracking-wider flex items-center gap-2 hover:brightness-110 active:scale-[0.98] transition-all cursor-pointer disabled:opacity-60 whitespace-nowrap shrink-0"
             >
               {locatingGps ? <RefreshCw size={15} className="animate-spin" /> : <Locate size={15} />}
               <span>{locatingGps ? 'Locating...' : 'My Live GPS'}</span>
@@ -866,7 +867,7 @@ export default function HajjMap({
                   type="button"
                   onClick={() => handleCitySelect(city.id)}
                   className={`min-h-[38px] px-3 py-1.5 rounded-lg text-xs font-bold transition-colors cursor-pointer whitespace-nowrap shrink-0 ${
-                    cityFilter === city.id ? 'bg-brand-primary text-brand-depth' : 'text-slate-300 hover:text-white'
+                    cityFilter === city.id ? 'bg-brand-primary text-on-primary' : 'text-slate-300 hover:text-white'
                   }`}
                 >
                   {city.label}
@@ -974,7 +975,7 @@ export default function HajjMap({
                 type="button"
                 onClick={() => setMapMode(mode.id)}
                 className={`min-h-[38px] px-3.5 py-1.5 rounded-lg text-xs font-semibold transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
-                  mapMode === mode.id ? 'bg-white text-slate-950' : 'text-slate-300 hover:text-white'
+                  mapMode === mode.id ? 'bg-brand-primary text-on-primary shadow-sm' : 'text-app-text-muted hover:text-app-text'
                 }`}
               >
                 {mode.label}
@@ -1043,7 +1044,7 @@ export default function HajjMap({
               onClick={() => setPlaceCategory('all')}
               className={`min-h-[40px] px-3.5 py-1.5 rounded-xl text-xs font-semibold border transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
                 placeCategory === 'all'
-                  ? 'bg-brand-primary text-brand-depth border-brand-primary'
+                  ? 'bg-brand-primary text-on-primary border-brand-primary'
                   : 'bg-white/5 text-slate-300 border-white/10 hover:bg-white/10'
               }`}
             >
@@ -1060,7 +1061,7 @@ export default function HajjMap({
                   onClick={() => setPlaceCategory(cat)}
                   className={`min-h-[40px] px-3.5 py-1.5 rounded-xl text-xs font-semibold border transition-colors flex items-center gap-1.5 whitespace-nowrap shrink-0 cursor-pointer ${
                     isActive
-                      ? 'bg-brand-primary text-brand-depth border-brand-primary'
+                      ? 'bg-brand-primary text-on-primary border-brand-primary'
                       : 'bg-white/5 text-slate-300 border-white/10 hover:bg-white/10'
                   }`}
                 >
@@ -1074,9 +1075,12 @@ export default function HajjMap({
         )}
       </div>
 
-      {/* Interactive Free OpenStreetMap + Details & Directory Grid */}
+      {/* Interactive MapLibre Native Map + Details & Directory Grid */}
       <div className="grid grid-cols-1 lg:grid-cols-12 gap-5 items-stretch">
-        <div className="lg:col-span-7 h-[420px] sm:h-[480px] lg:h-[600px] rounded-3xl overflow-hidden border border-brand-border shadow-2xl relative bg-slate-900">
+        <div
+          data-maplibre-wrapper="true"
+          className="lg:col-span-7 h-[420px] sm:h-[480px] lg:h-[600px] rounded-3xl overflow-hidden border border-brand-border shadow-2xl relative bg-slate-900"
+        >
           <OpenStreetMapView
             center={mapCenter}
             zoom={zoomLevel}
@@ -1094,7 +1098,7 @@ export default function HajjMap({
           />
 
           {/* Top-Left Map Style Switcher */}
-          <div className="absolute top-3 left-3 z-[800] flex items-center gap-1 p-1 rounded-xl bg-slate-950/85 backdrop-blur-md border border-white/15 shadow-lg">
+          <div data-keep-dark="true" data-maplibre-overlay="true" className="absolute top-3 left-3 z-[800] flex items-center gap-1 p-1 rounded-xl bg-slate-950/85 backdrop-blur-md border border-white/15 shadow-lg">
             {(
               [
                 { id: 'roadmap', label: 'Street' },
@@ -1107,7 +1111,7 @@ export default function HajjMap({
                 type="button"
                 onClick={() => setTileStyle(style.id)}
                 className={`min-h-[34px] px-2.5 py-1 rounded-lg text-[11px] font-bold transition-colors cursor-pointer ${
-                  tileStyle === style.id ? 'bg-brand-primary text-brand-depth' : 'text-slate-200 hover:bg-white/10'
+                  tileStyle === style.id ? 'bg-brand-primary text-on-primary' : 'text-slate-200 hover:bg-white/10'
                 }`}
               >
                 {style.label}
@@ -1116,7 +1120,7 @@ export default function HajjMap({
           </div>
 
           {/* Top-Right Status Count */}
-          <div className="absolute top-3 right-3 z-[800] bg-slate-950/85 backdrop-blur-md border border-white/15 px-3 py-1.5 rounded-xl shadow-lg pointer-events-none">
+          <div data-keep-dark="true" data-maplibre-overlay="true" className="absolute top-3 right-3 z-[800] bg-slate-950/85 backdrop-blur-md border border-white/15 px-3 py-1.5 rounded-xl shadow-lg pointer-events-none">
             <p className="text-[11px] font-semibold text-white tabular-nums">
               {showSacredMarkers ? `${filteredSites.length} Sites` : ''}
               {showSacredMarkers && showPlaceMarkers ? ' · ' : ''}
@@ -1125,7 +1129,7 @@ export default function HajjMap({
           </div>
 
           {/* Bottom-Left Floating Interactive Service Icons Overlay */}
-          <div className="absolute bottom-7 left-3 right-16 z-[800] flex items-center gap-1.5 overflow-x-auto scrollbar-hide p-1.5 rounded-2xl bg-slate-950/88 backdrop-blur-md border border-white/15 shadow-xl">
+          <div data-keep-dark="true" data-maplibre-overlay="true" className="absolute bottom-7 left-3 right-16 z-[800] flex items-center gap-1.5 overflow-x-auto scrollbar-hide p-1.5 rounded-2xl bg-slate-950/88 backdrop-blur-md border border-white/15 shadow-xl">
             <button
               type="button"
               onClick={() => {
@@ -1135,7 +1139,7 @@ export default function HajjMap({
               title="Show All Services"
               className={`min-h-[38px] px-2.5 rounded-xl text-[11px] font-bold transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
                 placeCategory === 'all' && showPlaceMarkers
-                  ? 'bg-brand-primary text-brand-depth'
+                  ? 'bg-brand-primary text-on-primary'
                   : 'text-slate-200 hover:bg-white/10'
               }`}
             >
@@ -1158,7 +1162,7 @@ export default function HajjMap({
                     }
                   }}
                   className={`min-h-[38px] px-2.5 rounded-xl text-xs font-semibold flex items-center gap-1 transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
-                    isActive ? 'bg-brand-primary text-brand-depth' : 'text-slate-200 hover:bg-white/10'
+                    isActive ? 'bg-brand-primary text-on-primary' : 'text-slate-200 hover:bg-white/10'
                   }`}
                 >
                   <span>{meta.emoji}</span>
@@ -1169,7 +1173,7 @@ export default function HajjMap({
           </div>
 
           {/* Bottom-Right Custom Touch Zoom Controls */}
-          <div className="absolute bottom-7 right-3 z-[800] flex flex-col gap-1.5">
+          <div data-keep-dark="true" data-maplibre-overlay="true" className="absolute bottom-7 right-3 z-[800] flex flex-col gap-1.5">
             <button
               type="button"
               aria-label="Zoom in"
@@ -1218,7 +1222,7 @@ export default function HajjMap({
                   cityFilter === 'global' && !activeCountryCenter ? 2 : 14
                 )
               }
-              className="w-11 h-11 rounded-xl bg-brand-primary text-brand-depth flex items-center justify-center shadow-lg cursor-pointer"
+              className="w-11 h-11 rounded-xl bg-brand-primary text-on-primary flex items-center justify-center shadow-lg cursor-pointer"
             >
               <Compass size={18} />
             </button>
@@ -1299,22 +1303,31 @@ export default function HajjMap({
               )}
 
               <div className="grid grid-cols-2 gap-2.5">
-                <a
-                  href={getOsmDirectionsUrl(selectedPlace.lat, selectedPlace.lng, userLocation)}
-                  target="_blank"
-                  rel="noopener noreferrer"
-                  className="min-h-[44px] bg-brand-primary text-brand-depth font-bold rounded-xl flex items-center justify-center gap-2 text-xs uppercase tracking-wider hover:brightness-110 transition-all"
+                <button
+                  type="button"
+                  onClick={() => {
+                    const dirUrl = getOsmDirectionsUrl(selectedPlace.lat, selectedPlace.lng, userLocation);
+                    if (NativeAudioBridge.isAndroidNative()) {
+                      NativeAudioBridge.openExternalUrl(dirUrl);
+                    } else {
+                      window.open(dirUrl, '_blank', 'noopener,noreferrer');
+                    }
+                  }}
+                  className="min-h-[44px] bg-brand-primary text-on-primary font-bold rounded-xl flex items-center justify-center gap-2 text-xs uppercase tracking-wider hover:brightness-110 transition-all cursor-pointer"
                 >
                   <Navigation size={14} />
                   OSM Route
-                </a>
-                <a
-                  href={getNativeGeoUri(selectedPlace.lat, selectedPlace.lng, selectedPlace.name)}
-                  className="min-h-[44px] bg-white/10 hover:bg-white/15 text-white font-bold rounded-xl flex items-center justify-center gap-2 text-xs uppercase tracking-wider border border-white/10 transition-all"
+                </button>
+                <button
+                  type="button"
+                  onClick={() =>
+                    openMapDirectionsOrPin(selectedPlace.lat, selectedPlace.lng, selectedPlace.name, userLocation)
+                  }
+                  className="min-h-[44px] bg-white/10 hover:bg-white/15 text-white font-bold rounded-xl flex items-center justify-center gap-2 text-xs uppercase tracking-wider border border-white/10 transition-all cursor-pointer"
                 >
                   <ExternalLink size={14} />
                   Device Map
-                </a>
+                </button>
               </div>
             </div>
           ) : selectedSite ? (
@@ -1344,22 +1357,31 @@ export default function HajjMap({
               </div>
 
               <div className="grid grid-cols-2 gap-2.5">
-                <a
-                  href={getOsmDirectionsUrl(selectedSite.lat, selectedSite.lng, userLocation)}
-                  target="_blank"
-                  rel="noopener noreferrer"
-                  className="min-h-[44px] bg-brand-primary text-brand-depth font-bold rounded-xl flex items-center justify-center gap-2 text-xs uppercase tracking-wider hover:brightness-110 transition-all"
+                <button
+                  type="button"
+                  onClick={() => {
+                    const dirUrl = getOsmDirectionsUrl(selectedSite.lat, selectedSite.lng, userLocation);
+                    if (NativeAudioBridge.isAndroidNative()) {
+                      NativeAudioBridge.openExternalUrl(dirUrl);
+                    } else {
+                      window.open(dirUrl, '_blank', 'noopener,noreferrer');
+                    }
+                  }}
+                  className="min-h-[44px] bg-brand-primary text-on-primary font-bold rounded-xl flex items-center justify-center gap-2 text-xs uppercase tracking-wider hover:brightness-110 transition-all cursor-pointer"
                 >
                   <Navigation size={14} />
                   OSM Route
-                </a>
-                <a
-                  href={getNativeGeoUri(selectedSite.lat, selectedSite.lng, selectedSite.name)}
-                  className="min-h-[44px] bg-white/10 hover:bg-white/15 text-white font-bold rounded-xl flex items-center justify-center gap-2 text-xs uppercase tracking-wider border border-white/10 transition-all"
+                </button>
+                <button
+                  type="button"
+                  onClick={() =>
+                    openMapDirectionsOrPin(selectedSite.lat, selectedSite.lng, selectedSite.name, userLocation)
+                  }
+                  className="min-h-[44px] bg-white/10 hover:bg-white/15 text-white font-bold rounded-xl flex items-center justify-center gap-2 text-xs uppercase tracking-wider border border-white/10 transition-all cursor-pointer"
                 >
                   <ExternalLink size={14} />
                   Device Map
-                </a>
+                </button>
               </div>
             </div>
           ) : null}

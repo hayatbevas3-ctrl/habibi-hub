@@ -6,11 +6,39 @@ if (keystorePropertiesFile.exists()) {
     keystoreProperties.load(new FileInputStream(keystorePropertiesFile))
 }
 
-def releaseStoreFilePath = keystoreProperties.getProperty("storeFile") ?: System.getenv("ANDROID_KEYSTORE_PATH")
-def releaseStorePassword = keystoreProperties.getProperty("storePassword") ?: System.getenv("ANDROID_KEYSTORE_PASSWORD")
-def releaseKeyAlias = keystoreProperties.getProperty("keyAlias") ?: System.getenv("ANDROID_KEY_ALIAS")
-def releaseKeyPassword = keystoreProperties.getProperty("keyPassword") ?: System.getenv("ANDROID_KEY_PASSWORD")
-def hasReleaseSigning = releaseStoreFilePath && file(releaseStoreFilePath).exists() && releaseStorePassword && releaseKeyAlias && releaseKeyPassword
+def injectedStoreFile = project.findProperty("android.injected.signing.store.file") as String
+def injectedStorePassword = project.findProperty("android.injected.signing.store.password") as String
+def injectedKeyAlias = project.findProperty("android.injected.signing.key.alias") as String
+def injectedKeyPassword = project.findProperty("android.injected.signing.key.password") as String
+
+def releaseStoreFilePath = injectedStoreFile ?: keystoreProperties.getProperty("storeFile") ?: System.getenv("ANDROID_KEYSTORE_PATH")
+def releaseStorePassword = injectedStorePassword ?: keystoreProperties.getProperty("storePassword") ?: System.getenv("ANDROID_KEYSTORE_PASSWORD")
+def releaseKeyAlias = injectedKeyAlias ?: keystoreProperties.getProperty("keyAlias") ?: System.getenv("ANDROID_KEY_ALIAS")
+def releaseKeyPassword = injectedKeyPassword ?: keystoreProperties.getProperty("keyPassword") ?: System.getenv("ANDROID_KEY_PASSWORD")
+
+def resolveKeystoreFile = { String rawPath ->
+    if (!rawPath || rawPath.trim().isEmpty()) return null
+    def trimmed = rawPath.trim()
+    def candidates = [
+        new File(trimmed),
+        rootProject.file(trimmed),
+        file(trimmed)
+    ]
+    return candidates.find { it.exists() && it.isFile() }
+}
+
+def resolvedKeystoreFile = resolveKeystoreFile(releaseStoreFilePath)
+def hasPlaceholderPasswords = (
+    releaseStorePassword == "YOUR_KEYSTORE_PASSWORD" ||
+    releaseKeyPassword == "YOUR_KEY_PASSWORD"
+)
+def hasReleaseSigning = (
+    resolvedKeystoreFile != null &&
+    releaseStorePassword &&
+    releaseKeyAlias &&
+    releaseKeyPassword &&
+    !hasPlaceholderPasswords
+)
 
 android {
     namespace = "com.base6972dcae305936a313eddb67.app"
@@ -31,10 +59,13 @@ android {
     signingConfigs {
         if (hasReleaseSigning) {
             release {
-                storeFile file(releaseStoreFilePath)
+                storeFile resolvedKeystoreFile
                 storePassword releaseStorePassword
                 keyAlias releaseKeyAlias
                 keyPassword releaseKeyPassword
+                enableV1Signing true
+                enableV2Signing true
+                enableV3Signing true
             }
         }
     }
@@ -54,6 +85,29 @@ android {
     }
 }
 
+gradle.taskGraph.whenReady { taskGraph ->
+    def isReleaseTask = taskGraph.allTasks.any {
+        it.name.toLowerCase().contains("release") &&
+        (it.name.startsWith("assemble") || it.name.startsWith("bundle") || it.name.startsWith("package"))
+    }
+    if (isReleaseTask && !hasReleaseSigning) {
+        if (keystorePropertiesFile.exists() || releaseStoreFilePath) {
+            throw new GradleException(
+                "Android release signing is misconfigured. Verify storeFile (${releaseStoreFilePath ?: 'unset'}) exists inside android/ or android/app/ and replace placeholder passwords in android/keystore.properties."
+            )
+        }
+    }
+}
+
+tasks.register("printSigningStatus") {
+    doLast {
+        println("Habibi Sanctuary Signing Status:")
+        println("  keystore.properties present: ${keystorePropertiesFile.exists()}")
+        println("  resolved keystore file: ${resolvedKeystoreFile ? resolvedKeystoreFile.absolutePath : 'none (using debug keystore for debug builds)'}")
+        println("  release signing ready: ${hasReleaseSigning}")
+    }
+}
+
 repositories {
     flatDir{
         dirs '../capacitor-cordova-android-plugins/src/main/libs', 'libs'
@@ -65,6 +119,7 @@ dependencies {
     implementation "androidx.appcompat:appcompat:$androidxAppCompatVersion"
     implementation "androidx.coordinatorlayout:coordinatorlayout:$androidxCoordinatorLayoutVersion"
     implementation "androidx.core:core-splashscreen:$coreSplashScreenVersion"
+    implementation 'com.google.android.gms:play-services-auth:21.3.0'
     implementation project(':capacitor-android')
     testImplementation "junit:junit:$junitVersion"
     androidTestImplementation "androidx.test.ext:junit:$androidxJunitVersion"

@@ -1,4 +1,4 @@
-import React, { useState } from 'react';
+import React, { useState, useEffect } from 'react';
 import { motion, AnimatePresence } from 'motion/react';
 import { 
   X, 
@@ -47,6 +47,13 @@ export default function ProfilePictureLightboxModal({
   const [copied, setCopied] = useState<boolean>(false);
   const [imageLoaded, setImageLoaded] = useState<boolean>(false);
   const [imageError, setImageError] = useState<boolean>(false);
+
+  useEffect(() => {
+    setZoomLevel(1);
+    setRotation(0);
+    setImageError(false);
+    setImageLoaded(Boolean(profile?.photoUrl?.startsWith('data:')));
+  }, [profile?.photoUrl, isOpen]);
 
   if (!isOpen || !profile) return null;
 
@@ -97,12 +104,13 @@ export default function ProfilePictureLightboxModal({
         onClick={onClose}
       >
         <motion.div
+          data-keep-dark="true"
           initial={{ opacity: 0, scale: 0.92 }}
           animate={{ opacity: 1, scale: 1 }}
           exit={{ opacity: 0, scale: 0.92 }}
           transition={{ type: 'spring', damping: 25, stiffness: 300 }}
           onClick={(e) => e.stopPropagation()}
-          className="w-full max-w-lg bg-gradient-to-b from-brand-surface via-slate-900 to-black rounded-[2.5rem] border border-amber-500/30 overflow-hidden shadow-2xl flex flex-col relative"
+          className="w-full max-w-lg bg-gradient-to-b from-slate-950 via-slate-900 to-black rounded-[2.5rem] border border-amber-500/30 overflow-hidden shadow-2xl flex flex-col relative"
         >
           {/* Header Bar */}
           <div className="p-4 sm:p-5 bg-white/5 border-b border-white/10 flex items-center justify-between gap-3">
@@ -253,6 +261,12 @@ export default function ProfilePictureLightboxModal({
                 </span>
               </div>
             </div>
+
+            {profile.bio && (
+              <p className="text-xs text-slate-300 italic text-center bg-white/5 border border-white/5 rounded-2xl px-4 py-2.5">
+                &quot;{profile.bio}&quot;
+              </p>
+            )}
 
             {/* Bottom Actions Bar */}
             <div className="flex items-center gap-2 pt-1">

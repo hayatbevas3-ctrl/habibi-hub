@@ -15,7 +15,7 @@ import {
   arrayRemove,
   db
 } from '../lib/sanctuaryStore.ts';
-import { auth } from '../lib/sanctuaryAuth.ts';
+import { auth, onAuthStateChanged } from '../lib/sanctuaryAuth.ts';
 import { handleFirestoreError, OperationType } from '../lib/utils.ts';
 import { AdminConfigService } from './adminConfigService.ts';
 import { notificationService } from './notificationService.ts';
@@ -102,7 +102,7 @@ function buildSeedFields(wisdomId: string, summary: DailyWisdomSummary, date: Da
     mode: summary.mode,
     badge: (summary.badge || titleLabel).slice(0, 280),
     title: titleLabel,
-    arabic: summary.arabic ? summary.arabic.slice(0, 3800) : null,
+    ...(summary.arabic ? { arabic: summary.arabic.slice(0, 3800) } : {}),
     mainText: (summary.mainText || '').slice(0, 3800),
     source: (summary.source || '').slice(0, 280),
     author: (summary.author || '').slice(0, 180),
@@ -183,7 +183,12 @@ export class DailyWisdomSocialService {
     window.addEventListener('daily_wisdom_engagement_updated', handleLocalUpdate);
 
     let unsubFirestore: (() => void) | null = null;
-    if (auth.currentUser) {
+    const unsubAuth = onAuthStateChanged(auth, (fbUser) => {
+      if (unsubFirestore) {
+        unsubFirestore();
+        unsubFirestore = null;
+      }
+      if (!fbUser) return;
       try {
         const ref = doc(db, 'daily_wisdom', wisdomId);
         unsubFirestore = onSnapshot(
@@ -224,11 +229,12 @@ export class DailyWisdomSocialService {
       } catch (err) {
         handleFirestoreError(err, OperationType.GET, `daily_wisdom/${wisdomId}`);
       }
-    }
+    });
 
     return () => {
       window.removeEventListener('daily_wisdom_engagement_updated', handleLocalUpdate);
       if (unsubFirestore) unsubFirestore();
+      unsubAuth();
     };
   }
 
@@ -506,7 +512,12 @@ export class DailyWisdomSocialService {
     callback(initialLocal);
 
     let unsub: (() => void) | null = null;
-    if (auth.currentUser) {
+    const unsubAuth = onAuthStateChanged(auth, (fbUser) => {
+      if (unsub) {
+        unsub();
+        unsub = null;
+      }
+      if (!fbUser) return;
       try {
         const q = query(
           collection(db, 'daily_wisdom', wisdomId, 'comments'),
@@ -556,10 +567,11 @@ export class DailyWisdomSocialService {
       } catch (err) {
         handleFirestoreError(err, OperationType.LIST, `daily_wisdom/${wisdomId}/comments`);
       }
-    }
+    });
 
     return () => {
       if (unsub) unsub();
+      unsubAuth();
     };
   }
 
@@ -638,8 +650,8 @@ export class DailyWisdomSocialService {
           wisdomId,
           userId: auth.currentUser.uid,
           userName,
-          userAvatar: userAvatar || null,
-          userRole: commentObj.userRole || null,
+          ...(userAvatar ? { userAvatar } : {}),
+          ...(commentObj.userRole ? { userRole: commentObj.userRole } : {}),
           text: commentObj.text,
           ...(payload.parentCommentId ? { parentCommentId: payload.parentCommentId } : {}),
           ...(payload.replyToUser ? { replyToUser: payload.replyToUser } : {}),

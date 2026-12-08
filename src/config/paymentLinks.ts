@@ -1,4 +1,4 @@
-import { getApiBaseUrl } from '../lib/api';
+import { DEFAULT_PRODUCTION_API_URL, getApiBaseUrl } from '../lib/api';
 import { NativeAudioBridge } from '../services/nativeAudioService';
 
 /**
@@ -179,13 +179,13 @@ export interface PendingCheckoutMetadata {
 
 export function getPublicBackendOrigin(): string {
   if (typeof window === 'undefined') {
-    return 'https://ais-dev-p6nimnue2dep6nfjkp4jd6-520387765455.europe-west2.run.app';
+    return DEFAULT_PRODUCTION_API_URL;
   }
   const isCapacitor = NativeAudioBridge.isCapacitorEnvironment();
   if (isCapacitor) {
     const apiBase = getApiBaseUrl();
     if (apiBase && apiBase.startsWith('https://')) return apiBase;
-    return 'https://ais-dev-p6nimnue2dep6nfjkp4jd6-520387765455.europe-west2.run.app';
+    return DEFAULT_PRODUCTION_API_URL;
   }
   const origin = window.location.origin;
   const isLocalCapacitorOrigin =
@@ -195,10 +195,13 @@ export function getPublicBackendOrigin(): string {
   if (!isLocalCapacitorOrigin && (origin.startsWith('https://') || origin.startsWith('http://localhost:') || origin.startsWith('http://127.0.0.1:'))) {
     return origin;
   }
-  return getApiBaseUrl() || 'https://ais-dev-p6nimnue2dep6nfjkp4jd6-520387765455.europe-west2.run.app';
+  return getApiBaseUrl() || DEFAULT_PRODUCTION_API_URL;
 }
 
-export async function checkServerCheckoutStatus(checkoutToken: string): Promise<{
+export async function checkServerCheckoutStatus(
+  checkoutToken: string,
+  userHint?: { uid?: string; email?: string }
+): Promise<{
   found?: boolean;
   status: 'pending' | 'paid' | 'cancelled' | 'failed';
   planId?: 'vip' | 'standard';
@@ -210,11 +213,15 @@ export async function checkServerCheckoutStatus(checkoutToken: string): Promise<
   activatedAt?: string;
   transactionId?: string;
 } | null> {
-  if (!checkoutToken) return null;
+  if (!checkoutToken && !userHint?.uid && !userHint?.email) return null;
   const baseUrl = getPublicBackendOrigin();
+  const params = new URLSearchParams();
+  if (checkoutToken) params.set('token', checkoutToken);
+  if (userHint?.uid) params.set('uid', userHint.uid);
+  if (userHint?.email) params.set('email', userHint.email);
   try {
     const resp = await fetch(
-      `${baseUrl}/api/payments/checkout-status?token=${encodeURIComponent(checkoutToken)}`,
+      `${baseUrl}/api/payments/checkout-status?${params.toString()}`,
       { method: 'GET', cache: 'no-store' }
     );
     if (!resp.ok) return null;
@@ -281,17 +288,11 @@ export async function redirectToPayTrust(
   const isNativeApk = NativeAudioBridge.isCapacitorEnvironment();
   const platform: 'apk' | 'web' = isNativeApk ? 'apk' : 'web';
 
-  let uid = userHint?.uid;
+  const uid = userHint?.uid;
   let email = userHint?.email;
   try {
-    if (!uid || !email) {
-      const localRaw = localStorage.getItem('sanctuary_local_user');
-      if (localRaw) {
-        const parsed = JSON.parse(localRaw);
-        uid = uid || parsed?.uid;
-        email = email || parsed?.email;
-      }
-      email = email || localStorage.getItem('saved-auth-email') || undefined;
+    if (!email) {
+      email = localStorage.getItem('saved-auth-email') || undefined;
     }
   } catch {}
 
@@ -323,7 +324,7 @@ export async function redirectToPayTrust(
   // Register checkout session on backend BEFORE leaving app so both APK and Web verify payment truth
   try {
     const controller = new AbortController();
-    const timeoutId = setTimeout(() => controller.abort(), 2200);
+    const timeoutId = setTimeout(() => controller.abort(), 4500);
     await fetch(`${backendOrigin}/api/payments/checkout-session`, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
@@ -345,22 +346,28 @@ export async function redirectToPayTrust(
     console.warn('Checkout session pre-registration warning:', e);
   }
 
-  const successCallbackParams = new URLSearchParams({
+  const successCallbackSearch = new URLSearchParams({
     checkout_token: checkoutToken,
     plan: config.id,
     tier: config.tier,
     amount: String(config.amount),
     platform,
     event: 'success',
-  }).toString();
+  });
+  if (uid) successCallbackSearch.set('uid', uid);
+  if (email) successCallbackSearch.set('email', email);
+  const successCallbackParams = successCallbackSearch.toString();
 
-  const cancelCallbackParams = new URLSearchParams({
+  const cancelCallbackSearch = new URLSearchParams({
     checkout_token: checkoutToken,
     plan: config.id,
     amount: String(config.amount),
     platform,
     event: 'cancelled',
-  }).toString();
+  });
+  if (uid) cancelCallbackSearch.set('uid', uid);
+  if (email) cancelCallbackSearch.set('email', email);
+  const cancelCallbackParams = cancelCallbackSearch.toString();
 
   const successCallbackUrl = `${backendOrigin}/api/payments/paytrust-callback?${successCallbackParams}`;
   const cancelCallbackUrl = `${backendOrigin}/api/payments/paytrust-callback?${cancelCallbackParams}`;
@@ -373,6 +380,7 @@ export async function redirectToPayTrust(
   destination.searchParams.set('redirect_url', successCallbackUrl);
   destination.searchParams.set('return_url', successCallbackUrl);
   destination.searchParams.set('success_url', successCallbackUrl);
+  destination.searchParams.set('callback_url', successCallbackUrl);
   destination.searchParams.set('cancel_url', cancelCallbackUrl);
   destination.searchParams.set('checkout_token', checkoutToken);
   destination.searchParams.set('reference', checkoutToken);

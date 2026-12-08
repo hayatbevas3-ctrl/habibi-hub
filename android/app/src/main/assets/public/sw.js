@@ -7,8 +7,7 @@ const APP_BADGE = '/habibi-logo.png';
 const ADHAN_ASSETS = [
   '/',
   '/index.html',
-  '/habibi-logo.png',
-  'https://assets.mixkit.co/active_storage/sfx/2358/2358-preview.mp3'
+  '/habibi-logo.png'
 ];
 
 let scheduledTimers = [];
@@ -61,6 +60,18 @@ function getActionsForType(type) {
       { action: 'mark_prayed', title: '🤲 Claim +50 Hasanat' }
     ];
   }
+  if (type === 'adhkar') {
+    return [
+      { action: 'listen_adhkar', title: '🔊 Listen Adhkar' },
+      { action: 'open_duas', title: '🤲 Open Duas' }
+    ];
+  }
+  if (type === 'ramadan') {
+    return [
+      { action: 'open_ramadan', title: '🌙 Open Ramadan Companion' },
+      { action: 'listen_adhkar', title: '🔊 Listen Duas' }
+    ];
+  }
   if (type === 'tahajjud') {
     return [
       { action: 'open_tahajjud', title: '🤲 Read Tahajjud Duas' },
@@ -88,7 +99,7 @@ function buildNotificationOptions(item, overrideBody, overrideTitle) {
       badge: APP_BADGE,
       tag: item.tag || `${type}-${item.id || Date.now()}`,
       vibrate: [500, 150, 500, 150, 450, 150],
-      requireInteraction: type === 'athan' || type === 'tahajjud' || type === 'next_prayer',
+      requireInteraction: type === 'athan' || type === 'tahajjud' || type === 'next_prayer' || type === 'adhkar' || type === 'ramadan',
       renotify: true,
       silent: false,
       data: {
@@ -136,6 +147,21 @@ function showAdhanNotification(prayerName, prayerTime, adhanVoice, tagOverride) 
   };
 
   return self.registration.showNotification(title, options);
+}
+
+async function notifyClientsAdhanAutoPlay(payload) {
+  try {
+    const windowClients = await self.clients.matchAll({ type: 'window', includeUncontrolled: true });
+    for (let i = 0; i < windowClients.length; i++) {
+      windowClients[i].postMessage({
+        type: 'ATHAN_AUTO_PLAY',
+        prayerName: payload.prayerName || 'Prayer',
+        prayerTime: payload.prayerTime || '',
+        adhanUrl: payload.adhanUrl || '',
+        adhanId: payload.adhanId || ''
+      });
+    }
+  } catch {}
 }
 
 // Schedule OS-level notification trigger if browser supports Notification Triggers API (TimestampTrigger)
@@ -190,8 +216,8 @@ async function checkAndTriggerDueAlarms() {
           return;
         }
 
-        // Trigger if due within the last 15 minutes and not yet triggered
-        if (itemTime <= now && now - itemTime < 15 * 60 * 1000 && !item.triggered) {
+        // Trigger if due within the last 60 minutes (sleep/wake catch-up) and not yet triggered
+        if (itemTime <= now && now - itemTime < 60 * 60 * 1000 && !item.triggered) {
           item.triggered = true;
           store.put(item);
           if (item.type === 'athan') {
@@ -201,6 +227,12 @@ async function checkAndTriggerDueAlarms() {
               item.adhanVoice || 'Makkah Al-Mukarramah',
               item.id
             );
+            void notifyClientsAdhanAutoPlay({
+              prayerName: item.prayer,
+              prayerTime: item.displayTime,
+              adhanUrl: item.adhanUrl,
+              adhanId: item.adhanId
+            });
           } else {
             const built = buildNotificationOptions(item);
             self.registration.showNotification(built.title, built.options);
@@ -271,6 +303,8 @@ self.addEventListener('message', (event) => {
 
     const schedule = data.schedule || [];
     const adhanVoice = data.adhanVoice || 'Makkah Al-Mukarramah';
+    const defaultAdhanUrl = data.adhanUrl || '';
+    const defaultAdhanId = data.adhanId || '';
 
     const dbItems = schedule.map((item) => ({
       id: item.id || `prayer-${item.prayer}-${new Date(item.time).getTime()}`,
@@ -280,8 +314,10 @@ self.addEventListener('message', (event) => {
       time: item.time,
       displayTime: item.displayTime,
       adhanVoice,
+      adhanUrl: item.adhanUrl || defaultAdhanUrl,
+      adhanId: item.adhanId || defaultAdhanId,
       type: 'athan',
-      actionUrl: `/?athan=${encodeURIComponent(item.prayer)}&time=${encodeURIComponent(item.displayTime)}#/adhan`,
+      actionUrl: `/?athan=${encodeURIComponent(item.prayer)}&time=${encodeURIComponent(item.displayTime)}&autoplay=true#/adhan`,
       triggered: false
     }));
 
@@ -388,6 +424,12 @@ self.addEventListener('message', (event) => {
 
     setTimeout(() => {
       showAdhanNotification(prayerName, prayerTime, adhanVoice, `athan-test-${Date.now()}`);
+      void notifyClientsAdhanAutoPlay({
+        prayerName,
+        prayerTime,
+        adhanUrl: data.adhanUrl,
+        adhanId: data.adhanId
+      });
     }, delayMs);
     return;
   }
@@ -459,7 +501,15 @@ self.addEventListener('push', (event) => {
   event.waitUntil(
     Promise.all([
       self.registration.showNotification(data.title, options),
-      checkAndTriggerDueAlarms()
+      checkAndTriggerDueAlarms(),
+      (notifType === 'athan' || notifType === 'prayer')
+        ? notifyClientsAdhanAutoPlay({
+            prayerName,
+            prayerTime,
+            adhanUrl: data.adhanUrl,
+            adhanId: data.adhanId
+          })
+        : Promise.resolve()
     ])
   );
 });
@@ -493,12 +543,24 @@ self.addEventListener('notificationclick', (event) => {
 
   if (action === 'listen_athan') {
     targetPath = `/?athan=${encodeURIComponent(prayerName)}&autoplay=true#/adhan`;
+  } else if (action === 'listen_adhkar') {
+    if (rawActionUrl.includes('resId=adhkar')) {
+      targetPath = rawActionUrl.includes('autoplay=')
+        ? targetPath
+        : `${targetPath}${targetPath.includes('?') ? '&' : '?'}autoplay=true`;
+    } else {
+      targetPath = '/#/resources?resId=adhkar&category=morning&autoplay=true';
+    }
+  } else if (action === 'open_duas') {
+    targetPath = '/#/resources?resId=adhkar';
+  } else if (action === 'open_ramadan') {
+    targetPath = '/#/ramadan';
   } else if (action === 'open_qibla') {
     targetPath = '/#/qibla';
   } else if (action === 'mark_prayed') {
     targetPath = `/?claimed_prayer=${encodeURIComponent(prayerName)}&hasanat=50#/prayers`;
   } else if (action === 'open_tahajjud') {
-    targetPath = '/#/resources?resId=adhkar';
+    targetPath = '/#/resources?resId=adhkar&category=sleep';
   } else if (action === 'open_calendar' || action === 'open_fasting') {
     targetPath = '/#/resources?resId=calendar';
   } else if (action === 'open_quran') {

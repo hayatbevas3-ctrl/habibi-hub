@@ -73,7 +73,8 @@ import {
   getDocs,
   Timestamp,
   updateDoc,
-  increment
+  increment,
+  limit
 } from '../lib/sanctuaryStore.ts';
 import CoinShopModal, { getStoredCoins, deductStoredCoins } from './CoinShopModal';
 import { STARTER_MARKET_LISTINGS } from '../data/marketData';
@@ -709,7 +710,7 @@ export default function MarketView({
     }
 
     const unsubProfiles = onSnapshot(
-      collection(db, 'seller_profiles'),
+      query(collection(db, 'seller_profiles'), limit(100)),
       (snapshot) => {
         const nextMap: Record<string, SellerProfile> = {};
         snapshot.docs.forEach((docSnap) => {
@@ -913,11 +914,11 @@ export default function MarketView({
       if (found) setActiveProduct(found);
     }
 
-    if (!activeUser || activeUser.uid?.startsWith('local_') || activeUser.uid?.startsWith('rest_')) {
+    if (!activeUser?.uid) {
       return;
     }
 
-    const q = query(collection(db, 'listings'));
+    const q = query(collection(db, 'listings'), limit(100));
 
     const unsubscribe = onSnapshot(q, (snapshot) => {
       // Reload deleted IDs
@@ -995,7 +996,7 @@ export default function MarketView({
     setActiveProduct(prev => (prev && prev.id === prodId ? { ...prev, views: (prev.views || 0) + 1 } : prev));
 
     const isStarter = (STARTER_MARKET_LISTINGS as Listing[]).some(s => s.id === prodId);
-    if (!isStarter && activeUser && !activeUser.uid?.startsWith('local_') && !activeUser.uid?.startsWith('rest_')) {
+    if (!isStarter && activeUser?.uid) {
       updateDoc(doc(db, 'listings', prodId), { views: increment(1) }).catch(() => {});
     }
   }, [activeProduct?.id]);
@@ -1086,7 +1087,7 @@ export default function MarketView({
         reviews: []
       };
 
-      if (!activeUser.uid?.startsWith('local_') && !activeUser.uid?.startsWith('rest_')) {
+      if (activeUser?.uid) {
         await addDoc(collection(db, 'listings'), payload);
       }
       
@@ -1144,7 +1145,7 @@ export default function MarketView({
       );
     } catch (error) {
       handleFirestoreError(error, OperationType.CREATE, 'listings');
-      setCreateFormError('Could not publish listing to Firestore. Ensure your Premium Seller profile is saved and try again.');
+      setCreateFormError('Could not publish listing to Sanctuary Firestore. Ensure your Premium Seller profile is saved and try again.');
     } finally {
       setIsSubmitting(false);
     }
@@ -1154,7 +1155,7 @@ export default function MarketView({
     if (!activeUser || activeUser.uid === listing.sellerId) return;
 
     try {
-      if (!activeUser.uid?.startsWith('local_') && !activeUser.uid?.startsWith('rest_')) {
+      if (activeUser?.uid) {
         const roomsRef = collection(db, 'rooms');
         const q = query(
           roomsRef, 
@@ -1288,7 +1289,7 @@ export default function MarketView({
       setReviewComment('');
       setReviewRating(5);
 
-      if (!activeUser.uid?.startsWith('local_') && !activeUser.uid?.startsWith('rest_')) {
+      if (activeUser?.uid) {
         await updateDoc(doc(db, 'listings', activeProduct.id), {
           reviews: updatedReviews,
           rating: avgRating
@@ -1429,7 +1430,7 @@ export default function MarketView({
                 <button
                   onClick={(e) => handleOpenEditListing(activeProduct, e)}
                   className="px-3.5 py-2.5 rounded-xl bg-amber-500/15 hover:bg-amber-500 text-amber-300 hover:text-black border border-amber-500/30 text-xs font-black uppercase tracking-wider flex items-center gap-1.5 transition-all cursor-pointer shadow-md"
-                  title="Edit product details in Firestore"
+                  title="Edit product details in Sanctuary SQL"
                 >
                   <Edit3 size={14} />
                   <span className="hidden sm:inline">Edit</span>
@@ -1438,7 +1439,7 @@ export default function MarketView({
                 <button
                   onClick={(e) => handleDeleteListing(activeProduct.id, e)}
                   className="px-3.5 py-2.5 rounded-xl bg-red-500/15 hover:bg-red-600 text-red-300 hover:text-white border border-red-500/30 text-xs font-black uppercase tracking-wider flex items-center gap-1.5 transition-all cursor-pointer shadow-md shadow-red-500/10"
-                  title="Permanently remove item from Firestore"
+                  title="Permanently remove item from Sanctuary SQL"
                 >
                   <Trash2 size={14} />
                   <span className="hidden sm:inline">{isAdmin && !isOwner ? 'Admin Delete' : 'Delete Listing'}</span>
@@ -1469,8 +1470,9 @@ export default function MarketView({
           {/* Multimedia Gallery Section (Left Panel) - lg:col-span-6 */}
           <div className="lg:col-span-6 space-y-6">
             <div 
+              data-keep-dark="true"
               onClick={() => openProductGalleryLightbox(activeProduct, actionImageIndex)}
-              className="relative aspect-[4/3] rounded-2xl overflow-hidden border border-white/10 bg-black/30 group cursor-pointer"
+              className="relative aspect-[4/3] rounded-2xl overflow-hidden border border-white/10 bg-slate-950 group cursor-pointer"
               title="Click to expand full high-res photo gallery"
             >
               {currentMainPhoto ? (
@@ -2274,7 +2276,7 @@ export default function MarketView({
                 onClick={() => navigate(`/market/${p.id}`)}
               >
                 {/* Compact Image Cover */}
-                <div className="relative h-28 sm:h-32 overflow-hidden bg-black/50 shrink-0">
+                <div data-keep-dark="true" className="relative h-28 sm:h-32 overflow-hidden bg-slate-950 shrink-0">
                   {p.imageUrl ? (
                     <img
                       src={p.imageUrl}

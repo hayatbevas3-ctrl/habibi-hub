@@ -41,7 +41,7 @@ export const handler: Handler = async (event, context) => {
     });
     
     const response = await client.models.generateContent({
-      model: "gemini-3.7-flash",
+      model: "gemini-2.5-flash",
       contents,
       config: {
         systemInstruction

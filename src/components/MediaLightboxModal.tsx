@@ -363,6 +363,7 @@ export const MediaLightboxModal: React.FC<MediaLightboxModalProps> = ({
     <AnimatePresence>
       <motion.div 
         ref={containerRef}
+        data-keep-dark="true"
         initial={{ opacity: 0 }}
         animate={{ opacity: 1 }}
         exit={{ opacity: 0 }}

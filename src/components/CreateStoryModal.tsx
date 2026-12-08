@@ -7,7 +7,6 @@ import {
 } from 'lucide-react';
 import { UserStory } from '../types.ts';
 import { db, doc, setDoc, serverTimestamp } from '../lib/sanctuaryStore.ts';
-import { restDbClient } from '../lib/restDbClient.ts';
 
 interface CreateStoryModalProps {
   isOpen: boolean;
@@ -212,38 +211,20 @@ export const CreateStoryModal: React.FC<CreateStoryModalProps> = ({
     };
 
     try {
-      // 1. Publish via REST with unified ID so REST & Firestore share the exact same storyId
-      try {
-        await restDbClient.addStory(storyPayload);
-      } catch (err) {
-        console.warn('REST story publish fallback:', err);
-      }
-
-      // 2. Publish to Firestore global 'stories' collection with the same unified ID
-      try {
-        const firestorePayload: Record<string, any> = {
-          userId,
-          userName: displayName,
-          userAvatar: userAvatar || '',
-          userRole,
-          mediaUrl: storyPayload.mediaUrl,
-          caption: storyPayload.caption,
-          ringStyle: selectedRing,
-          category,
-          likesCount: 0,
-          likedBy: [],
-          commentsCount: 0,
-          viewsCount: 0,
-          viewedBy: [],
-          createdAt: serverTimestamp()
-        };
-        if (storyPayload.ayahRef) {
-          firestorePayload.ayahRef = storyPayload.ayahRef;
-        }
-        await setDoc(doc(db, 'stories', storyId), firestorePayload);
-      } catch (firestoreErr) {
-        console.warn('Firestore story publish fallback:', firestoreErr);
-      }
+      const firestorePayload: Record<string, any> = {
+        userId,
+        user: displayName,
+        userName: displayName,
+        userPhoto: userAvatar || '',
+        mediaUrl: storyPayload.mediaUrl,
+        caption: storyPayload.caption,
+        category,
+        likes: 0,
+        views: 0,
+        likedBy: [],
+        createdAt: serverTimestamp()
+      };
+      await setDoc(doc(db, 'stories', storyId), firestorePayload);
 
       const finalStory: UserStory = {
         id: storyId,

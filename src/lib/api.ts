@@ -8,32 +8,76 @@ const getRawFetch = () => {
   return typeof window !== 'undefined' ? (window as any).__originalFetch || window.fetch : fetch;
 };
 
-export const getApiBaseUrl = () => {
-  if (typeof window === 'undefined') return '';
+export const DEFAULT_PRODUCTION_API_URL =
+  'https://ais-pre-76pavphwwrsnvxct7fkfit-271069005357.europe-west3.run.app';
 
-  // In Capacitor, the app runs on capacitor://localhost (iOS) or http://localhost (Android, with NO port or standard port)
-  const isCapacitor = 
-    window.location.href.startsWith('capacitor://') ||
-    (window.location.hostname === 'localhost' && !window.location.port) ||
-    (window.location.hostname === '127.0.0.1' && !window.location.port);
-
-  if (!isCapacitor) {
-    // On web, relative paths work directly as backend and frontend share the same origin
-    return '';
-  }
-  
-  // Check localStorage or window global for a custom configured API URL
-  const customUrl = (typeof window !== 'undefined' ? (localStorage.getItem('custom_api_base_url') || (window as any).__API_BASE_URL__) : '') || '';
+export const getProductionApiBaseUrl = () => {
+  const customUrl =
+    (typeof window !== 'undefined'
+      ? localStorage.getItem('custom_api_base_url') || (window as any).__API_BASE_URL__
+      : '') || '';
   if (customUrl) {
     return customUrl.endsWith('/') ? customUrl.slice(0, -1) : customUrl;
   }
 
-  const productionUrl = import.meta.env.VITE_PRODUCTION_API_URL || import.meta.env.VITE_API_URL || '';
+  const productionUrl =
+    import.meta.env.VITE_PRODUCTION_API_URL || import.meta.env.VITE_API_URL || '';
   if (productionUrl) {
     return productionUrl.endsWith('/') ? productionUrl.slice(0, -1) : productionUrl;
   }
-  
-  return 'https://ais-pre-76pavphwwrsnvxct7fkfit-271069005357.europe-west3.run.app';
+
+  return DEFAULT_PRODUCTION_API_URL;
+};
+
+const isStaticHostingOrigin = (hostname: string): boolean => {
+  const h = (hostname || '').toLowerCase();
+  return (
+    h.endsWith('.netlify.app') ||
+    h.endsWith('.netlify.com') ||
+    h.endsWith('.vercel.app') ||
+    h.endsWith('.pages.dev') ||
+    h.endsWith('.github.io') ||
+    h.endsWith('.web.app') ||
+    h.endsWith('.firebaseapp.com') ||
+    h.endsWith('.surge.sh')
+  );
+};
+
+export const getApiBaseUrl = () => {
+  if (typeof window === 'undefined') return '';
+
+  // Allow explicit runtime or build-time override on any environment
+  const customUrl =
+    localStorage.getItem('custom_api_base_url') || (window as any).__API_BASE_URL__ || '';
+  if (customUrl) {
+    return customUrl.endsWith('/') ? customUrl.slice(0, -1) : customUrl;
+  }
+
+  const configuredEnvUrl =
+    import.meta.env.VITE_PRODUCTION_API_URL || import.meta.env.VITE_API_URL || '';
+
+  // In Capacitor, the app runs on capacitor://localhost or http(s)://localhost without dev port
+  const isCapacitor =
+    Boolean((window as any).Capacitor?.isNativePlatform?.()) ||
+    Boolean((window as any).AndroidAudioBridge) ||
+    window.location.href.startsWith('capacitor://') ||
+    (window.location.hostname === 'localhost' && !window.location.port) ||
+    (window.location.hostname === '127.0.0.1' && !window.location.port);
+
+  if (isCapacitor || isStaticHostingOrigin(window.location.hostname)) {
+    return configuredEnvUrl
+      ? configuredEnvUrl.endsWith('/')
+        ? configuredEnvUrl.slice(0, -1)
+        : configuredEnvUrl
+      : DEFAULT_PRODUCTION_API_URL;
+  }
+
+  if (configuredEnvUrl && !window.location.hostname.includes('run.app') && window.location.hostname !== 'localhost' && window.location.hostname !== '127.0.0.1') {
+    return configuredEnvUrl.endsWith('/') ? configuredEnvUrl.slice(0, -1) : configuredEnvUrl;
+  }
+
+  // Same-origin Express dev server / Cloud Run container
+  return '';
 };
 
 /**
@@ -229,13 +273,35 @@ export const apiFetch = async (path: string, options: RequestInit = {}): Promise
     }
   }
 
-  // 4. Default standard fetch behavior
+  // 4. Default API / auth / push fetch with automatic production backend fallback
+  // (Handles custom domains on Netlify/Vercel where relative /api/* returns SPA HTML or 404/405)
   const baseUrl = getApiBaseUrl();
+  const prodBaseUrl = getProductionApiBaseUrl();
   const url = path.startsWith('http') ? path : `${baseUrl}${path}`;
-  return originalFetch(url, options);
+
+  try {
+    const res = await originalFetch(url, options);
+    const contentType = res.headers.get('content-type') || '';
+    const isApiPath = path.startsWith('/api/');
+    const canRetryRemote =
+      isApiPath &&
+      prodBaseUrl &&
+      !url.startsWith(prodBaseUrl) &&
+      (contentType.includes('text/html') || res.status === 404 || res.status === 405);
+
+    if (canRetryRemote) {
+      return originalFetch(`${prodBaseUrl}${path}`, options);
+    }
+    return res;
+  } catch (err) {
+    if (path.startsWith('/api/') && prodBaseUrl && !url.startsWith(prodBaseUrl)) {
+      return originalFetch(`${prodBaseUrl}${path}`, options);
+    }
+    throw err;
+  }
 };
 
-// 5. Global monkey-patching of window.fetch to capture ALL proxy fetches in the app automatically
+// 5. Global monkey-patching of window.fetch to capture ALL /api/* calls automatically
 if (typeof window !== 'undefined' && !(window as any).__fetchPatched) {
   try {
     const originalFetch = window.fetch;
@@ -248,16 +314,18 @@ if (typeof window !== 'undefined' && !(window as any).__fetchPatched) {
         : (input instanceof URL ? input.href : (input as Request).url);
         
       let path = urlString;
+      let isSameOrigin = true;
       if (urlString.startsWith('http://') || urlString.startsWith('https://') || urlString.startsWith('capacitor://')) {
         try {
           const parsedUrl = new URL(urlString);
           path = parsedUrl.pathname + parsedUrl.search;
+          isSameOrigin = parsedUrl.origin === window.location.origin;
         } catch (e) {
-          // ignore
+          isSameOrigin = false;
         }
       }
 
-      if (path.startsWith('/api/proxy/') || path.startsWith('/api/ai/')) {
+      if (isSameOrigin && path.startsWith('/api/')) {
         return apiFetch(path, init);
       }
       return originalFetch(input, init);

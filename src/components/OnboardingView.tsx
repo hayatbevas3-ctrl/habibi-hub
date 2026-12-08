@@ -10,8 +10,8 @@ import {
   XCircle
 } from 'lucide-react';
 import Cropper from 'react-easy-crop';
-import { db, doc, setDoc, updateDoc, serverTimestamp } from '../lib/sanctuaryStore.ts';
-import { auth, updateProfile, User as FirebaseUser } from '../lib/sanctuaryAuth.ts';
+import { db, doc, setDoc, serverTimestamp } from '../lib/sanctuaryStore.ts';
+import { updateProfile, User as FirebaseUser } from '../lib/sanctuaryAuth.ts';
 import { notificationService } from '../services/notificationService';
 import { apiFetch } from '../lib/api';
 import kaabaDuaThemeBg from '../assets/images/kaaba_dua_theme_bg_1786900551467.jpg';
@@ -144,83 +144,45 @@ export default function OnboardingView({ user, onComplete }: OnboardingViewProps
     setError(null);
 
     try {
-      // 1. Update Auth Profile - use a lightweight reference to avoid "URL too long" error
-      // Authenticaton profile has a very small limit for photoURL if it's a data URL
-      const authPhotoURL = photoURL.startsWith('data:') 
-        ? `https://api.dicebear.com/7.x/avataaars/svg?seed=${user.uid}` 
-        : photoURL;
-
+      // 1. Save full cropped/custom photoURL & displayName & bio directly
       try {
         await updateProfile(user, {
           displayName,
-          photoURL: authPhotoURL
+          photoURL,
+          bio,
         });
       } catch (authProfErr) {
-        console.warn("Auth profile update not supported for local virtual profile, skipping...", authProfErr);
+        console.warn("Auth profile update warning:", authProfErr);
       }
 
-      // 2. Update Firestore Record using updateDoc to preserve existing fields like createdAt and email
+      // 2. Sync to Cloud Firestore /users/{uid} (PII-free) and /users/{uid}/private/info
       const userRef = doc(db, 'users', user.uid);
-      const emailResolved = user.email || localStorage.getItem('saved-auth-email') || '';
-      const profileData: any = {
-        displayName,
-        photoURL,
-        bio,
-        email: emailResolved,
-        emailVerified: user.emailVerified || false,
-        onboardingCompleted: true
+      const emailResolved = user.email || '';
+      const publicProfileData: Record<string, any> = {
+        uid: user.uid,
+        displayName: displayName.trim().slice(0, 120),
+        photoURL: (photoURL || '').slice(0, 290000),
+        bio: (bio || '').trim().slice(0, 600),
+        onboardingCompleted: true,
+        updatedAt: serverTimestamp(),
+        lastSeen: serverTimestamp()
       };
-      
-      if (user.uid.startsWith('local_')) {
-        const localProfileKey = `sanctuary_profile_${user.uid}`;
-        const existingData = localStorage.getItem(localProfileKey);
-        const existing = existingData ? JSON.parse(existingData) : {};
-        localStorage.setItem(localProfileKey, JSON.stringify({ ...existing, ...profileData, lastSeen: new Date().toISOString() }));
-      } else {
-        try {
-          await setDoc(userRef, {
-            ...profileData,
-            lastSeen: serverTimestamp()
-          }, { merge: true });
 
-          // 3. Create/Update Secondary Profile (Email-based) for app-wide indexing
-          if (emailResolved) {
-            const emailRef = doc(db, 'profiles', emailResolved.toLowerCase());
-            await setDoc(emailRef, {
-              uid: user.uid,
-              displayName,
-              photoURL,
-              bio,
-              lastSeen: serverTimestamp(),
-              isPremium: false
-            }, { merge: true });
-          }
-        } catch (dbErr) {
-          console.warn("Firestore write blocked or offline. Falling back to local replication cache...", dbErr);
-          const cacheKey = `sanctuary_cache_profile_${user.uid}`;
-          const existingData = localStorage.getItem(cacheKey);
-          const existing = existingData ? JSON.parse(existingData) : {};
-          localStorage.setItem(cacheKey, JSON.stringify({ ...existing, ...profileData, lastSeen: new Date().toISOString() }));
-        }
+      await setDoc(userRef, publicProfileData, { merge: true });
+
+      if (emailResolved) {
+        const privateRef = doc(db, 'users', user.uid, 'private', 'info');
+        await setDoc(privateRef, {
+          uid: user.uid,
+          email: emailResolved,
+          updatedAt: serverTimestamp()
+        }, { merge: true });
       }
 
       try {
         localStorage.setItem(`sanctuary_onboarding_done_${user.uid}`, 'true');
-        localStorage.setItem('local-session-active', 'true');
-        if (emailResolved) {
-          localStorage.setItem('saved-auth-email', emailResolved);
-        }
-        const existingRaw = localStorage.getItem('sanctuary_local_user');
-        const existingUser = existingRaw ? JSON.parse(existingRaw) : {};
-        localStorage.setItem('sanctuary_local_user', JSON.stringify({
-          ...existingUser,
-          uid: user.uid,
-          email: emailResolved || existingUser?.email || null,
-          displayName,
-          photoURL,
-          bio,
-          onboardingCompleted: true,
-          isAnonymous: (user as any).isAnonymous ?? existingUser?.isAnonymous ?? false
+        window.dispatchEvent(new CustomEvent('sanctuary_user_updated', {
+          detail: { uid: user.uid, displayName: publicProfileData.displayName, photoURL: publicProfileData.photoURL, bio: publicProfileData.bio }
         }));
       } catch (_) {}
 

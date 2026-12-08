@@ -47,46 +47,46 @@ export interface CustomThemeConfig {
 export const CURATED_THEMES: SpiritualTheme[] = [
   {
     id: 'light_cool',
-    name: 'Breezy Pearl & Emerald (Light & Cool UI)',
-    arabicTitle: 'النور والسكينة الهوائية',
-    mood: 'Airy, Lighter, Crisp & Serene',
-    moodDescription: 'Ultra-clean light aesthetic inspired by Muslim Pro with crisp emerald and cyan accents, pure daylight readability, and minimal eye strain.',
+    name: 'Polar Night & Aurora Frost (Light)',
+    arabicTitle: 'النور القطبي والأخضر',
+    mood: 'Frost White, Polar Night & Aurora Green',
+    moodDescription: 'Pure Frost White canvas paired with deep Polar Night typography and crisp Aurora Green accents for daylight clarity.',
     reflection: '“Allah is the Light of the heavens and the earth.” (24:35)',
     category: 'light',
     colors: {
-      primary: '#059669',      // Crisp Vivid Emerald Green
-      secondary: '#0284c7',    // Cool Sky Blue
-      accent: '#10b981',       // Mint Radiance
-      depth: '#f8fafc',        // Pure Crisp Light Pearl Canvas
-      sidebar: '#f1f5f9',      // Soft Morning Mist Sidebar
-      border: 'rgba(5, 150, 105, 0.18)',
-      text: '#0f172a',         // Deep High-Contrast Obsidian Slate
-      textMuted: '#475569',    // Refined Slate Medium
-      textDim: '#64748b'       // Subtle Muted Cool Grey
+      primary: '#047857',      // Aurora Green
+      secondary: '#0f172a',    // Polar Night
+      accent: '#10b981',       // Luminous Aurora Green
+      depth: '#f8fafc',        // Frost White Canvas
+      sidebar: '#f1f5f9',      // Frost Mist Surface
+      border: 'rgba(15, 23, 42, 0.14)',
+      text: '#0f172a',         // Polar Night Ink
+      textMuted: '#047857',    // Aurora Green Ink
+      textDim: '#334155'       // Polar Night Muted Ink
     },
-    glowColor: 'rgba(5, 150, 105, 0.25)',
+    glowColor: 'rgba(4, 120, 87, 0.22)',
     patternType: 'minimal'
   },
   {
     id: 'light_dawn',
-    name: 'Luminous Fajr & Ivory Gold',
-    arabicTitle: 'فجر النور الذهبي',
-    mood: 'Daylight Radiance & Morning Barakah',
-    moodDescription: 'Bright ivory parchment canvas with warm dawn gold and soft sandalwood accents for uplifting daytime focus.',
+    name: 'Aurora Sanctuary & Polar Night (Light)',
+    arabicTitle: 'الفجر القطبي المضيء',
+    mood: 'Crisp Frost White & Emerald Aurora',
+    moodDescription: 'High-contrast Polar Night slate ink on pure Frost White surfaces illuminated by Aurora Green accents.',
     reflection: '“By the dawn and by the ten nights.” (89:1-2)',
     category: 'light',
     colors: {
-      primary: '#b45309',      // Radiant Amber Gold
-      secondary: '#d97706',    // Warm Sunrise Ochre
-      accent: '#f59e0b',       // Golden Starlight
-      depth: '#faf8f5',        // Warm Linen Ivory Canvas
-      sidebar: '#f3ede2',      // Warm Sandstone Sidebar
-      border: 'rgba(180, 83, 9, 0.16)',
-      text: '#1c1917',         // Warm Charcoal
-      textMuted: '#57534e',    // Warm Stone Grey
-      textDim: '#78716c'       // Soft Sand Dune
+      primary: '#059669',      // Deep Aurora Green
+      secondary: '#1e293b',    // Polar Night Slate
+      accent: '#10b981',       // Bright Aurora Green
+      depth: '#ffffff',        // Pure Frost White Canvas
+      sidebar: '#f8fafc',      // Frost White Surface
+      border: 'rgba(4, 120, 87, 0.18)',
+      text: '#0f172a',         // Polar Night Ink
+      textMuted: '#047857',    // Aurora Green Ink
+      textDim: '#334155'       // Polar Night Subtle
     },
-    glowColor: 'rgba(217, 119, 6, 0.2)',
+    glowColor: 'rgba(16, 185, 129, 0.2)',
     patternType: 'arabesque'
   },
   {
@@ -368,9 +368,9 @@ export const CURATED_THEMES: SpiritualTheme[] = [
       depth: '#090d12',
       sidebar: '#04070a',
       border: 'rgba(148, 163, 184, 0.18)',
-      text: '#f8fafc',
-      textMuted: '#cbd5e1',
-      textDim: '#94a3b8'
+      text: '#93c5fd',
+      textMuted: '#60a5fa',
+      textDim: '#38bdf8'
     },
     glowColor: 'rgba(148, 163, 184, 0.3)',
     patternType: 'minimal'
@@ -464,59 +464,287 @@ export const SPIRITUAL_MOODS: SpiritualMoodOption[] = [
 
 // Local Storage Keys
 const ACTIVE_THEME_KEY = 'app-theme';
+const COLOR_MODE_KEY = 'sanctuary-color-mode';
 const CUSTOM_THEMES_KEY = 'sanctuary-custom-themes';
 const ACTIVE_CUSTOM_THEME_KEY = 'sanctuary-active-custom-theme-data';
 
+export type ThemeColorMode = 'dark' | 'light';
+
+interface ResolvedColorPalette {
+  primary: string;
+  secondary: string;
+  accent: string;
+  depth: string;
+  sidebar: string;
+  border: string;
+  text: string;
+  textMuted: string;
+  textDim: string;
+  onPrimary: string;
+}
+
+/**
+ * Strict 3-Color Light Mode Palette:
+ * Polar Night (#0f172a / #1e293b / #334155),
+ * Frost White (#ffffff / #f8fafc / #f1f5f9),
+ * Aurora Green (#047857 / #059669 / #10b981).
+ */
+const POLAR_FROST_AURORA_LIGHT: ResolvedColorPalette = {
+  primary: '#047857',       // Aurora Green (AA contrast with Frost White)
+  secondary: '#0f172a',     // Polar Night Deep
+  accent: '#10b981',        // Aurora Green Luminous Highlight
+  depth: '#f8fafc',         // Frost White Canvas
+  sidebar: '#f1f5f9',       // Frost Mist Surface
+  border: 'rgba(15, 23, 42, 0.14)',
+  text: '#0f172a',          // Polar Night Ink
+  textMuted: '#047857',     // Aurora Green Supporting Ink
+  textDim: '#334155',       // Polar Night Muted Ink
+  onPrimary: '#f8fafc',     // Frost White on Aurora Green / Polar Night buttons
+};
+
+const LIGHT_MODE_OVERRIDES: Record<string, Partial<ResolvedColorPalette>> = {
+  light_cool: POLAR_FROST_AURORA_LIGHT,
+  light_dawn: { ...POLAR_FROST_AURORA_LIGHT, depth: '#ffffff', sidebar: '#f8fafc' },
+  aloha: POLAR_FROST_AURORA_LIGHT,
+  aloha_calendar: POLAR_FROST_AURORA_LIGHT,
+  emerald: POLAR_FROST_AURORA_LIGHT,
+  amber: POLAR_FROST_AURORA_LIGHT,
+  sapphire: POLAR_FROST_AURORA_LIGHT,
+  crimson: POLAR_FROST_AURORA_LIGHT,
+  purple: POLAR_FROST_AURORA_LIGHT,
+  fajr: POLAR_FROST_AURORA_LIGHT,
+  olive: POLAR_FROST_AURORA_LIGHT,
+  samarkand: POLAR_FROST_AURORA_LIGHT,
+  cordoba: POLAR_FROST_AURORA_LIGHT,
+  aqsa: POLAR_FROST_AURORA_LIGHT,
+  dark: POLAR_FROST_AURORA_LIGHT,
+};
+
+const DARK_MODE_OVERRIDES_FOR_LIGHT_THEMES: Record<string, Partial<ResolvedColorPalette>> = {
+  light_cool: {
+    primary: '#10b981',
+    secondary: '#38bdf8',
+    accent: '#34d399',
+    depth: '#061311',
+    sidebar: '#030c0b',
+    border: 'rgba(16, 185, 129, 0.22)',
+    text: '#93c5fd',
+    textMuted: '#60a5fa',
+    textDim: '#38bdf8',
+  },
+  light_dawn: {
+    primary: '#f59e0b',
+    secondary: '#fb923c',
+    accent: '#fde68a',
+    depth: '#171007',
+    sidebar: '#0e0903',
+    border: 'rgba(245, 158, 11, 0.22)',
+    text: '#93c5fd',
+    textMuted: '#60a5fa',
+    textDim: '#38bdf8',
+  },
+};
+
+function hexToRgb(hex: string): [number, number, number] | null {
+  const clean = String(hex || '').trim().replace('#', '');
+  if (clean.length === 3) {
+    const r = parseInt(clean[0] + clean[0], 16);
+    const g = parseInt(clean[1] + clean[1], 16);
+    const b = parseInt(clean[2] + clean[2], 16);
+    return Number.isNaN(r) || Number.isNaN(g) || Number.isNaN(b) ? null : [r, g, b];
+  }
+  if (clean.length === 6) {
+    const r = parseInt(clean.slice(0, 2), 16);
+    const g = parseInt(clean.slice(2, 4), 16);
+    const b = parseInt(clean.slice(4, 6), 16);
+    return Number.isNaN(r) || Number.isNaN(g) || Number.isNaN(b) ? null : [r, g, b];
+  }
+  return null;
+}
+
+function getRelativeLuminance(hex: string): number {
+  const rgb = hexToRgb(hex);
+  if (!rgb) return 0.5;
+  const [r, g, b] = rgb.map((channel) => {
+    const s = channel / 255;
+    return s <= 0.03928 ? s / 12.92 : Math.pow((s + 0.055) / 1.055, 2.4);
+  });
+  return 0.2126 * r + 0.7152 * g + 0.0722 * b;
+}
+
+function darkenHexForLightSurface(hex: string, factor: number = 0.68): string {
+  const rgb = hexToRgb(hex);
+  if (!rgb) return '#047857';
+  const lum = getRelativeLuminance(hex);
+  if (lum < 0.24) return hex;
+  const [r, g, b] = rgb.map((v) => Math.max(0, Math.min(255, Math.round(v * factor))));
+  return `#${[r, g, b].map((v) => v.toString(16).padStart(2, '0')).join('')}`;
+}
+
+function mixHex(hexA: string, hexB: string, weightA: number): string {
+  const rgbA = hexToRgb(hexA);
+  const rgbB = hexToRgb(hexB);
+  if (!rgbA || !rgbB) return hexB;
+  const wA = Math.max(0, Math.min(1, weightA));
+  const wB = 1 - wA;
+  const r = Math.round(rgbA[0] * wA + rgbB[0] * wB);
+  const g = Math.round(rgbA[1] * wA + rgbB[1] * wB);
+  const b = Math.round(rgbA[2] * wA + rgbB[2] * wB);
+  return `#${[r, g, b].map((v) => v.toString(16).padStart(2, '0')).join('')}`;
+}
+
+function getContrastOnColor(hex: string, mode: ThemeColorMode = 'dark'): string {
+  if (mode === 'light') {
+    return getRelativeLuminance(hex) > 0.36 ? '#0f172a' : '#f8fafc';
+  }
+  return getRelativeLuminance(hex) > 0.36 ? '#073763' : '#bae6fd';
+}
+
 export class ThemeService {
+  static getColorMode(): ThemeColorMode {
+    if (typeof localStorage === 'undefined') return 'dark';
+    const saved = localStorage.getItem(COLOR_MODE_KEY);
+    if (saved === 'light' || saved === 'dark') return saved;
+    const activeTheme = localStorage.getItem(ACTIVE_THEME_KEY) || 'aloha';
+    if (activeTheme === 'light_cool' || activeTheme === 'light_dawn') return 'light';
+    return 'dark';
+  }
+
+  static setColorMode(mode: ThemeColorMode): void {
+    if (typeof localStorage !== 'undefined') {
+      localStorage.setItem(COLOR_MODE_KEY, mode);
+    }
+    const activeTheme = this.getActiveTheme();
+    const customConfig = activeTheme === 'custom' ? this.getActiveCustomThemeData() : undefined;
+    this.applyTheme(activeTheme, customConfig, mode);
+  }
+
+  static toggleColorMode(): ThemeColorMode {
+    const next: ThemeColorMode = this.getColorMode() === 'dark' ? 'light' : 'dark';
+    this.setColorMode(next);
+    return next;
+  }
+
+  static getResolvedThemeColors(
+    themeId: string,
+    mode: ThemeColorMode,
+    customConfig?: CustomThemeConfig | null
+  ): ResolvedColorPalette {
+    if (themeId === 'custom' && customConfig) {
+      if (mode === 'light') {
+        return { ...POLAR_FROST_AURORA_LIGHT };
+      }
+      return {
+        primary: customConfig.primary,
+        secondary: customConfig.secondary,
+        accent: customConfig.accent,
+        depth: customConfig.depth,
+        sidebar: customConfig.sidebar,
+        border: `${customConfig.primary}33`,
+        text: '#93c5fd',
+        textMuted: '#60a5fa',
+        textDim: '#38bdf8',
+        onPrimary: getContrastOnColor(customConfig.primary, 'dark'),
+      };
+    }
+
+    const preset = CURATED_THEMES.find((t) => t.id === themeId) || CURATED_THEMES[2];
+    if (mode === 'light') {
+      const override = LIGHT_MODE_OVERRIDES[preset.id] || {};
+      return {
+        ...POLAR_FROST_AURORA_LIGHT,
+        ...override,
+        onPrimary: '#f8fafc',
+      };
+    }
+
+    const darkOverride = DARK_MODE_OVERRIDES_FOR_LIGHT_THEMES[preset.id];
+    const primary = darkOverride?.primary || preset.colors.primary;
+    return {
+      primary,
+      secondary: darkOverride?.secondary || preset.colors.secondary,
+      accent: darkOverride?.accent || preset.colors.accent,
+      depth: darkOverride?.depth || preset.colors.depth,
+      sidebar: darkOverride?.sidebar || preset.colors.sidebar,
+      border: darkOverride?.border || preset.colors.border,
+      text: darkOverride?.text || '#93c5fd',
+      textMuted: darkOverride?.textMuted || '#60a5fa',
+      textDim: darkOverride?.textDim || '#38bdf8',
+      onPrimary: getContrastOnColor(primary),
+    };
+  }
+
   /**
    * Apply Theme to DOM and dynamically set CSS variables
    */
-  static applyTheme(themeId: string, customConfig?: CustomThemeConfig | null): void {
+  static applyTheme(
+    themeId: string,
+    customConfig?: CustomThemeConfig | null,
+    explicitMode?: ThemeColorMode
+  ): void {
     if (typeof document === 'undefined') return;
 
+    const mode: ThemeColorMode = explicitMode || this.getColorMode();
     localStorage.setItem(ACTIVE_THEME_KEY, themeId);
-    document.documentElement.setAttribute('data-theme', themeId);
-    document.documentElement.classList.add('dark');
+    localStorage.setItem(COLOR_MODE_KEY, mode);
 
     const root = document.documentElement;
+    root.setAttribute('data-theme', themeId);
+    root.setAttribute('data-color-mode', mode);
+    root.style.colorScheme = mode;
+
+    if (mode === 'light') {
+      root.classList.remove('dark');
+      root.classList.add('light');
+    } else {
+      root.classList.remove('light');
+      root.classList.add('dark');
+    }
 
     if (themeId === 'custom' && customConfig) {
-      this.injectCustomCssVariables(root, customConfig);
       localStorage.setItem(ACTIVE_CUSTOM_THEME_KEY, JSON.stringify(customConfig));
-    } else {
-      const preset = CURATED_THEMES.find(t => t.id === themeId);
-      if (preset) {
-        root.style.setProperty('--color-brand-primary', preset.colors.primary);
-        root.style.setProperty('--color-brand-secondary', preset.colors.secondary);
-        root.style.setProperty('--color-brand-accent', preset.colors.accent);
-        root.style.setProperty('--color-brand-depth', preset.colors.depth);
-        root.style.setProperty('--color-brand-sidebar', preset.colors.sidebar);
-        root.style.setProperty('--color-brand-border', preset.colors.border);
-        root.style.setProperty('--color-app-text', preset.colors.text);
-        root.style.setProperty('--color-app-text-muted', preset.colors.textMuted);
-        root.style.setProperty('--color-app-text-dim', preset.colors.textDim);
-      }
+    }
+
+    const resolved = this.getResolvedThemeColors(themeId, mode, customConfig);
+    root.style.setProperty('--color-brand-primary', resolved.primary);
+    root.style.setProperty('--color-brand-secondary', resolved.secondary);
+    root.style.setProperty('--color-brand-accent', resolved.accent);
+    root.style.setProperty('--color-brand-depth', resolved.depth);
+    root.style.setProperty('--color-brand-sidebar', resolved.sidebar);
+    root.style.setProperty('--color-brand-border', resolved.border);
+    root.style.setProperty('--color-app-text', resolved.text);
+    root.style.setProperty('--color-app-text-muted', resolved.textMuted);
+    root.style.setProperty('--color-app-text-dim', resolved.textDim);
+    root.style.setProperty('--color-on-primary', resolved.onPrimary);
+    root.style.setProperty('--color-polar-night', '#0f172a');
+    root.style.setProperty('--color-polar-night-soft', '#1e293b');
+    root.style.setProperty('--color-frost-white', '#f8fafc');
+    root.style.setProperty('--color-aurora-green', '#047857');
+    root.style.setProperty('--color-aurora-bright', '#10b981');
+
+    const metaTheme = document.querySelector('meta[name="theme-color"]');
+    if (metaTheme) {
+      metaTheme.setAttribute('content', resolved.depth);
+    }
+
+    if (root.classList.contains('cap-maplibre-native-active')) {
+      try {
+        (window as any).AndroidAudioBridge?.setNativeWindowBackground?.(
+          mode === 'light' ? '#f8fafc' : resolved.depth
+        );
+      } catch {}
     }
 
     // Dispatch global event for instant reactivity across all views
-    window.dispatchEvent(new CustomEvent('app_theme_changed', { 
-      detail: { 
-        theme: themeId,
-        customConfig: customConfig || null
-      } 
-    }));
-  }
-
-  private static injectCustomCssVariables(root: HTMLElement, config: CustomThemeConfig): void {
-    root.style.setProperty('--color-brand-primary', config.primary);
-    root.style.setProperty('--color-brand-secondary', config.secondary);
-    root.style.setProperty('--color-brand-accent', config.accent);
-    root.style.setProperty('--color-brand-depth', config.depth);
-    root.style.setProperty('--color-brand-sidebar', config.sidebar);
-    root.style.setProperty('--color-brand-border', `${config.primary}33`); // 20% opacity
-    root.style.setProperty('--color-app-text', '#ffffff');
-    root.style.setProperty('--color-app-text-muted', '#cbd5e1');
-    root.style.setProperty('--color-app-text-dim', '#94a3b8');
+    window.dispatchEvent(
+      new CustomEvent('app_theme_changed', {
+        detail: {
+          theme: themeId,
+          colorMode: mode,
+          customConfig: customConfig || null,
+        },
+      })
+    );
   }
 
   /**
@@ -822,4 +1050,3 @@ export const FONT_SIZE_OPTIONS: FontSizeOption[] = [
   { id: 'comfort', label: 'Comfort', scale: '112%', description: 'Relaxed reading & larger touch targets' },
   { id: 'grand', label: 'Grand', scale: '125%', description: 'Maximum legibility & high readability' }
 ];
-

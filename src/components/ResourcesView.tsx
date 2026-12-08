@@ -430,11 +430,11 @@ export default function ResourcesView({
           {!activeRes && (
             <div className="flex items-center gap-4">
               <div className="flex items-center gap-2 relative w-full sm:w-64 md:w-72">
-                 <Search className="absolute left-3.5 text-brand-primary/60" size={16} />
+                 <Search className="absolute left-3.5 text-brand-primary" size={16} />
                  <input 
                    type="text" 
                    placeholder="Search library..."
-                   className="w-full min-h-[44px] bg-black/30 border border-white/10 rounded-xl pl-10 pr-11 py-2.5 text-xs focus:outline-none focus:border-brand-primary transition-colors text-slate-200 placeholder:text-slate-500"
+                   className="w-full min-h-[44px] bg-white dark:bg-black/30 border border-slate-200 dark:border-white/10 rounded-xl pl-10 pr-11 py-2.5 text-xs focus:outline-none focus:border-brand-primary transition-colors text-slate-900 dark:text-slate-200 placeholder:text-slate-500"
                    value={searchQuery}
                    onChange={(e) => setSearchQuery(e.target.value)}
                  />
@@ -448,7 +448,7 @@ export default function ResourcesView({
               </div>
               <div className="hidden md:flex items-center gap-3 text-right shrink-0">
                  <div>
-                    <p className="text-[10px] font-bold text-slate-500 uppercase tracking-widest">Aura</p>
+                    <p className="text-[10px] font-bold text-app-text-dim uppercase tracking-widest">Aura</p>
                     <p className="text-sm font-black text-brand-primary">Radiant</p>
                  </div>
                  <div className="w-10 h-10 rounded-full overflow-hidden border border-brand-primary/30">
@@ -494,11 +494,11 @@ export default function ResourcesView({
                   <section key={category.title} className="space-y-6">
                     {/* Centered Pill Category Header with Horizontal Dividers (Photos 2 & 3) */}
                     <div className="flex items-center gap-4">
-                      <div className="h-[1px] flex-1 bg-white/10" />
-                      <h3 className="px-5 py-1.5 rounded-full bg-white/[0.04] border border-white/10 text-[10px] font-black text-brand-primary uppercase tracking-[0.35em] shrink-0">
+                      <div className="h-[1px] flex-1 bg-slate-200 dark:bg-white/10" />
+                      <h3 className="px-5 py-1.5 rounded-full bg-[#f4f8fc] dark:bg-white/[0.04] border border-brand-border text-[10px] font-black text-[#0b4f8c] dark:text-brand-primary uppercase tracking-[0.35em] shrink-0 shadow-xs">
                         {category.title}
                       </h3>
-                      <div className="h-[1px] flex-1 bg-white/10" />
+                      <div className="h-[1px] flex-1 bg-slate-200 dark:bg-white/10" />
                     </div>
 
                     {/* Featured Left Hero Card + Right Small Square Photo Cards (Photos 2 & 3) */}
@@ -508,41 +508,42 @@ export default function ResourcesView({
                         <button
                           id={`tour-resource-${heroCard.id}`}
                           type="button"
+                          data-keep-dark="true"
                           onClick={() => handleCardClick(heroCard.id, heroCard.title)}
                           className={`group relative ${
                             secondaryCards.length > 0 ? 'w-full lg:w-[58%]' : 'w-full'
-                          } min-h-[240px] sm:min-h-[290px] rounded-[28px] bg-black/70 border border-white/15 hover:border-brand-primary/50 p-7 sm:p-9 text-left transition-all duration-300 shadow-2xl cursor-pointer flex flex-col justify-between overflow-hidden`}
+                          } min-h-[240px] sm:min-h-[290px] rounded-[28px] bg-black/75 border border-white/15 hover:border-brand-primary/60 p-7 sm:p-9 text-left transition-all duration-300 shadow-2xl cursor-pointer flex flex-col justify-between overflow-hidden`}
                         >
                           <img
                             src={heroCard.image}
                             alt={heroCard.title}
                             referrerPolicy="no-referrer"
-                            className="absolute inset-0 w-full h-full object-cover object-center group-hover:scale-105 transition-transform duration-700 opacity-65 group-hover:opacity-80"
+                            className="absolute inset-0 w-full h-full object-cover object-center group-hover:scale-105 transition-transform duration-700 opacity-70 group-hover:opacity-85"
                           />
-                          <div className="absolute inset-0 bg-gradient-to-t from-black/90 via-black/55 to-black/35" />
+                          <div className="absolute inset-0 bg-gradient-to-t from-black/92 via-black/55 to-black/30" />
 
                           <div className="relative z-10 flex items-center justify-between gap-3 w-full">
                             <div className="w-14 h-14 rounded-full bg-[#00D676] text-slate-950 flex items-center justify-center shadow-lg shadow-emerald-500/25 group-hover:scale-105 transition-transform">
                               <HeroIcon size={24} strokeWidth={2.2} />
                             </div>
                             {isHeroLocked && (
-                              <span className="inline-flex items-center gap-1.5 text-[10px] font-black uppercase tracking-widest text-amber-400">
-                                <Star size={14} className="fill-amber-400 text-amber-400" /> Elite
+                              <span className="inline-flex items-center gap-1.5 text-[10px] font-black uppercase tracking-widest text-amber-300 bg-black/60 backdrop-blur-md px-3 py-1.5 rounded-full border border-amber-400/35">
+                                <Star size={14} className="fill-amber-300 text-amber-300" /> Elite
                               </span>
                             )}
                           </div>
 
                           <div className="relative z-10 flex flex-col sm:flex-row sm:items-end justify-between gap-5 pt-6">
                             <div className="min-w-0">
-                              <h4 className="text-2xl sm:text-4xl font-black italic tracking-tight text-white leading-[1.08] group-hover:text-brand-primary transition-colors drop-shadow-sm">
+                              <h4 className="text-2xl sm:text-4xl font-black italic tracking-tight text-white leading-[1.08] group-hover:text-emerald-300 transition-colors drop-shadow-[0_2px_10px_rgba(0,0,0,0.8)]">
                                 {heroCard.title}
                               </h4>
-                              <p className="text-[10px] sm:text-[11px] font-bold uppercase tracking-[0.2em] text-slate-200 mt-2">
+                              <p className="text-[10px] sm:text-[11px] font-extrabold uppercase tracking-[0.2em] text-emerald-300 mt-2 drop-shadow-[0_1px_4px_rgba(0,0,0,0.8)]">
                                 EXPLORE THE {heroCard.title.toUpperCase()}
                               </p>
                             </div>
 
-                            <span className="inline-flex items-center gap-2.5 bg-white text-slate-950 group-hover:bg-slate-100 rounded-full px-6 py-3 text-[11px] font-black uppercase tracking-[0.18em] shadow-lg shrink-0 w-fit transition-transform group-hover:translate-x-0.5">
+                            <span className="inline-flex items-center gap-2.5 bg-white text-slate-950 group-hover:bg-emerald-50 rounded-full px-6 py-3 text-[11px] font-black uppercase tracking-[0.18em] shadow-lg shrink-0 w-fit transition-transform group-hover:translate-x-0.5">
                               <span>Open Module</span>
                               <ArrowRight size={14} />
                             </span>
@@ -562,30 +563,36 @@ export default function ResourcesView({
                                   id={`tour-resource-${card.id}`}
                                   key={`${category.title}-${card.id}-${cardIdx}`}
                                   type="button"
+                                  data-keep-dark="true"
                                   onClick={() => handleCardClick(card.id, card.title)}
-                                  className="group relative aspect-square rounded-[22px] overflow-hidden border border-white/10 hover:border-brand-primary/50 bg-black/50 text-center transition-all duration-300 shadow-lg hover:shadow-2xl cursor-pointer flex flex-col items-center justify-center p-3.5 sm:p-4"
+                                  className="group relative aspect-square rounded-[22px] overflow-hidden border border-white/15 hover:border-emerald-300/60 bg-black/60 text-center transition-all duration-300 shadow-lg hover:shadow-2xl cursor-pointer flex flex-col items-center justify-center p-3.5 sm:p-4"
                                 >
                                   <img
                                     src={card.image}
                                     alt={card.title}
                                     referrerPolicy="no-referrer"
-                                    className="absolute inset-0 w-full h-full object-cover object-center group-hover:scale-105 transition-transform duration-700 opacity-70 group-hover:opacity-85"
+                                    className="absolute inset-0 w-full h-full object-cover object-center group-hover:scale-105 transition-transform duration-700 opacity-75 group-hover:opacity-90"
                                   />
-                                  <div className="absolute inset-0 bg-gradient-to-t from-black/85 via-black/45 to-black/35" />
+                                  <div className="absolute inset-0 bg-gradient-to-t from-black/88 via-black/48 to-black/32" />
 
                                   {showStar && (
-                                    <div className="absolute top-3 right-3 z-10 text-amber-400">
-                                      <Star size={14} className="fill-amber-400" />
+                                    <div className="absolute top-3 right-3 z-10 text-amber-300 drop-shadow">
+                                      <Star size={14} className="fill-amber-300" />
                                     </div>
                                   )}
 
-                                  <div className="relative z-10 w-10 h-10 rounded-xl bg-white/20 backdrop-blur-md border border-white/25 text-white flex items-center justify-center mb-2.5 group-hover:bg-brand-primary group-hover:text-brand-depth group-hover:border-brand-primary transition-colors">
+                                  <div className="relative z-10 w-10 h-10 rounded-xl bg-black/55 backdrop-blur-md border border-white/25 text-emerald-300 flex items-center justify-center mb-2.5 group-hover:bg-brand-primary group-hover:text-on-primary group-hover:border-brand-primary transition-colors shadow-md">
                                     <CardIcon size={18} />
                                   </div>
 
-                                  <h4 className="relative z-10 text-[10px] sm:text-[11px] font-black uppercase tracking-[0.12em] text-white leading-snug line-clamp-2 drop-shadow-sm">
+                                  <h4 className="relative z-10 text-[10px] sm:text-[11px] font-black uppercase tracking-[0.12em] text-white leading-snug line-clamp-2 drop-shadow-[0_2px_6px_rgba(0,0,0,0.9)]">
                                     {card.title}
                                   </h4>
+                                  {card.subtitle && (
+                                    <span className="relative z-10 mt-1 text-[9px] font-bold tracking-wide text-amber-200 line-clamp-1 drop-shadow">
+                                      {card.subtitle}
+                                    </span>
+                                  )}
                                 </button>
                               );
                             })}
@@ -674,7 +681,7 @@ export default function ResourcesView({
                                  setCopyStatus('Copied Spec Prompt!');
                                  setTimeout(() => setCopyStatus('Copy Developer Prompt'), 2000);
                                }}
-                               className="flex items-center gap-3 bg-brand-primary text-brand-text-dark px-6 py-3 rounded-xl font-black text-[10px] uppercase tracking-widest hover:opacity-90 active:scale-95 transition-all w-full md:w-auto justify-center font-sans"
+                               className="flex items-center gap-3 bg-brand-primary text-on-primary px-6 py-3 rounded-xl font-black text-[10px] uppercase tracking-widest hover:opacity-90 active:scale-95 transition-all w-full md:w-auto justify-center font-sans shadow-md"
                              >
                                {copyStatus === 'Copied Spec Prompt!' ? <Check size={14} /> : <Copy size={16} />}
                                {copyStatus}
@@ -856,15 +863,15 @@ export default function ResourcesView({
                                <div className="space-y-6">
                                   <div className="flex items-center gap-3">
                                      <Users size={20} className="text-brand-primary" />
-                                     <h3 className="text-lg font-black text-white uppercase tracking-tight italic font-sans">Profile Gateway & SQL Schemas</h3>
+                                     <h3 className="text-lg font-black text-white uppercase tracking-tight italic font-sans">Profile Gateway & Firestore Schemas</h3>
                                   </div>
                                   <p className="text-slate-400 text-xs leading-relaxed font-sans">
-                                     Secure onboarding mappings bind temporal local cache properties into permanent relational SQL tables:
+                                     Secure Android native Google Sign-In binds authenticated user identities directly to Cloud Firestore profiles:
                                   </p>
                                   <div className="py-4 border-y border-white/10 space-y-2">
                                      <span className="text-[10px] font-black text-brand-primary uppercase tracking-wider block">Onboarding Pathway</span>
                                      <p className="text-[11px] text-slate-400 leading-relaxed">
-                                        Unauthenticated guests participate organically, with scores accumulating locally under a <code className="text-brand-primary font-mono">local_*</code> placeholder UID index. Upon authentic email registration/sign-in, the system triggers profile migration, adopting preloaded data, transferring local credentials, cleaning up ghost references, and validating user data via server-side SQL session checks.
+                                        Pilgrims authenticate via native Android Google Sign-In (<code className="text-brand-primary font-mono">play-services-auth</code>) or Firebase popup auth. Public stats live at <code className="text-brand-primary font-mono">/users/&#123;uid&#125;</code> while private account metadata (email) is isolated in <code className="text-brand-primary font-mono">/users/&#123;uid&#125;/private/info</code> and guarded by Firestore security rules.
                                      </p>
                                   </div>
                                   <div className="grid grid-cols-1 md:grid-cols-2 gap-6 font-mono pt-2">
@@ -1024,7 +1031,7 @@ export default function ResourcesView({
                       </div>
                       <button 
                         onClick={() => setActiveRes(null)}
-                        className="bg-brand-primary text-brand-depth px-10 py-3.5 rounded-xl font-black text-[10px] uppercase tracking-[0.2em] hover:opacity-90 active:scale-95 transition-all cursor-pointer"
+                        className="bg-brand-primary text-on-primary px-10 py-3.5 rounded-xl font-black text-[10px] uppercase tracking-[0.2em] hover:opacity-90 active:scale-95 transition-all cursor-pointer shadow-md"
                       >
                          Return to Library
                       </button>

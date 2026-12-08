@@ -1,5 +1,4 @@
-import { motion } from 'motion/react';
-import { Sparkles, Star, Heart, ShieldCheck, Quote, BookOpen } from 'lucide-react';
+import { Sparkles, Star, Heart, ShieldCheck, BookOpen } from 'lucide-react';
 import { JUMMAH_HADITHS } from '../data/jummahData.ts';
 
 export default function JummahVirtues() {
@@ -11,7 +10,7 @@ export default function JummahVirtues() {
             <Star size={18} fill="currentColor" />
           </div>
           <div>
-            <h3 className="text-xl font-black text-white uppercase tracking-tight">Friday Virtues</h3>
+            <h3 className="text-xl font-black text-sky-200 uppercase tracking-tight">Friday Virtues</h3>
             <span className="text-[10px] font-black text-emerald-400 uppercase tracking-widest">Master of Days</span>
           </div>
         </div>
@@ -19,12 +18,8 @@ export default function JummahVirtues() {
 
       <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-5">
         {JUMMAH_HADITHS.map((hadith, index) => (
-          <motion.div
+          <div
             key={index}
-            initial={{ opacity: 0, y: 12 }}
-            whileInView={{ opacity: 1, y: 0 }}
-            transition={{ delay: index * 0.06 }}
-            viewport={{ once: true }}
             className="group p-6 rounded-2xl bg-gradient-to-br from-brand-sidebar/85 via-[#081b28]/80 to-brand-depth/95 border border-white/10 hover:border-brand-primary/35 shadow-xl space-y-5 transition-colors"
           >
             <div className="flex justify-between items-center gap-3">
@@ -55,7 +50,7 @@ export default function JummahVirtues() {
                 <span className="text-[10px] font-black text-brand-primary uppercase tracking-widest">{hadith.source}</span>
               </div>
             </div>
-          </motion.div>
+          </div>
         ))}
       </div>
     </section>

@@ -1,9 +1,9 @@
 import localforage from 'localforage';
 import { Surah, Ayah } from '../types';
-import { RECITERS } from '../constants';
+import { RECITERS, getAyahAudioUrl, getAyahAudioFallbackUrls } from '../constants';
 import { auth } from '../lib/sanctuaryAuth.ts';
 import { db, doc, setDoc, deleteDoc } from '../lib/sanctuaryStore.ts';
-import { getAudioStreamUrl } from '../lib/api';
+import { apiFetch, getAudioStreamUrl } from '../lib/api';
 
 const quranStore = localforage.createInstance({
   name: 'AnNurCache',
@@ -161,26 +161,24 @@ class OfflineService {
       if (onProgress) onProgress({ total: 114, current: 0, status: 'syncing' });
 
       // 1. Fetch and save Surah list
-      const surahRes = await fetch('/api/proxy/alquran/surah');
+      const surahRes = await apiFetch('/api/proxy/alquran/surah');
       const surahData = await surahRes.json();
       await this.saveSurahs(surahData.data);
 
       // 2. Fetch all Ayahs (This can be a heavy operation, so we do it surah by surah)
       for (let i = 1; i <= 114; i++) {
-        const ayahRes = await fetch(`/api/proxy/alquran/surah/${i}/editions/quran-uthmani,en.sahih,ar.alafasy`);
+        const ayahRes = await apiFetch(`/api/proxy/alquran/surah/${i}/editions/quran-uthmani,en.sahih`);
         const ayahData = await ayahRes.json();
         
-        // Structure the data to match expected APP types
         const uthmani = ayahData.data?.[0]?.ayahs || [];
         const translation = ayahData.data?.[1]?.ayahs || [];
-        const audio = ayahData.data?.[2]?.ayahs || [];
 
         const combinedAyahs: Ayah[] = uthmani.map((a: any, idx: number) => ({
           number: a.number,
           text: a.text,
           numberInSurah: a.numberInSurah,
           translation: translation[idx]?.text || "",
-          audio: audio[idx]?.audio ? audio[idx].audio.replace(/^http:/, 'https:') : undefined
+          audio: getAyahAudioUrl(7, i, a.numberInSurah, a.number)
         }));
 
         await this.saveAyahs(i, combinedAyahs);
@@ -207,40 +205,44 @@ class OfflineService {
       if (onProgress) onProgress({ total: 114, current: 0, status: 'syncing' });
 
       for (let i = 1; i <= 114; i++) {
-        // First check if we already have the ayahs for this surah/reciter
         let ayahs = await this.getAyahs(i, reciterId);
         
         if (!ayahs) {
-          // Fetch if missing
-          const ayahRes = await fetch(`/api/proxy/alquran/surah/${i}/editions/quran-uthmani,en.sahih,${reciter.slug}`);
+          // Always fetch canonical text editions and build verified reciter audio URLs directly
+          const ayahRes = await apiFetch(`/api/proxy/alquran/surah/${i}/editions/quran-uthmani,en.sahih`);
           const ayahData = await ayahRes.json();
           
           const uthmani = ayahData.data?.[0]?.ayahs || [];
           const translation = ayahData.data?.[1]?.ayahs || [];
-          const audio = ayahData.data?.[2]?.ayahs || [];
 
           ayahs = uthmani.map((a: any, idx: number) => ({
             number: a.number,
             text: a.text,
             numberInSurah: a.numberInSurah,
             translation: translation[idx]?.text || "",
-            audio: audio[idx]?.audio ? audio[idx].audio.replace(/^http:/, 'https:') : undefined
+            audio: getAyahAudioUrl(reciter, i, a.numberInSurah, a.number)
           }));
         }
 
-        // Now download audio blobs for any missing ones
+        // Download audio blobs using multi-CDN fallback URLs for any missing ones
         const updatedAyahs = [...ayahs];
         for (let j = 0; j < updatedAyahs.length; j++) {
-          const rawUrl = updatedAyahs[j].audio;
-          if (rawUrl && !updatedAyahs[j].audioBlob) {
-            try {
-              const streamUrl = getAudioStreamUrl(rawUrl);
-              const res = await fetch(streamUrl);
-              if (res.ok) {
-                updatedAyahs[j].audioBlob = await res.blob();
-              }
-            } catch (e) {
-              console.warn(`Failed to sync audio for surah ${i} ayah ${j+1}`, e);
+          const ayahItem = updatedAyahs[j];
+          if (!ayahItem.audioBlob) {
+            const candidateUrls = Array.from(new Set([
+              ...(ayahItem.audio ? [ayahItem.audio] : []),
+              ...getAyahAudioFallbackUrls(reciter, i, ayahItem.numberInSurah, ayahItem.number)
+            ]));
+            for (const candidate of candidateUrls) {
+              try {
+                const streamUrl = getAudioStreamUrl(candidate);
+                const res = await fetch(streamUrl);
+                if (res.ok) {
+                  updatedAyahs[j].audioBlob = await res.blob();
+                  updatedAyahs[j].audio = candidate;
+                  break;
+                }
+              } catch {}
             }
           }
         }

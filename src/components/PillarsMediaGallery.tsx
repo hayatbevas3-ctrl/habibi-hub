@@ -498,7 +498,7 @@ export default function PillarsMediaGallery({ pillarId, onSelectPillar }: Pillar
 
         {/* Search Results Dropdown / Panel */}
         {searchQuery.trim() !== '' && (
-          <div className="p-4 rounded-2xl bg-black/80 border border-amber-500/30 space-y-3">
+          <div className="p-4 rounded-2xl bg-slate-900 border border-amber-500/30 space-y-3 shadow-xl">
             <div className="flex items-center justify-between text-xs text-slate-400">
               <span>Found <strong className="text-amber-300">{searchResults.length}</strong> matching video guide(s) for "{searchQuery}"</span>
               <button onClick={() => setSearchQuery('')} className="text-amber-400 hover:underline">Clear</button>
@@ -758,7 +758,7 @@ export default function PillarsMediaGallery({ pillarId, onSelectPillar }: Pillar
             </div>
 
             {/* Kinetic Animation Visual Stage Container */}
-            <div className="relative z-10 w-full h-64 sm:h-72 rounded-3xl bg-gradient-to-b from-black/60 to-slate-950/80 border border-white/10 flex items-center justify-center p-6 overflow-hidden">
+            <div data-keep-dark="true" className="relative z-10 w-full h-64 sm:h-72 rounded-3xl bg-gradient-to-b from-slate-900 to-slate-950 border border-white/10 flex items-center justify-center p-6 overflow-hidden shadow-inner">
               
               {/* SHAHADA KINETIC GRAPHIC */}
               {pillarId === 'shahada' && (
@@ -968,10 +968,11 @@ export default function PillarsMediaGallery({ pillarId, onSelectPillar }: Pillar
         {showVideoModal && (
           <div className="fixed inset-0 z-[9999] flex items-center justify-center p-3 sm:p-6 bg-black/90 backdrop-blur-2xl">
             <motion.div
+              data-keep-dark="true"
               initial={{ scale: 0.95, opacity: 0 }}
               animate={{ scale: 1, opacity: 1 }}
               exit={{ scale: 0.95, opacity: 0 }}
-              className="w-full max-w-5xl bg-brand-surface rounded-[2.5rem] border border-amber-500/30 overflow-hidden shadow-2xl flex flex-col max-h-[92vh]"
+              className="w-full max-w-5xl bg-slate-950 rounded-[2.5rem] border border-amber-500/30 overflow-hidden shadow-2xl flex flex-col max-h-[92vh]"
             >
               {/* Modal Header */}
               <div className="p-4 sm:p-6 bg-white/5 border-b border-white/10 flex items-center justify-between gap-4">

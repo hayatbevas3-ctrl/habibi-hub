@@ -769,7 +769,7 @@ export default function CompanionView({
                     tabIndex={0}
                     className={`w-full group text-left px-3 py-2.5 rounded-xl flex items-center gap-2.5 transition-all cursor-pointer outline-none ${
                       activeConvId === conv.id 
-                        ? 'bg-white/10 text-white font-semibold' 
+                        ? 'bg-brand-primary/12 dark:bg-white/10 text-brand-primary dark:text-white font-semibold' 
                         : 'hover:bg-white/5 text-slate-300'
                     }`}
                   >
@@ -823,11 +823,11 @@ export default function CompanionView({
 
           {/* Compact Mode Switcher + New Chat & Audio */}
           <div className="flex items-center gap-1.5 shrink-0">
-            <div className="flex items-center bg-black/40 rounded-xl p-0.5 border border-white/10">
+            <div className="flex items-center bg-slate-200/80 dark:bg-black/40 rounded-xl p-0.5 border border-brand-border">
               <button 
                 onClick={() => setActiveTab('chat')}
                 className={`px-2.5 py-1.5 rounded-lg text-[11px] font-bold transition-all cursor-pointer flex items-center gap-1 ${
-                  activeTab === 'chat' ? 'bg-white text-black shadow-sm' : 'text-slate-300 hover:text-white'
+                  activeTab === 'chat' ? 'bg-brand-primary text-on-primary shadow-sm' : 'text-app-text-muted hover:text-app-text'
                 }`}
               >
                 <MessageSquare size={12} />
@@ -836,7 +836,7 @@ export default function CompanionView({
               <button 
                 onClick={() => setActiveTab('talk')}
                 className={`px-2.5 py-1.5 rounded-lg text-[11px] font-bold transition-all cursor-pointer flex items-center gap-1 ${
-                  activeTab === 'talk' ? 'bg-white text-black shadow-sm' : 'text-slate-300 hover:text-white'
+                  activeTab === 'talk' ? 'bg-brand-primary text-on-primary shadow-sm' : 'text-app-text-muted hover:text-app-text'
                 }`}
               >
                 <Radio size={12} />
@@ -845,10 +845,10 @@ export default function CompanionView({
               <button 
                 onClick={() => setActiveTab('gratitude')}
                 className={`px-2.5 py-1.5 rounded-lg text-[11px] font-bold transition-all cursor-pointer flex items-center gap-1 ${
-                  activeTab === 'gratitude' ? 'bg-white text-black shadow-sm' : 'text-slate-300 hover:text-white'
+                  activeTab === 'gratitude' ? 'bg-brand-primary text-on-primary shadow-sm' : 'text-app-text-muted hover:text-app-text'
                 }`}
               >
-                <Heart size={12} className={activeTab === 'gratitude' ? 'fill-black' : ''} />
+                <Heart size={12} className={activeTab === 'gratitude' ? 'fill-current' : ''} />
                 <span className="hidden xs:inline sm:inline">Shukr</span>
               </button>
             </div>
@@ -931,7 +931,7 @@ export default function CompanionView({
                       >
                         {isUser ? (
                           <div className="max-w-[85%] sm:max-w-[75%] space-y-1.5 flex flex-col items-end">
-                            <div className="px-4 py-2.5 rounded-3xl rounded-tr-md bg-[#243044] text-white text-sm leading-relaxed border border-white/10 shadow-sm">
+                            <div className="px-4 py-2.5 rounded-3xl rounded-tr-md bg-brand-primary/12 dark:bg-[#243044] text-app-text dark:text-white text-sm leading-relaxed border border-brand-primary/25 dark:border-white/10 shadow-sm">
                               {m.attachments && m.attachments.length > 0 && (
                                 <div className="flex flex-wrap gap-2 mb-2">
                                   {m.attachments.map(a => (
@@ -939,7 +939,7 @@ export default function CompanionView({
                                       {a.type === 'image' ? (
                                         <img src={a.url} alt={a.name} className="w-32 h-32 object-cover rounded-xl border border-white/10" />
                                       ) : (
-                                        <div className="bg-black/30 px-2.5 py-1.5 rounded-lg flex items-center gap-1.5 border border-white/10">
+                                        <div className="bg-slate-100 dark:bg-black/30 px-2.5 py-1.5 rounded-lg flex items-center gap-1.5 border border-brand-border dark:border-white/10">
                                           <FileText size={13} className="text-emerald-400" />
                                           <span className="text-[11px] font-medium truncate max-w-[120px]">{a.name}</span>
                                         </div>
@@ -948,7 +948,7 @@ export default function CompanionView({
                                   ))}
                                 </div>
                               )}
-                              <div className="markdown-body prose prose-invert prose-sm max-w-none prose-p:my-0">
+                              <div className="markdown-body prose dark:prose-invert prose-sm max-w-none prose-p:my-0">
                                 <ReactMarkdown remarkPlugins={[remarkGfm]}>
                                   {m.content}
                                 </ReactMarkdown>
@@ -961,7 +961,7 @@ export default function CompanionView({
                               <Sparkles size={13} />
                             </div>
                             <div className="flex-1 min-w-0 space-y-1.5">
-                              <div className="markdown-body prose prose-invert prose-sm max-w-none text-slate-100 prose-p:leading-relaxed prose-headings:text-white prose-strong:text-emerald-300">
+                              <div className="markdown-body prose dark:prose-invert prose-sm max-w-none text-app-text prose-p:leading-relaxed prose-headings:text-app-text prose-strong:text-emerald-700 dark:prose-strong:text-emerald-300">
                                 <ReactMarkdown remarkPlugins={[remarkGfm]}>
                                   {m.content}
                                 </ReactMarkdown>
@@ -1094,7 +1094,7 @@ export default function CompanionView({
                   <button 
                     onClick={handleSend}
                     disabled={isLoading || (!input.trim() && attachments.length === 0)}
-                    className="w-10 h-10 rounded-full bg-white text-black hover:bg-slate-200 disabled:bg-white/15 disabled:text-slate-500 flex items-center justify-center transition-all cursor-pointer shrink-0 shadow"
+                    className="w-10 h-10 rounded-full bg-brand-primary text-on-primary hover:brightness-110 disabled:bg-slate-200 disabled:text-slate-400 dark:disabled:bg-white/15 dark:disabled:text-slate-500 flex items-center justify-center transition-all cursor-pointer shrink-0 shadow"
                     title="Send message"
                   >
                     <Send size={16} />
@@ -1203,9 +1203,9 @@ export default function CompanionView({
                 className="flex items-center gap-2.5 bg-white/5 px-4 py-2 rounded-full border border-white/10 cursor-pointer"
               >
                 <span className={`w-4 h-4 rounded-full border flex items-center justify-center ${
-                  autoListenContinuous ? 'bg-emerald-400 border-emerald-400' : 'border-slate-500'
+                  autoListenContinuous ? 'bg-emerald-600 dark:bg-emerald-400 border-emerald-600 dark:border-emerald-400' : 'border-slate-500'
                 }`}>
-                  {autoListenContinuous && <Check size={10} className="text-black" />}
+                  {autoListenContinuous && <Check size={10} className="text-white dark:text-black" />}
                 </span>
                 <span className="text-xs font-medium text-slate-300">Hands-free continuous reply</span>
               </button>

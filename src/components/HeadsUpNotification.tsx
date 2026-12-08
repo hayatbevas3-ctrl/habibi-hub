@@ -86,7 +86,7 @@ export default function HeadsUpNotification() {
             animate={{ y: 0, opacity: 1, scale: 1 }}
             exit={{ y: -80, opacity: 0, scale: 0.94 }}
             transition={{ type: "spring", stiffness: 450, damping: 30 }}
-            className="w-full max-w-md pointer-events-auto bg-brand-sidebar/95 backdrop-blur-2xl border border-brand-primary/40 rounded-2xl sm:rounded-3xl p-3.5 sm:p-4 shadow-[0_20px_50px_rgba(0,0,0,0.85)] relative overflow-hidden"
+            className="w-full max-w-md pointer-events-auto bg-brand-sidebar/95 backdrop-blur-2xl border border-brand-primary/40 rounded-2xl sm:rounded-3xl p-3.5 sm:p-4 shadow-2xl relative overflow-hidden"
           >
             {/* Top subtle highlight shimmer */}
             <div className="absolute top-0 left-0 right-0 h-[2px] bg-gradient-to-r from-transparent via-brand-primary to-transparent" />
@@ -103,12 +103,12 @@ export default function HeadsUpNotification() {
                   <span className="text-[9px] font-black uppercase tracking-[0.18em] text-brand-primary">
                     {getAppLabel(activeNotification.type)}
                   </span>
-                  <span className="text-[9px] font-mono text-slate-400 uppercase">Now</span>
+                  <span className="text-[9px] font-mono text-app-text-dim uppercase">Now</span>
                 </div>
-                <h4 className="text-xs sm:text-sm font-black text-white leading-tight truncate">
+                <h4 className="text-xs sm:text-sm font-black text-app-text leading-tight truncate">
                   {activeNotification.title}
                 </h4>
-                <p className="text-[11px] sm:text-xs text-slate-200 font-medium line-clamp-2 leading-relaxed mt-0.5">
+                <p className="text-[11px] sm:text-xs text-app-text-muted font-medium line-clamp-2 leading-relaxed mt-0.5">
                   {activeNotification.body}
                 </p>
               </div>

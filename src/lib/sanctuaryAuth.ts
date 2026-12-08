@@ -1,151 +1,289 @@
-import { apiFetch } from './api.ts';
-import { restDbClient } from './restDbClient.ts';
+import {
+  User as FirebaseUser,
+  GoogleAuthProvider,
+  createUserWithEmailAndPassword,
+  signInWithEmailAndPassword,
+  sendPasswordResetEmail,
+  sendEmailVerification,
+  onAuthStateChanged as firebaseOnAuthStateChanged,
+  signInWithCredential,
+  signInWithPopup,
+  signOut as firebaseSignOut,
+  updateProfile as firebaseUpdateProfile,
+  deleteUser as firebaseDeleteUser,
+} from 'firebase/auth';
+import {
+  doc,
+  getDoc,
+  setDoc,
+  updateDoc,
+  deleteDoc,
+  serverTimestamp,
+} from 'firebase/firestore';
+import {
+  FIREBASE_CONFIG,
+  firebaseAuth,
+  firebaseDb,
+  googleAuthProvider,
+  testConnection as testFirebaseConnection,
+} from './firebase.ts';
+import { NativeAudioBridge } from '../services/nativeAudioService.ts';
 
-export interface SanctuaryUser {
-  uid: string;
-  email: string | null;
-  displayName: string | null;
-  photoURL?: string | null;
+export type SanctuaryUser = FirebaseUser & {
+  bio?: string;
   role?: string;
-  isAnonymous?: boolean;
-  emailVerified?: boolean;
-  isRest?: boolean;
-  providerData?: Array<{ providerId: string; email?: string | null }>;
-  getIdToken?: () => Promise<string | null>;
-}
+};
 
 export type User = SanctuaryUser;
 
-let cachedUserRef: SanctuaryUser | null = null;
-let cachedUserKey = '';
+export const auth = firebaseAuth;
 
-function buildUserIfChanged(next: Omit<SanctuaryUser, 'providerData' | 'getIdToken'>, providerId: string, tokenKey: string): SanctuaryUser {
-  const key = JSON.stringify([
-    next.uid,
-    next.email,
-    next.displayName,
-    next.photoURL,
-    next.role,
-    next.isAnonymous,
-    next.emailVerified,
-    next.isRest,
-    providerId,
-    tokenKey,
-  ]);
-  if (cachedUserRef && cachedUserKey === key) {
-    return cachedUserRef;
+const BOOTSTRAP_ADMIN_EMAILS = new Set([
+  'hayatbevas3@gmail.com',
+  'muslimhabibi06@gmail.com',
+  'ssalilukia9@gmail.com',
+]);
+
+export function mapFirebaseAuthError(err: any): string {
+  const code = String(err?.code || '').toLowerCase();
+  if (code === 'auth/invalid-credential' || code === 'auth/wrong-password' || code === 'auth/user-not-found') {
+    return 'Incorrect email or password. Double-check your details or reset your password.';
   }
-  const stableUser: SanctuaryUser = {
-    ...next,
-    providerData: [{ providerId, email: next.email }],
-    getIdToken: async () => restDbClient.getToken(),
-  };
-  cachedUserRef = stableUser;
-  cachedUserKey = key;
-  return stableUser;
+  if (code === 'auth/email-already-in-use') {
+    return 'An account with this email already exists. Switch to Sign In instead.';
+  }
+  if (code === 'auth/weak-password') {
+    return 'Password is too weak. Use at least 6 characters with a mix of letters and numbers.';
+  }
+  if (code === 'auth/invalid-email') {
+    return 'Please enter a valid email address.';
+  }
+  if (code === 'auth/too-many-requests') {
+    return 'Too many attempts. Wait a moment before trying again.';
+  }
+  if (code === 'auth/network-request-failed') {
+    return 'Network connection error. Check your internet and try again.';
+  }
+  if (code === 'auth/operation-not-allowed') {
+    return 'Email & Password sign-in needs to be enabled in Firebase Console -> Authentication -> Sign-in method.';
+  }
+  if (code === 'auth/user-disabled') {
+    return 'This account has been disabled. Please contact support.';
+  }
+  return err?.message || 'Authentication failed. Please try again.';
 }
 
-function readStoredUser(): SanctuaryUser | null {
-  try {
-    const restUser = restDbClient.getUser();
-    const token = restDbClient.getToken();
-    if (restUser && token) {
-      return buildUserIfChanged(
-        {
-          uid: restUser.uid,
-          email: restUser.email || null,
-          displayName: restUser.displayName || 'Sanctuary Pilgrim',
-          photoURL: restUser.photoURL || null,
-          role: restUser.role || 'user',
-          isAnonymous: restUser.uid.startsWith('guest_'),
-          emailVerified: true,
-          isRest: true,
-        },
-        'sanctuary-sql',
-        token
-      );
-    }
-
-    const rawLocal = localStorage.getItem('sanctuary_local_user');
-    const isSessionActive = localStorage.getItem('local-session-active') === 'true';
-    const isAdminSession = localStorage.getItem('sanctuary_admin_logged_in') === 'true';
-    if (rawLocal && (isSessionActive || isAdminSession)) {
-      const parsed = JSON.parse(rawLocal);
-      if (parsed?.uid) {
-        return buildUserIfChanged(
-          {
-            uid: parsed.uid,
-            email: parsed.email || null,
-            displayName: parsed.displayName || 'Spiritual Pilgrim',
-            photoURL: parsed.photoURL || null,
-            role: parsed.role || 'user',
-            isAnonymous: Boolean(parsed.isAnonymous || String(parsed.uid).startsWith('guest_') || String(parsed.uid).startsWith('local_')),
-            emailVerified: !parsed.isAnonymous,
-            isRest: Boolean(parsed.isRest),
-          },
-          'sanctuary-local',
-          token || ''
-        );
-      }
-    }
-  } catch {}
-  cachedUserRef = null;
-  cachedUserKey = '';
-  return null;
-}
-
-class SanctuaryAuthEngine {
-  get currentUser(): SanctuaryUser | null {
-    return readStoredUser();
+export function getAuthProviderKind(user: FirebaseUser | null | undefined): 'google' | 'password' {
+  const providers = user?.providerData || [];
+  if (providers.some((p) => p?.providerId === 'google.com')) {
+    return 'google';
   }
-}
-
-export const auth = new SanctuaryAuthEngine();
-
-function emitAuthState(user: SanctuaryUser | null) {
-  if (!user) {
-    cachedUserRef = null;
-    cachedUserKey = '';
-  }
-  if (typeof window !== 'undefined') {
-    window.dispatchEvent(new CustomEvent('sanctuary_auth_state_change', { detail: { user } }));
-    window.dispatchEvent(new CustomEvent('rest_auth_updated'));
-  }
+  return 'password';
 }
 
 export function onAuthStateChanged(
-  _authObj: SanctuaryAuthEngine,
+  authObj: typeof firebaseAuth,
   callback: (user: SanctuaryUser | null) => void
 ): () => void {
-  const invoke = () => {
-    callback(readStoredUser());
-  };
-
-  // Emit asynchronously on next microtask so caller setup completes cleanly
-  Promise.resolve().then(invoke);
-
-  const handler = (ev: Event) => {
-    const customEv = ev as CustomEvent;
-    if (customEv?.detail && 'user' in customEv.detail) {
-      callback(customEv.detail.user || null);
-    } else {
-      invoke();
+  return firebaseOnAuthStateChanged(authObj, (fbUser) => {
+    if (!fbUser) {
+      callback(null);
+      return;
     }
-  };
-
-  window.addEventListener('sanctuary_auth_state_change', handler);
-  window.addEventListener('rest_auth_updated', handler);
-  window.addEventListener('storage', handler);
-
-  return () => {
-    window.removeEventListener('sanctuary_auth_state_change', handler);
-    window.removeEventListener('rest_auth_updated', handler);
-    window.removeEventListener('storage', handler);
-  };
+    const emailLower = (fbUser.email || '').trim().toLowerCase();
+    const enriched = fbUser as SanctuaryUser;
+    if (fbUser.emailVerified && emailLower && BOOTSTRAP_ADMIN_EMAILS.has(emailLower)) {
+      enriched.role = 'superadmin';
+    }
+    callback(enriched);
+  });
 }
 
-export async function signOut(_authObj?: SanctuaryAuthEngine): Promise<void> {
-  restDbClient.logout();
+export async function provisionUserInFirestore(fbUser: FirebaseUser): Promise<{ isNewUser: boolean }> {
+  const uid = fbUser.uid;
+  const userRef = doc(firebaseDb, 'users', uid);
+  const privateRef = doc(firebaseDb, 'users', uid, 'private', 'info');
+
+  const existingSnap = await getDoc(userRef);
+  const displayName =
+    fbUser.displayName?.trim() ||
+    (fbUser.email ? fbUser.email.split('@')[0] : 'Sanctuary Pilgrim');
+  const photoURL =
+    fbUser.photoURL || `https://api.dicebear.com/7.x/avataaars/svg?seed=${uid}`;
+
+  let isNewUser = false;
+  if (!existingSnap.exists()) {
+    isNewUser = true;
+    await setDoc(userRef, {
+      uid,
+      displayName,
+      photoURL,
+      bio: '',
+      status: 'active',
+      hasanat: 0,
+      streak: 1,
+      versesRead: 0,
+      duaCount: 0,
+      isPremium: false,
+      subscriptionTier: 'free',
+      onboardingCompleted: false,
+      tourCompleted: false,
+      createdAt: serverTimestamp(),
+      updatedAt: serverTimestamp(),
+      lastSeen: serverTimestamp(),
+    });
+  } else {
+    await updateDoc(userRef, {
+      lastSeen: serverTimestamp(),
+      updatedAt: serverTimestamp(),
+    });
+  }
+
+  // Strictly isolate PII (email) in /users/{uid}/private/info
+  await setDoc(
+    privateRef,
+    {
+      uid,
+      email: fbUser.email || '',
+      updatedAt: serverTimestamp(),
+    },
+    { merge: true }
+  );
+
+  return { isNewUser };
+}
+
+async function provisionUserInFirestoreSafe(fbUser: FirebaseUser): Promise<{ isNewUser: boolean }> {
+  const timeoutError = new Error('Firestore user provisioning timed out');
+  let timeoutId: ReturnType<typeof setTimeout> | undefined;
+  try {
+    return await Promise.race([
+      provisionUserInFirestore(fbUser),
+      new Promise<never>((_, reject) => {
+        timeoutId = setTimeout(() => reject(timeoutError), 4500);
+      }),
+    ]);
+  } catch (err: any) {
+    const code = String(err?.code || '').toLowerCase();
+    const message = String(err?.message || '').toLowerCase();
+    const isTransient =
+      err === timeoutError ||
+      code === 'unavailable' ||
+      code === 'deadline-exceeded' ||
+      code === 'aborted' ||
+      message.includes('offline') ||
+      message.includes('network') ||
+      message.includes('timed out');
+
+    if (!isTransient) {
+      throw err;
+    }
+
+    // Never block an already-authenticated APK/AAB user on spotty mobile data; retry quietly once connected.
+    const retryProvision = () => {
+      provisionUserInFirestore(fbUser).catch(() => {});
+    };
+    if (typeof window !== 'undefined') {
+      if (navigator.onLine) {
+        setTimeout(retryProvision, 5000);
+      } else {
+        window.addEventListener('online', retryProvision, { once: true });
+      }
+    }
+    return { isNewUser: false };
+  } finally {
+    if (timeoutId) clearTimeout(timeoutId);
+  }
+}
+
+export async function signUpWithEmail(
+  email: string,
+  password: string,
+  displayName?: string
+): Promise<{ user: SanctuaryUser; isNewUser: boolean }> {
+  const cleanEmail = email.trim();
+  const cleanName = (displayName || '').trim() || cleanEmail.split('@')[0] || 'Sanctuary Pilgrim';
+  const userCred = await createUserWithEmailAndPassword(firebaseAuth, cleanEmail, password);
+
+  try {
+    await firebaseUpdateProfile(userCred.user, {
+      displayName: cleanName.slice(0, 120),
+      photoURL: userCred.user.photoURL || `https://api.dicebear.com/7.x/avataaars/svg?seed=${userCred.user.uid}`,
+    });
+  } catch (e) {
+    console.warn('Initial profile name update notice:', e);
+  }
+
+  try {
+    await sendEmailVerification(userCred.user);
+  } catch (e) {
+    console.warn('Verification email notice:', e);
+  }
+
+  await provisionUserInFirestoreSafe(userCred.user);
+  return { user: userCred.user as SanctuaryUser, isNewUser: true };
+}
+
+export async function signInWithEmail(
+  email: string,
+  password: string
+): Promise<{ user: SanctuaryUser; isNewUser: boolean }> {
+  const cleanEmail = email.trim();
+  const userCred = await signInWithEmailAndPassword(firebaseAuth, cleanEmail, password);
+  const { isNewUser } = await provisionUserInFirestoreSafe(userCred.user);
+  return { user: userCred.user as SanctuaryUser, isNewUser };
+}
+
+export async function resetPasswordWithEmail(email: string): Promise<void> {
+  await sendPasswordResetEmail(firebaseAuth, email.trim());
+}
+
+export async function resendVerificationEmail(user?: FirebaseUser | null): Promise<void> {
+  const activeUser = user || firebaseAuth.currentUser;
+  if (!activeUser) return;
+  await sendEmailVerification(activeUser);
+}
+
+export async function signInWithGoogle(): Promise<{ user: SanctuaryUser; isNewUser: boolean }> {
+  // 1. Inside Android APK/AAB (Capacitor WebView): exclusively use native Google Sign-In
+  // (no Chrome browser redirect, zero origin_mismatch errors)
+  if (NativeAudioBridge.hasGoogleSignIn()) {
+    const res = await NativeAudioBridge.signInWithGoogleNative(FIREBASE_CONFIG.oAuthClientId);
+    if (res.cancelled) {
+      const err: any = new Error('Google Sign-In was cancelled.');
+      err.cancelled = true;
+      throw err;
+    }
+    if (!res.success || !res.idToken) {
+      const err: any = new Error(
+        res.errorCode === 10
+          ? 'This Android build signing certificate needs to be added in Firebase Console for Google Sign-In.'
+          : (res.message || 'Android Google Sign-In failed.')
+      );
+      err.errorCode = res.errorCode;
+      err.sha1 = res.sha1 || NativeAudioBridge.getAppSigningSha1();
+      err.sha256 = res.sha256 || NativeAudioBridge.getAppSigningSha256();
+      err.packageName = res.packageName || 'com.base6972dcae305936a313eddb67.app';
+      throw err;
+    }
+
+    const credential = GoogleAuthProvider.credential(res.idToken);
+    const userCred = await signInWithCredential(firebaseAuth, credential);
+    const { isNewUser } = await provisionUserInFirestoreSafe(userCred.user);
+    return { user: userCred.user as SanctuaryUser, isNewUser };
+  }
+
+  // 2. Desktop / Web Preview fallback: Firebase signInWithPopup (never signInWithRedirect)
+  const userCred = await signInWithPopup(firebaseAuth, googleAuthProvider);
+  const { isNewUser } = await provisionUserInFirestoreSafe(userCred.user);
+  return { user: userCred.user as SanctuaryUser, isNewUser };
+}
+
+export async function signOut(_authObj?: typeof firebaseAuth): Promise<void> {
+  if (NativeAudioBridge.hasGoogleSignIn()) {
+    NativeAudioBridge.signOutGoogleNative(FIREBASE_CONFIG.oAuthClientId);
+  }
+  await firebaseSignOut(firebaseAuth);
   try {
     localStorage.removeItem('sanctuary_local_user');
     localStorage.removeItem('local-session-active');
@@ -153,301 +291,68 @@ export async function signOut(_authObj?: SanctuaryAuthEngine): Promise<void> {
     localStorage.removeItem('sanctuary_admin_verified_uid');
     localStorage.removeItem('sanctuary_admin_mode');
   } catch {}
-  emitAuthState(null);
 }
 
 export async function updateProfile(
-  user: SanctuaryUser,
-  patch: { displayName?: string | null; photoURL?: string | null }
+  user: FirebaseUser,
+  patch: { displayName?: string | null; photoURL?: string | null; bio?: string | null }
 ): Promise<void> {
-  const nextDisplayName = patch.displayName ?? user.displayName ?? 'Sanctuary Pilgrim';
-  const nextPhotoURL = patch.photoURL ?? user.photoURL ?? '';
+  const activeUser = firebaseAuth.currentUser || user;
+  const authPatch: { displayName?: string; photoURL?: string } = {};
+  if (typeof patch.displayName === 'string' && patch.displayName.trim()) {
+    authPatch.displayName = patch.displayName.trim().slice(0, 120);
+  }
+  if (
+    typeof patch.photoURL === 'string' &&
+    patch.photoURL.startsWith('http') &&
+    patch.photoURL.length <= 2000
+  ) {
+    authPatch.photoURL = patch.photoURL;
+  }
 
-  try {
-    const rawLocal = localStorage.getItem('sanctuary_local_user');
-    if (rawLocal) {
-      const parsed = JSON.parse(rawLocal);
-      localStorage.setItem(
-        'sanctuary_local_user',
-        JSON.stringify({
-          ...parsed,
-          displayName: nextDisplayName,
-          photoURL: nextPhotoURL,
-        })
-      );
-    }
-  } catch {}
-
-  try {
-    await restDbClient.sync({
-      displayName: nextDisplayName,
-      photoURL: nextPhotoURL,
-    });
-  } catch {}
-
-  emitAuthState(readStoredUser());
-}
-
-export async function deleteUser(_user: SanctuaryUser): Promise<void> {
-  const token = restDbClient.getToken();
-  if (token) {
-    const res = await apiFetch('/api/db/auth/account', {
-      method: 'DELETE',
-      headers: { Authorization: `Bearer ${token}` },
-    });
-    if (!res.ok) {
-      const data = await res.json().catch(() => ({}));
-      throw new Error(data.error || 'Failed to delete account from database.');
+  if (activeUser && (authPatch.displayName || authPatch.photoURL)) {
+    try {
+      await firebaseUpdateProfile(activeUser, authPatch);
+    } catch (e) {
+      console.warn('Firebase Auth updateProfile notice:', e);
     }
   }
+
+  if (activeUser?.uid) {
+    const docPatch: Record<string, any> = {
+      updatedAt: serverTimestamp(),
+      lastSeen: serverTimestamp(),
+    };
+    if (typeof patch.displayName === 'string' && patch.displayName.trim()) {
+      docPatch.displayName = patch.displayName.trim().slice(0, 120);
+    }
+    if (typeof patch.photoURL === 'string') {
+      docPatch.photoURL = patch.photoURL.slice(0, 290000);
+    }
+    if (typeof patch.bio === 'string') {
+      docPatch.bio = patch.bio.slice(0, 600);
+    }
+    await updateDoc(doc(firebaseDb, 'users', activeUser.uid), docPatch);
+  }
+}
+
+export async function deleteUser(user: FirebaseUser): Promise<void> {
+  const activeUser = firebaseAuth.currentUser || user;
+  if (!activeUser?.uid) return;
+  try {
+    await deleteDoc(doc(firebaseDb, 'users', activeUser.uid, 'private', 'info'));
+  } catch {}
+  try {
+    await deleteDoc(doc(firebaseDb, 'users', activeUser.uid));
+  } catch {}
+  await firebaseDeleteUser(activeUser);
   await signOut();
 }
 
-export async function signInWithEmail(email: string, pass: string): Promise<SanctuaryUser> {
-  const user = await restDbClient.login(email, pass);
-  const mapped: SanctuaryUser = {
-    uid: user.uid,
-    email: user.email,
-    displayName: user.displayName,
-    photoURL: user.photoURL || null,
-    role: user.role || 'user',
-    isAnonymous: false,
-    emailVerified: true,
-    isRest: true,
-    getIdToken: async () => restDbClient.getToken(),
-  };
-  localStorage.setItem('sanctuary_local_user', JSON.stringify(mapped));
-  localStorage.setItem('local-session-active', 'true');
-  const stable = readStoredUser() || mapped;
-  emitAuthState(stable);
-  return stable;
-}
-
-export async function signUpWithEmail(email: string, pass: string, displayName?: string): Promise<SanctuaryUser> {
-  const name = (displayName || email.split('@')[0] || 'Sanctuary Pilgrim').trim();
-  const user = await restDbClient.register(email, pass, name);
-  const mapped: SanctuaryUser = {
-    uid: user.uid,
-    email: user.email,
-    displayName: user.displayName,
-    photoURL: user.photoURL || null,
-    role: user.role || 'user',
-    isAnonymous: false,
-    emailVerified: true,
-    isRest: true,
-    getIdToken: async () => restDbClient.getToken(),
-  };
-  localStorage.setItem('sanctuary_local_user', JSON.stringify(mapped));
-  localStorage.setItem('local-session-active', 'true');
-  const stable = readStoredUser() || mapped;
-  emitAuthState(stable);
-  return stable;
-}
-
-export async function signInAnon(): Promise<SanctuaryUser> {
-  try {
-    const res = await apiFetch('/api/db/auth/guest', {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ displayName: 'Spiritual Pilgrim' }),
-    });
-    if (res.ok) {
-      const data = await res.json();
-      if (data?.token && data?.user) {
-        localStorage.setItem('custom-session-token', data.token);
-        localStorage.setItem('custom-user-info', JSON.stringify(data.user));
-        localStorage.setItem('local-session-active', 'true');
-        const guestUser: SanctuaryUser = {
-          uid: data.user.uid,
-          email: null,
-          displayName: data.user.displayName || 'Spiritual Pilgrim',
-          photoURL: data.user.photoURL || null,
-          role: 'user',
-          isAnonymous: true,
-          isRest: true,
-          getIdToken: async () => restDbClient.getToken(),
-        };
-        localStorage.setItem('sanctuary_local_user', JSON.stringify(guestUser));
-        const stable = readStoredUser() || guestUser;
-        emitAuthState(stable);
-        return stable;
-      }
-    }
-  } catch {}
-
-  const fallbackUid = 'guest_' + Math.random().toString(36).substring(2, 11);
-  const guestUser: SanctuaryUser = {
-    uid: fallbackUid,
-    email: null,
-    displayName: 'Spiritual Pilgrim',
-    photoURL: `https://api.dicebear.com/7.x/avataaars/svg?seed=${fallbackUid}`,
-    role: 'user',
-    isAnonymous: true,
-  };
-  localStorage.setItem('sanctuary_local_user', JSON.stringify(guestUser));
-  localStorage.setItem('local-session-active', 'true');
-  const stable = readStoredUser() || guestUser;
-  emitAuthState(stable);
-  return stable;
-}
-
-const DEFAULT_GOOGLE_OAUTH_CLIENT_ID =
-  '202373192560-a4p0pb8l68lnobbqmmudlqkei13e4h97.apps.googleusercontent.com';
-
-export function getGoogleClientId(): string {
-  const envId = (import.meta as any).env?.VITE_GOOGLE_OAUTH_CLIENT_ID;
-  return (typeof envId === 'string' && envId.trim()) ? envId.trim() : DEFAULT_GOOGLE_OAUTH_CLIENT_ID;
-}
-
-let gsiLoadPromise: Promise<void> | null = null;
-
-export function ensureGoogleIdentityLoaded(): Promise<void> {
-  if (typeof window === 'undefined') {
-    return Promise.reject(new Error('Google Sign-In is only available in browser sessions.'));
-  }
-  if ((window as any).google?.accounts?.oauth2 || (window as any).google?.accounts?.id) {
-    return Promise.resolve();
-  }
-  if (gsiLoadPromise) return gsiLoadPromise;
-
-  gsiLoadPromise = new Promise<void>((resolve, reject) => {
-    const existing = document.querySelector('script[src*="accounts.google.com/gsi/client"]') as HTMLScriptElement | null;
-    if (existing) {
-      existing.addEventListener('load', () => resolve(), { once: true });
-      existing.addEventListener('error', () => {
-        gsiLoadPromise = null;
-        reject(new Error('Failed to load Google Sign-In script.'));
-      }, { once: true });
-      return;
-    }
-
-    const script = document.createElement('script');
-    script.src = 'https://accounts.google.com/gsi/client';
-    script.async = true;
-    script.defer = true;
-    const timeout = setTimeout(() => {
-      gsiLoadPromise = null;
-      reject(new Error('Timed out loading Google Sign-In. Please check your internet connection.'));
-    }, 12000);
-    script.onload = () => {
-      clearTimeout(timeout);
-      resolve();
-    };
-    script.onerror = () => {
-      clearTimeout(timeout);
-      gsiLoadPromise = null;
-      reject(new Error('Unable to reach Google Sign-In services.'));
-    };
-    document.head.appendChild(script);
-  });
-
-  return gsiLoadPromise;
-}
-
-function finalizeGoogleUser(user: any): SanctuaryUser {
-  const mapped: SanctuaryUser = {
-    uid: user.uid,
-    email: user.email,
-    displayName: user.displayName,
-    photoURL: user.photoURL || null,
-    role: user.role || 'user',
-    isAnonymous: false,
-    emailVerified: true,
-    isRest: true,
-    getIdToken: async () => restDbClient.getToken(),
-  };
-  localStorage.setItem('sanctuary_local_user', JSON.stringify(mapped));
-  localStorage.setItem('local-session-active', 'true');
-  localStorage.setItem('sanctuary_auth_provider', 'google');
-  const stable = readStoredUser() || mapped;
-  emitAuthState(stable);
-  return stable;
-}
-
-export async function signInWithGoogleIdToken(idToken: string): Promise<SanctuaryUser> {
-  const user = await restDbClient.loginWithGoogle({ idToken });
-  return finalizeGoogleUser(user);
-}
-
-export async function signInWithGoogle(): Promise<SanctuaryUser> {
-  if (typeof window === 'undefined') {
-    throw new Error('Google Sign-In requires a browser context.');
-  }
-  const clientId = getGoogleClientId();
-  await ensureGoogleIdentityLoaded();
-
-  const googleObj = (window as any).google;
-  if (!googleObj?.accounts?.oauth2?.initTokenClient) {
-    throw new Error('Google OAuth popup is unavailable in this browser. Please use Email & Password.');
-  }
-
-  const accessToken = await new Promise<string>((resolve, reject) => {
-    let settled = false;
-    const timer = setTimeout(() => {
-      if (!settled) {
-        settled = true;
-        reject(new Error('Google Sign-In timed out. Please try again.'));
-      }
-    }, 120000);
-
-    try {
-      const tokenClient = googleObj.accounts.oauth2.initTokenClient({
-        client_id: clientId,
-        scope: 'openid email profile',
-        prompt: 'select_account',
-        callback: (resp: any) => {
-          if (settled) return;
-          clearTimeout(timer);
-          settled = true;
-          if (resp?.error) {
-            reject(new Error(resp.error_description || resp.error || 'Google Sign-In failed.'));
-            return;
-          }
-          if (!resp?.access_token) {
-            reject(new Error('No access token returned by Google.'));
-            return;
-          }
-          resolve(resp.access_token);
-        },
-        error_callback: (err: any) => {
-          if (settled) return;
-          clearTimeout(timer);
-          settled = true;
-          if (err?.type === 'popup_closed') {
-            reject(new Error('Google Sign-In popup was closed before completing.'));
-          } else if (err?.type === 'popup_failed_to_open') {
-            reject(new Error('Popup was blocked by your browser. Please allow popups or use Email & Password.'));
-          } else {
-            reject(new Error('Google Sign-In could not be completed on this origin. Please try Email & Password or contact admin.'));
-          }
-        },
-      });
-      tokenClient.requestAccessToken();
-    } catch (e: any) {
-      if (!settled) {
-        clearTimeout(timer);
-        settled = true;
-        reject(new Error(e?.message || 'Unable to launch Google Sign-In.'));
-      }
-    }
-  });
-
-  const user = await restDbClient.loginWithGoogle({ accessToken });
-  return finalizeGoogleUser(user);
-}
-
-export async function sendPasswordReset(_email: string): Promise<void> {
-  throw new Error(
-    'Self-service email reset is not configured for local SQL accounts. Please create a new account or contact an administrator.'
-  );
+export async function completeAuthWithSessionToken(_token: string): Promise<SanctuaryUser | null> {
+  return (firebaseAuth.currentUser as SanctuaryUser) || null;
 }
 
 export async function testConnection(): Promise<boolean> {
-  try {
-    if (typeof window !== 'undefined' && !navigator.onLine) return false;
-    const res = await apiFetch('/api/health', { method: 'GET' });
-    return res.ok;
-  } catch {
-    return false;
-  }
+  return testFirebaseConnection();
 }

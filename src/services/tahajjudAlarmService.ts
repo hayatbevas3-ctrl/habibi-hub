@@ -375,36 +375,61 @@ class TahajjudAlarmManager {
     };
   }
 
+  private getStoredPrayerTimes(): { Maghrib?: string; Fajr?: string } {
+    try {
+      const raw = localStorage.getItem('sanctuary_last_prayer_times');
+      if (raw) {
+        const parsed = JSON.parse(raw);
+        return {
+          Maghrib: parsed?.Maghrib,
+          Fajr: parsed?.Fajr
+        };
+      }
+    } catch {}
+    return {};
+  }
+
   /**
    * Calculate precise alarm trigger date for next Tahajjud
    */
   public getNextAlarmTarget(maghribTimeStr?: string, fajrTimeStr?: string): { targetDate: Date; displayTime: string; label: string } {
     const settings = this.getSettings();
-    const tahajjudInfo = calculateTahajjudTimings(maghribTimeStr || '18:40', fajrTimeStr || '05:15');
-
+    const stored = this.getStoredPrayerTimes();
+    const maghrib = maghribTimeStr || stored.Maghrib || '18:40';
+    const fajr = fajrTimeStr || stored.Fajr || '05:15';
     const now = new Date();
-    const [fH, fM] = (fajrTimeStr || '05:15').split(':').map(Number);
-    const fajrDate = new Date(now);
-    fajrDate.setHours(fH, fM, 0, 0);
-    if (fajrDate <= now) {
-      fajrDate.setDate(fajrDate.getDate() + 1);
-    }
 
-    let targetDate = new Date(tahajjudInfo.startTime);
-    if (targetDate <= now) {
-      targetDate.setDate(targetDate.getDate() + 1);
-    }
+    const computeForNight = (ref: Date) => {
+      const tahajjudInfo = calculateTahajjudTimings(maghrib, fajr, ref);
+      const [rawFH, rawFM] = fajr.split(':').map(Number);
+      const fH = Number.isFinite(rawFH) ? rawFH : 5;
+      const fM = Number.isFinite(rawFM) ? rawFM : 15;
+      const fajrDate = new Date(tahajjudInfo.startTime);
+      fajrDate.setHours(fH, fM, 0, 0);
+      if (fajrDate.getTime() <= tahajjudInfo.startTime.getTime()) {
+        fajrDate.setDate(fajrDate.getDate() + 1);
+      }
 
-    let label = 'Last 1/3 of Night';
-    if (settings.offset === '60_min_before_fajr') {
-      targetDate = new Date(fajrDate.getTime() - 60 * 60 * 1000);
-      label = '60 mins before Fajr';
-    } else if (settings.offset === '45_min_before_fajr') {
-      targetDate = new Date(fajrDate.getTime() - 45 * 60 * 1000);
-      label = '45 mins before Fajr';
-    } else if (settings.offset === '30_min_before_fajr') {
-      targetDate = new Date(fajrDate.getTime() - 30 * 60 * 1000);
-      label = '30 mins before Fajr';
+      let targetDate = new Date(tahajjudInfo.startTime);
+      let label = 'Last 1/3 of Night';
+      if (settings.offset === '60_min_before_fajr') {
+        targetDate = new Date(fajrDate.getTime() - 60 * 60 * 1000);
+        label = '60 mins before Fajr';
+      } else if (settings.offset === '45_min_before_fajr') {
+        targetDate = new Date(fajrDate.getTime() - 45 * 60 * 1000);
+        label = '45 mins before Fajr';
+      } else if (settings.offset === '30_min_before_fajr') {
+        targetDate = new Date(fajrDate.getTime() - 30 * 60 * 1000);
+        label = '30 mins before Fajr';
+      }
+      return { targetDate, label };
+    };
+
+    let { targetDate, label } = computeForNight(now);
+    // Only advance to next night if target is already more than 2 minutes in the past
+    if (targetDate.getTime() < now.getTime() - 120 * 1000) {
+      const tomorrow = new Date(now.getTime() + 24 * 60 * 60 * 1000);
+      ({ targetDate, label } = computeForNight(tomorrow));
     }
 
     const displayTime = targetDate.toLocaleTimeString([], { hour: '2-digit', minute: '2-digit', hour12: true });
@@ -424,18 +449,16 @@ class TahajjudAlarmManager {
       if (!settings.enabled || this.isRinging) return;
 
       const now = new Date();
-      const todayStr = `${now.getFullYear()}-${now.getMonth() + 1}-${now.getDate()}_${now.getHours()}:${now.getMinutes()}`;
-
-      // Prevent triggering multiple times in the same minute
-      if (this.lastTriggeredDateStr === todayStr) return;
-
-      // Check if current hour & minute match alarm target
+      // Check if current time is at or within 120 seconds after alarm target (resists tab throttling)
       const { targetDate, displayTime, label } = this.getNextAlarmTarget();
-      const diffMs = Math.abs(now.getTime() - targetDate.getTime());
+      const targetDayKey = `${targetDate.getFullYear()}-${targetDate.getMonth() + 1}-${targetDate.getDate()}_${targetDate.getHours()}:${targetDate.getMinutes()}`;
 
-      // If within 45 seconds of target alarm time
-      if (diffMs <= 45 * 1000) {
-        this.lastTriggeredDateStr = todayStr;
+      // Prevent triggering multiple times for the same scheduled alarm
+      if (this.lastTriggeredDateStr === targetDayKey) return;
+
+      const deltaMs = now.getTime() - targetDate.getTime();
+      if (deltaMs >= -15 * 1000 && deltaMs <= 120 * 1000) {
+        this.lastTriggeredDateStr = targetDayKey;
         this.triggerAlarm({
           timeStr: displayTime,
           label,

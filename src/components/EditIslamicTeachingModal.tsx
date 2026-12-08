@@ -37,9 +37,7 @@ export default function EditIslamicTeachingModal({
   const [isUploading, setIsUploading] = useState(false);
   const [feedback, setFeedback] = useState<string | null>(null);
 
-  const resolvedAdmin = currentUser || auth.currentUser || (() => {
-    try { return JSON.parse(localStorage.getItem('sanctuary_local_user') || 'null'); } catch { return null; }
-  })();
+  const resolvedAdmin = currentUser || auth.currentUser;
   const isAuthorizedAdmin = AdminConfigService.isAdminUser(resolvedAdmin);
 
   useEffect(() => {

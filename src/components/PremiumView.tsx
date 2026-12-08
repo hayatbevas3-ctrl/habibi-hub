@@ -157,21 +157,12 @@ export default function PremiumView({
           setIsPlayingSound(false);
         }
       } else {
-        const local = localStorage.getItem('sanctuary_local_user');
-        const parsed = local ? JSON.parse(local) : null;
-        const status = trialService.getStatus(parsed);
-        const isActivePaid = status.isPremium || (!!parsed?.isHabibiKing && !status.subscriptionExpired);
-
-        setUser(parsed);
-        setIsSubscribed(isActivePaid);
-        setSubscriptionExpiredNotice(!isActivePaid && status.subscriptionExpired);
-        setCurrentTier(isActivePaid ? (parsed?.subscriptionTier || status.tier || 'standard_monthly') : 'free');
-        if (isActivePaid && parsed?.premiumActivatedAt) {
-          setActivatedAtDate(new Date(parsed.premiumActivatedAt));
-        } else {
-          setActivatedAtDate(null);
-        }
-        if (!isActivePaid && audioRef.current) {
+        setUser(null);
+        setIsSubscribed(false);
+        setSubscriptionExpiredNotice(false);
+        setCurrentTier('free');
+        setActivatedAtDate(null);
+        if (audioRef.current) {
           audioRef.current.pause();
           setIsPlayingSound(false);
         }
@@ -286,9 +277,8 @@ export default function PremiumView({
         const userRef = doc(db, 'users', auth.currentUser.uid);
         await updateDoc(userRef, {
           isPremium: false,
-          isHabibiKing: false,
           subscriptionTier: 'free',
-          cancelledAt: serverTimestamp()
+          updatedAt: serverTimestamp()
         });
       }
 
@@ -299,15 +289,6 @@ export default function PremiumView({
       localStorage.removeItem('sanctuary_premium_started_at');
       localStorage.removeItem('sanctuary_paid_amount');
       localStorage.removeItem('sanctuary_confirmed_payment_sync');
-      const local = localStorage.getItem('sanctuary_local_user');
-      if (local) {
-        const parsed = JSON.parse(local);
-        parsed.isPremium = false;
-        parsed.isHabibiKing = false;
-        parsed.subscriptionTier = 'free';
-        delete parsed.paidAmount;
-        localStorage.setItem('sanctuary_local_user', JSON.stringify(parsed));
-      }
 
       setIsSubscribed(false);
       setCurrentTier('free');
@@ -441,9 +422,9 @@ export default function PremiumView({
           src={kaabaPilgrimageBg}
           alt=""
           aria-hidden="true"
-          className="absolute inset-0 w-full h-full object-cover opacity-15 pointer-events-none"
+          className="absolute inset-0 w-full h-full object-cover opacity-[0.07] dark:opacity-15 pointer-events-none"
         />
-        <div className="absolute inset-0 bg-gradient-to-b from-brand-depth/60 via-[#081b28]/80 to-brand-depth/95 pointer-events-none" />
+        <div className="absolute inset-0 bg-gradient-to-b from-brand-depth/85 via-white/90 to-brand-depth/95 dark:from-brand-depth/60 dark:via-[#081b28]/80 dark:to-brand-depth/95 pointer-events-none" />
 
         <div className="relative z-10 space-y-4">
           <div className="inline-flex items-center gap-2 text-amber-400 text-[11px] font-black uppercase tracking-[0.25em]">
@@ -452,7 +433,7 @@ export default function PremiumView({
           </div>
           
           <h1 className="text-3xl sm:text-4xl md:text-5xl font-black text-white tracking-tighter italic">
-            Elevate Your <span className="bg-gradient-to-r from-amber-300 via-amber-400 to-orange-400 bg-clip-text text-transparent">Spiritual Journey</span>
+            Elevate Your <span className="bg-gradient-to-r from-amber-700 via-orange-600 to-blue-700 dark:from-amber-300 dark:via-amber-400 dark:to-orange-400 bg-clip-text text-transparent">Spiritual Journey</span>
           </h1>
           
           <p className="text-slate-300 max-w-2xl mx-auto text-sm md:text-base font-normal leading-relaxed">
@@ -621,13 +602,13 @@ export default function PremiumView({
               return (
                 <div
                   key={sound.id}
-                  className={`p-4 rounded-3xl bg-gradient-to-br from-brand-sidebar/85 via-[#081b28]/80 to-brand-depth/95 border transition-all space-y-4 relative overflow-hidden shadow-xl ${
+                  className={`card-3d p-4 rounded-3xl bg-gradient-to-br from-brand-sidebar/85 via-[#081b28]/80 to-brand-depth/95 border transition-all space-y-4 relative overflow-hidden shadow-xl ${
                     isPlaying 
                       ? 'border-amber-400/60' 
                       : 'border-white/10 hover:border-white/25'
                   }`}
                 >
-                  <div className="relative h-44 rounded-2xl overflow-hidden group">
+                  <div data-keep-dark="true" className="relative h-44 rounded-2xl overflow-hidden group bg-slate-950">
                     <img 
                       src={sound.coverImage} 
                       alt={sound.name} 
@@ -832,7 +813,7 @@ export default function PremiumView({
             {/* 2. STANDARD ANNUAL TIER ($3.00 USD) */}
             <div 
               onClick={() => setSelectedPlan('standard')}
-              className={`p-6 sm:p-8 rounded-3xl bg-gradient-to-br from-brand-sidebar/90 via-[#081b28]/85 to-brand-depth/95 border transition-all cursor-pointer relative space-y-6 flex flex-col justify-between shadow-xl ${
+              className={`card-3d p-6 sm:p-8 rounded-3xl bg-gradient-to-br from-brand-sidebar/90 via-[#081b28]/85 to-brand-depth/95 border transition-all cursor-pointer relative space-y-6 flex flex-col justify-between shadow-xl ${
                 selectedPlan === 'standard'
                   ? 'border-amber-400/60'
                   : 'border-white/10 opacity-90 hover:opacity-100'
@@ -876,7 +857,7 @@ export default function PremiumView({
                     setSelectedPlan('standard');
                     void redirectToPayTrust('standard', user);
                   }}
-                  className="w-full py-3.5 rounded-xl bg-gradient-to-r from-amber-400 to-amber-500 hover:from-amber-300 hover:to-amber-400 text-brand-depth font-black text-xs uppercase tracking-wider transition-all flex items-center justify-center gap-2 cursor-pointer active:scale-95"
+                  className="btn-3d btn-3d-aurora sheen-3d w-full py-3.5 rounded-xl bg-gradient-to-r from-amber-400 to-amber-500 hover:from-amber-300 hover:to-amber-400 text-brand-depth font-black text-xs uppercase tracking-wider transition-all flex items-center justify-center gap-2 cursor-pointer"
                 >
                   <ExternalLink size={14} />
                   <span>{isSubscribed ? 'Renew $3.00 Standard via PayTrust' : 'Pay $3.00 via PayTrust'}</span>
@@ -888,7 +869,7 @@ export default function PremiumView({
             {/* 3. VIP ALL-ACCESS 365-DAY TIER ($21.00 USD) */}
             <div 
               onClick={() => setSelectedPlan('vip')}
-              className={`p-6 sm:p-8 rounded-3xl bg-gradient-to-br from-amber-500/15 via-[#081b28]/90 to-brand-depth/95 border transition-all cursor-pointer relative space-y-6 flex flex-col justify-between shadow-2xl ${
+              className={`card-3d p-6 sm:p-8 rounded-3xl bg-gradient-to-br from-amber-500/15 via-[#081b28]/90 to-brand-depth/95 border transition-all cursor-pointer relative space-y-6 flex flex-col justify-between shadow-2xl ${
                 selectedPlan === 'vip'
                   ? 'border-amber-400/70'
                   : 'border-amber-500/30 opacity-95 hover:opacity-100'
@@ -933,7 +914,7 @@ export default function PremiumView({
                     setSelectedPlan('vip');
                     void redirectToPayTrust('vip', user);
                   }}
-                  className="w-full py-4 rounded-xl bg-gradient-to-r from-amber-400 via-amber-300 to-orange-500 hover:brightness-110 text-brand-depth font-black text-xs uppercase tracking-widest transition-all flex items-center justify-center gap-2 cursor-pointer"
+                  className="btn-3d btn-3d-aurora sheen-3d w-full py-4 rounded-xl bg-gradient-to-r from-amber-400 via-amber-300 to-orange-500 hover:brightness-110 text-brand-depth font-black text-xs uppercase tracking-widest transition-all flex items-center justify-center gap-2 cursor-pointer"
                 >
                   <ExternalLink size={15} />
                   <span>{isSubscribed && isVipPlanTier(currentTier, user?.paidAmount ?? localStorage.getItem('sanctuary_paid_amount')) ? 'Renew $21.00 VIP via PayTrust' : 'Pay $21.00 via PayTrust'}</span>

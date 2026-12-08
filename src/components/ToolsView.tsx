@@ -33,6 +33,7 @@ import InteractiveTasbihBeads from './InteractiveTasbihBeads.tsx';
 import AddCustomSupplicationModal from './AddCustomSupplicationModal.tsx';
 import { Plus, Trash2 } from 'lucide-react';
 import { getOsmPinUrl } from '../lib/openStreetMap.tsx';
+import { resolveCurrentLocation } from '../services/geolocationService.ts';
 
 interface Mosque {
   name: string;
@@ -361,18 +362,25 @@ export default function ToolsView({
   };
 
   useEffect(() => {
-    // Get Location for Qibla & Mosques
-    if ("geolocation" in navigator) {
-      navigator.geolocation.getCurrentPosition((pos) => {
-        const coords = { lat: pos.coords.latitude, lng: pos.coords.longitude };
-        setLocation(coords);
-        fetchNearbyMosques(coords.lat, coords.lng);
-      }, (err) => {
-        console.error("Location error:", err);
-        const defaultCoords = { lat: 21.4225, lng: 39.8262 }; // Makkah
-        setLocation(defaultCoords);
+    let active = true;
+    resolveCurrentLocation({ timeoutMs: 8500, allowCachedFallback: true, allowIpFallback: true })
+      .then((coords) => {
+        if (!active) return;
+        if (coords) {
+          setLocation({ lat: coords.lat, lng: coords.lng });
+          fetchNearbyMosques(coords.lat, coords.lng);
+        } else {
+          const defaultCoords = { lat: 21.4225, lng: 39.8262 }; // Makkah
+          setLocation(defaultCoords);
+        }
+      })
+      .catch(() => {
+        if (!active) return;
+        setLocation({ lat: 21.4225, lng: 39.8262 });
       });
-    }
+    return () => {
+      active = false;
+    };
   }, []);
 
   // Audio Context for Click Sound
@@ -466,7 +474,6 @@ export default function ToolsView({
 
   const requestNotificationPermission = async () => {
     if (!('Notification' in window)) {
-      alert("This browser does not support desktop notifications");
       return;
     }
     

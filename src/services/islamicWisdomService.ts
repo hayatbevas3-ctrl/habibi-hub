@@ -16,7 +16,7 @@ import {
   arrayRemove,
   db
 } from '../lib/sanctuaryStore.ts';
-import { auth } from '../lib/sanctuaryAuth.ts';
+import { auth, onAuthStateChanged } from '../lib/sanctuaryAuth.ts';
 import { handleFirestoreError, OperationType } from '../lib/utils.ts';
 import { AdminConfigService } from './adminConfigService.ts';
 
@@ -358,104 +358,104 @@ export class IslamicWisdomService {
     const local = this.getLocalTeachings();
     callback(local);
 
-    try {
-      const colRef = collection(db, 'islamic_teachings');
-      const unsubscribe = onSnapshot(colRef, (snapshot) => {
-        const deletedIds = this.getDeletedTeachingIds();
-        const firestoreList: IslamicTeachingItem[] = [];
-        const seenIds = new Set<string>();
+    let unsubscribe: (() => void) | null = null;
+    const unsubAuth = onAuthStateChanged(auth, (fbUser) => {
+      if (unsubscribe) {
+        unsubscribe();
+        unsubscribe = null;
+      }
+      if (!fbUser) return;
+      try {
+        const colRef = collection(db, 'islamic_teachings');
+        unsubscribe = onSnapshot(colRef, (snapshot) => {
+          const deletedIds = this.getDeletedTeachingIds();
+          const firestoreList: IslamicTeachingItem[] = [];
+          const seenIds = new Set<string>();
 
-        snapshot.forEach((docSnap) => {
-          if (deletedIds.has(docSnap.id)) return;
-          const data = docSnap.data();
-          const teachingId = docSnap.id;
-          seenIds.add(teachingId);
+          snapshot.forEach((docSnap) => {
+            if (deletedIds.has(docSnap.id)) return;
+            const data = docSnap.data();
+            const teachingId = docSnap.id;
+            seenIds.add(teachingId);
 
-          let parsedCreatedAt = new Date().toISOString();
-          if (data.createdAt) {
-            if (typeof data.createdAt === 'string') {
-              parsedCreatedAt = data.createdAt;
-            } else if (data.createdAt.toDate) {
-              parsedCreatedAt = data.createdAt.toDate().toISOString();
+            let parsedCreatedAt = new Date().toISOString();
+            if (data.createdAt) {
+              if (typeof data.createdAt === 'string') {
+                parsedCreatedAt = data.createdAt;
+              } else if (data.createdAt.toDate) {
+                parsedCreatedAt = data.createdAt.toDate().toISOString();
+              }
             }
-          }
 
-          const likedBy = Array.isArray(data.likedBy) ? data.likedBy : [];
-          const recentLikers: TeachingLikerPreview[] = Array.isArray(data.recentLikers)
-            ? data.recentLikers.filter((l: any) => l && typeof l.uid === 'string')
-            : [];
-          firestoreList.push({
-            id: teachingId,
-            title: data.title || 'Sacred Islamic Teaching',
-            imageUrl: data.imageUrl || 'https://images.unsplash.com/photo-1542810634-71277d95dcbb?auto=format&fit=crop&q=80&w=1000',
-            category: data.category || 'spirituality',
-            categoryLabel: data.categoryLabel || this.getCategoryLabel(data.category || 'spirituality'),
-            arabicText: data.arabicText || data.arabic || '',
-            arabic: data.arabicText || data.arabic || '',
-            content: data.content || '',
-            scholarOrSource: data.scholarOrSource || data.scholar || 'Islamic Classical Tradition',
-            scholar: data.scholarOrSource || data.scholar || 'Islamic Classical Tradition',
-            featured: !!data.featured,
-            isVisible: data.isVisible !== false,
-            likes: Math.max(Number(data.likesCount || data.likes || 0), likedBy.length),
-            likedBy,
-            recentLikers,
-            sharesCount: Number(data.sharesCount || data.shares || 0),
-            commentsCount: Number(data.commentsCount || 0),
-            views: data.views || 0,
-            createdAt: parsedCreatedAt,
-            addedBy: data.addedBy || 'Admin'
+            const likedBy = Array.isArray(data.likedBy) ? data.likedBy : [];
+            const recentLikers: TeachingLikerPreview[] = Array.isArray(data.recentLikers)
+              ? data.recentLikers.filter((l: any) => l && typeof l.uid === 'string')
+              : [];
+            firestoreList.push({
+              id: teachingId,
+              title: data.title || 'Sacred Islamic Teaching',
+              imageUrl: data.imageUrl || 'https://images.unsplash.com/photo-1542810634-71277d95dcbb?auto=format&fit=crop&q=80&w=1000',
+              category: data.category || 'spirituality',
+              categoryLabel: data.categoryLabel || this.getCategoryLabel(data.category || 'spirituality'),
+              arabicText: data.arabicText || data.arabic || '',
+              arabic: data.arabicText || data.arabic || '',
+              content: data.content || '',
+              scholarOrSource: data.scholarOrSource || data.scholar || 'Islamic Classical Tradition',
+              scholar: data.scholarOrSource || data.scholar || 'Islamic Classical Tradition',
+              featured: !!data.featured,
+              isVisible: data.isVisible !== false,
+              likes: Math.max(Number(data.likesCount || data.likes || 0), likedBy.length),
+              likedBy,
+              recentLikers,
+              sharesCount: Number(data.sharesCount || data.shares || 0),
+              commentsCount: Number(data.commentsCount || 0),
+              views: data.views || 0,
+              createdAt: parsedCreatedAt,
+              addedBy: data.addedBy || 'Admin'
+            });
           });
+
+          const defaultsToAdd = DEFAULT_ISLAMIC_TEACHINGS.filter(
+            def => !deletedIds.has(def.id) && !seenIds.has(def.id)
+          );
+
+          const combined = [...firestoreList, ...defaultsToAdd];
+
+          combined.sort((a, b) => {
+            if (a.featured && !b.featured) return -1;
+            if (!a.featured && b.featured) return 1;
+            const timeA = new Date(a.createdAt || 0).getTime();
+            const timeB = new Date(b.createdAt || 0).getTime();
+            return timeB - timeA;
+          });
+
+          this.saveLocalTeachings(combined);
+          callback(combined);
+
+          try {
+            window.dispatchEvent(new CustomEvent('sanctuary_teachings_synced', {
+              detail: { count: combined.length }
+            }));
+          } catch (e) {}
+        }, (error) => {
+          console.warn("Firestore islamic_teachings subscription fallback:", error);
+          callback(this.getLocalTeachings());
         });
+      } catch (e) {
+        console.warn("Error setting up islamic_teachings listener:", e);
+      }
+    });
 
-        // Merge built-in defaults that haven't been deleted or overridden
-        const defaultsToAdd = DEFAULT_ISLAMIC_TEACHINGS.filter(
-          def => !deletedIds.has(def.id) && !seenIds.has(def.id)
-        );
-
-        const combined = [...firestoreList, ...defaultsToAdd];
-
-        // Sort by featured first, then by creation date
-        combined.sort((a, b) => {
-          if (a.featured && !b.featured) return -1;
-          if (!a.featured && b.featured) return 1;
-          const timeA = new Date(a.createdAt || 0).getTime();
-          const timeB = new Date(b.createdAt || 0).getTime();
-          return timeB - timeA;
-        });
-
-        this.saveLocalTeachings(combined);
-        callback(combined);
-
-        // Also broadcast window event for multi-tab/sub-component reactivity
-        try {
-          window.dispatchEvent(new CustomEvent('sanctuary_teachings_synced', {
-            detail: { count: combined.length }
-          }));
-        } catch (e) {}
-      }, (error) => {
-        console.warn("Firestore islamic_teachings subscription fallback:", error);
-        callback(this.getLocalTeachings());
-      });
-
-      return unsubscribe;
-    } catch (e) {
-      console.warn("Error setting up islamic_teachings listener:", e);
-      return () => {};
-    }
+    return () => {
+      if (unsubscribe) unsubscribe();
+      unsubAuth();
+    };
   }
 
   private static isCallerAdmin(): boolean {
     if (auth.currentUser && AdminConfigService.isAdminUser(auth.currentUser)) {
       return true;
     }
-    try {
-      const cachedRaw = localStorage.getItem('sanctuary_local_user');
-      if (cachedRaw) {
-        const cached = JSON.parse(cachedRaw);
-        if (cached && AdminConfigService.isAdminUser(cached)) return true;
-      }
-    } catch {}
     return false;
   }
 
@@ -925,44 +925,52 @@ export class IslamicWisdomService {
     callback(initialLocal);
 
     let unsub: (() => void) | null = null;
-    try {
-      const q = query(collection(db, 'islamic_teachings', teachingId, 'comments'), orderBy('createdAt', 'asc'));
-      unsub = onSnapshot(q, (snapshot) => {
-        const remoteList: WisdomComment[] = [];
-        snapshot.forEach((docSnap) => {
-          const d = docSnap.data();
-          remoteList.push({
-            id: docSnap.id,
-            teachingId,
-            userId: d.userId || 'seeker',
-            userName: d.userName || 'Sanctuary Seeker',
-            userAvatar: d.userAvatar || undefined,
-            userRole: d.userRole || undefined,
-            text: d.text || '',
-            parentCommentId: d.parentCommentId || undefined,
-            replyToUser: d.replyToUser || undefined,
-            likesCount: Number(d.likesCount || 0),
-            likedBy: Array.isArray(d.likedBy) ? d.likedBy : [],
-            createdAt: d.createdAt?.toDate ? d.createdAt.toDate().toISOString() : (d.createdAt || new Date().toISOString())
+    const unsubAuth = onAuthStateChanged(auth, (fbUser) => {
+      if (unsub) {
+        unsub();
+        unsub = null;
+      }
+      if (!fbUser) return;
+      try {
+        const q = query(collection(db, 'islamic_teachings', teachingId, 'comments'), orderBy('createdAt', 'asc'));
+        unsub = onSnapshot(q, (snapshot) => {
+          const remoteList: WisdomComment[] = [];
+          snapshot.forEach((docSnap) => {
+            const d = docSnap.data();
+            remoteList.push({
+              id: docSnap.id,
+              teachingId,
+              userId: d.userId || 'seeker',
+              userName: d.userName || 'Sanctuary Seeker',
+              userAvatar: d.userAvatar || undefined,
+              userRole: d.userRole || undefined,
+              text: d.text || '',
+              parentCommentId: d.parentCommentId || undefined,
+              replyToUser: d.replyToUser || undefined,
+              likesCount: Number(d.likesCount || 0),
+              likedBy: Array.isArray(d.likedBy) ? d.likedBy : [],
+              createdAt: d.createdAt?.toDate ? d.createdAt.toDate().toISOString() : (d.createdAt || new Date().toISOString())
+            });
           });
+          const mergedMap = new Map<string, WisdomComment>();
+          this.getLocalComments(teachingId).forEach(c => mergedMap.set(c.id, c));
+          remoteList.forEach(c => mergedMap.set(c.id, c));
+          const merged = Array.from(mergedMap.values()).sort(
+            (a, b) => (Date.parse(a.createdAt) || 0) - (Date.parse(b.createdAt) || 0)
+          );
+          this.saveLocalComments(teachingId, merged);
+          callback(merged);
+        }, () => {
+          callback(this.getLocalComments(teachingId));
         });
-        const mergedMap = new Map<string, WisdomComment>();
-        this.getLocalComments(teachingId).forEach(c => mergedMap.set(c.id, c));
-        remoteList.forEach(c => mergedMap.set(c.id, c));
-        const merged = Array.from(mergedMap.values()).sort(
-          (a, b) => (Date.parse(a.createdAt) || 0) - (Date.parse(b.createdAt) || 0)
-        );
-        this.saveLocalComments(teachingId, merged);
-        callback(merged);
-      }, () => {
-        callback(this.getLocalComments(teachingId));
-      });
-    } catch {
-      callback(initialLocal);
-    }
+      } catch {
+        callback(initialLocal);
+      }
+    });
 
     return () => {
       if (unsub) unsub();
+      unsubAuth();
     };
   }
 
@@ -1001,10 +1009,10 @@ export class IslamicWisdomService {
       try {
         await setDoc(doc(db, 'islamic_teachings', teachingId, 'comments', commentId), {
           teachingId,
-          userId: uid,
+          userId: auth.currentUser.uid,
           userName,
-          userAvatar: userAvatar || null,
-          userRole: commentObj.userRole || null,
+          ...(userAvatar ? { userAvatar } : {}),
+          ...(commentObj.userRole ? { userRole: commentObj.userRole } : {}),
           text: commentObj.text,
           ...(payload.parentCommentId ? { parentCommentId: payload.parentCommentId } : {}),
           ...(payload.replyToUser ? { replyToUser: payload.replyToUser } : {}),

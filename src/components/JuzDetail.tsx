@@ -1,5 +1,5 @@
 import { useState, useEffect, useRef } from 'react';
-import { RECITERS, TRANSLATIONS, SURAH_LIST, getAyahAudioUrl } from '../constants.ts';
+import { RECITERS, TRANSLATIONS, SURAH_LIST, getAyahAudioUrl, getAyahAudioFallbackUrls } from '../constants.ts';
 import { Ayah } from '../types.ts';
 import { 
   ChevronLeft, 
@@ -219,7 +219,8 @@ export default function JuzDetail({
         surahEnglishName: a.surahName || sInfo?.englishName || '',
         textArabic: a.text,
         textTranslation: a.translation,
-        audioUrl: a.audioBlob ? URL.createObjectURL(a.audioBlob) : getAudioStreamUrl(a.audio)
+        audioUrl: a.audioBlob ? URL.createObjectURL(a.audioBlob) : getAudioStreamUrl(a.audio),
+        fallbackUrls: a.audioBlob ? undefined : getAyahAudioFallbackUrls(selectedReciter, sNum, a.numberInSurah, a.number)
       };
     });
 
@@ -249,15 +250,22 @@ export default function JuzDetail({
       const updatedAyahs = [...ayahs];
       for (let i = 0; i < updatedAyahs.length; i++) {
         const ayah = updatedAyahs[i];
-        if (ayah.audio && !ayah.audioBlob) {
-          try {
-            const streamUrl = getAudioStreamUrl(ayah.audio);
-            const res = await fetch(streamUrl);
-            if (!res.ok) throw new Error("Audio download failed");
-            const blob = await res.blob();
-            updatedAyahs[i] = { ...ayah, audioBlob: blob };
-          } catch (e) {
-            console.warn(`Failed to cache ayah ${ayah.number}`, e);
+        const sNum = ayah?.surah?.number || 1;
+        if (!ayah.audioBlob) {
+          const candidates = Array.from(new Set([
+            ...(ayah.audio ? [ayah.audio] : []),
+            ...getAyahAudioFallbackUrls(selectedReciter, sNum, ayah.numberInSurah, ayah.number)
+          ]));
+          for (const candidate of candidates) {
+            try {
+              const streamUrl = getAudioStreamUrl(candidate);
+              const res = await fetch(streamUrl);
+              if (res.ok) {
+                const blob = await res.blob();
+                updatedAyahs[i] = { ...ayah, audio: candidate, audioBlob: blob };
+                break;
+              }
+            } catch {}
           }
         }
         setDownloadProgress(Math.round(((i + 1) / updatedAyahs.length) * 100));

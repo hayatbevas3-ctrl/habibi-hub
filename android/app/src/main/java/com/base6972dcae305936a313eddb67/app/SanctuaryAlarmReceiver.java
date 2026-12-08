@@ -15,6 +15,7 @@ import android.os.Build;
 import android.os.PowerManager;
 
 import androidx.core.app.NotificationCompat;
+import androidx.core.content.ContextCompat;
 
 import org.json.JSONArray;
 import org.json.JSONObject;
@@ -37,6 +38,7 @@ public class SanctuaryAlarmReceiver extends BroadcastReceiver {
     public static final String EXTRA_PRAYER_NAME = "sanctuary_prayer_name";
     public static final String EXTRA_PRAYER_TIME = "sanctuary_prayer_time";
     public static final String EXTRA_IS_EXACT_ADHAN = "sanctuary_is_exact_adhan";
+    public static final String EXTRA_ADHAN_URL = "sanctuary_adhan_url";
 
     public static String normalizeChannelId(String rawChannelId) {
         if (rawChannelId == null || rawChannelId.trim().isEmpty()) {
@@ -54,9 +56,16 @@ public class SanctuaryAlarmReceiver extends BroadcastReceiver {
             case "whitedays":
                 return "whitedays_v2";
             case "adhkar":
+            case "hadith":
                 return "adhkar_v2";
             case "community":
+            case "feed":
+            case "market":
                 return "community_v2";
+            case "system":
+            case "updates":
+            case "rewards":
+                return "system_v2";
             case "prayer":
             default:
                 return "prayer_v2";
@@ -92,6 +101,7 @@ public class SanctuaryAlarmReceiver extends BroadcastReceiver {
         ensureChannel(context, "whitedays_v2");
         ensureChannel(context, "ramadan_v2");
         ensureChannel(context, "community_v2");
+        ensureChannel(context, "system_v2");
     }
 
     @Override
@@ -117,6 +127,7 @@ public class SanctuaryAlarmReceiver extends BroadcastReceiver {
             String prayerName = intent.getStringExtra(EXTRA_PRAYER_NAME);
             String prayerTime = intent.getStringExtra(EXTRA_PRAYER_TIME);
             boolean isExactAdhan = intent.getBooleanExtra(EXTRA_IS_EXACT_ADHAN, false);
+            String adhanUrl = intent.getStringExtra(EXTRA_ADHAN_URL);
 
             if (title == null || title.trim().isEmpty()) {
                 title = "Habibi Sanctuary Reminder";
@@ -126,6 +137,28 @@ public class SanctuaryAlarmReceiver extends BroadcastReceiver {
             }
 
             ensureChannel(context, channelId);
+
+            if (isExactAdhan || "tahajjud_v2".equals(channelId)) {
+                try {
+                    Intent serviceIntent = new Intent(context, SanctuaryAdhanService.class);
+                    serviceIntent.setAction(SanctuaryAdhanService.ACTION_PLAY_ADHAN);
+                    serviceIntent.putExtra(EXTRA_TITLE, title);
+                    serviceIntent.putExtra(EXTRA_BODY, body);
+                    serviceIntent.putExtra(EXTRA_CHANNEL_ID, channelId);
+                    serviceIntent.putExtra(EXTRA_ACTION_URL, actionUrl);
+                    serviceIntent.putExtra(EXTRA_PRAYER_NAME, prayerName);
+                    serviceIntent.putExtra(EXTRA_PRAYER_TIME, prayerTime);
+                    serviceIntent.putExtra(EXTRA_IS_EXACT_ADHAN, isExactAdhan);
+                    serviceIntent.putExtra(EXTRA_ADHAN_URL, adhanUrl);
+                    ContextCompat.startForegroundService(context, serviceIntent);
+                    if (alarmKey != null && !alarmKey.isEmpty()) {
+                        removeAlarmFromPrefs(context, alarmKey);
+                    }
+                    return;
+                } catch (Exception fgErr) {
+                    android.util.Log.w("SanctuaryAlarmReceiver", "Foreground Adhan service unavailable in background; falling back to high-priority notification.", fgErr);
+                }
+            }
 
             Intent launchIntent = new Intent(context, MainActivity.class);
             launchIntent.setFlags(Intent.FLAG_ACTIVITY_NEW_TASK | Intent.FLAG_ACTIVITY_CLEAR_TOP | Intent.FLAG_ACTIVITY_SINGLE_TOP);
@@ -312,6 +345,7 @@ public class SanctuaryAlarmReceiver extends BroadcastReceiver {
         intent.putExtra(EXTRA_PRAYER_NAME, item.optString("prayerName", ""));
         intent.putExtra(EXTRA_PRAYER_TIME, item.optString("prayerTime", ""));
         intent.putExtra(EXTRA_IS_EXACT_ADHAN, item.optBoolean("isExactPrayerAdhan", false));
+        intent.putExtra(EXTRA_ADHAN_URL, item.optString("adhanUrl", ""));
 
         PendingIntent pi = PendingIntent.getBroadcast(
             context,
@@ -406,6 +440,10 @@ public class SanctuaryAlarmReceiver extends BroadcastReceiver {
             case "community_v2":
                 name = "Sanctuary Community";
                 desc = "Announcements, NoorTalk replies, and community updates";
+                break;
+            case "system_v2":
+                name = "Sanctuary Updates & Rewards";
+                desc = "Daily Hasanat rewards, subscription reminders, and system alerts";
                 break;
             default:
                 name = "Prayer & Adhan Alarms";

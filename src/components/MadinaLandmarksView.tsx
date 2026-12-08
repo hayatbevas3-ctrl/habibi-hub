@@ -1,5 +1,4 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import L from 'leaflet';
 import {
   BookOpen,
   Check,
@@ -22,13 +21,19 @@ import {
 } from 'lucide-react';
 import {
   OpenStreetMapView,
+  OsmMapController,
   OsmMapStyle,
   OsmMarkerItem,
   OsmPolylineItem,
+  OsmPopupOpenEvent,
   escapeOsmHtml,
-  getNativeGeoUri,
   getOsmDirectionsUrl,
 } from '../lib/openStreetMap.tsx';
+import { NativeAudioBridge } from '../services/nativeAudioService.ts';
+import {
+  openMapDirectionsOrPin,
+  resolveCurrentLocation,
+} from '../services/geolocationService.ts';
 import {
   MADINAH_ISLAMIC_SITES,
   MADINAH_SITE_CATEGORY_META,
@@ -73,8 +78,8 @@ export default function MadinaLandmarksView({
   incrementDua,
   compactMode = false,
 }: MadinaLandmarksViewProps) {
-  const leafletMapRef = useRef<L.Map | null>(null);
-  const [mapInstance, setMapInstance] = useState<L.Map | null>(null);
+  const leafletMapRef = useRef<OsmMapController | null>(null);
+  const [mapInstance, setMapInstance] = useState<OsmMapController | null>(null);
 
   const [selectedCategory, setSelectedCategory] = useState<SiteFilter>('all');
   const [searchQuery, setSearchQuery] = useState('');
@@ -193,12 +198,12 @@ export default function MadinaLandmarksView({
     [visitedIds, addHasanat, incrementDua]
   );
 
-  // Wire interactive buttons inside Leaflet popups so popup buttons work directly
+  // Wire interactive buttons inside MapLibre popups so popup buttons work directly
   useEffect(() => {
     const map = mapInstance || leafletMapRef.current;
     if (!map) return;
 
-    const handlePopupOpen = (e: L.PopupEvent) => {
+    const handlePopupOpen = (e: OsmPopupOpenEvent) => {
       const popupEl = e.popup.getElement();
       if (!popupEl) return;
 
@@ -238,29 +243,27 @@ export default function MadinaLandmarksView({
     };
   }, [mapInstance, handleCopyDua, handleMarkVisitedAndRecite]);
 
-  const detectGpsLocation = () => {
-    if (!navigator.geolocation) {
-      setGpsStatus('Geolocation unavailable — measuring walking times from Al-Masjid An-Nabawi.');
-      return;
-    }
+  const detectGpsLocation = async () => {
     setLoadingGps(true);
     setGpsStatus('Detecting your GPS coordinates...');
-    navigator.geolocation.getCurrentPosition(
-      (pos) => {
-        const coords = { lat: pos.coords.latitude, lng: pos.coords.longitude };
-        setUserGps(coords);
-        setLoadingGps(false);
-        const distToNabawi = haversineDistanceKm(coords.lat, coords.lng, MADINAH_CENTER.lat, MADINAH_CENTER.lng);
-        setGpsStatus(
-          `GPS active (${coords.lat.toFixed(4)}, ${coords.lng.toFixed(4)}) · ${formatDistanceShort(distToNabawi)} from Al-Masjid An-Nabawi`
-        );
-      },
-      () => {
-        setLoadingGps(false);
-        setGpsStatus('Location declined — measuring distances from Al-Masjid An-Nabawi.');
-      },
-      { timeout: 9000, enableHighAccuracy: true }
-    );
+    const resolved = await resolveCurrentLocation({
+      timeoutMs: 9000,
+      allowCachedFallback: true,
+      allowIpFallback: true,
+      promptPermissionIfNeeded: true,
+    });
+    if (resolved) {
+      const coords = { lat: resolved.lat, lng: resolved.lng };
+      setUserGps(coords);
+      setLoadingGps(false);
+      const distToNabawi = haversineDistanceKm(coords.lat, coords.lng, MADINAH_CENTER.lat, MADINAH_CENTER.lng);
+      setGpsStatus(
+        `GPS active (${coords.lat.toFixed(4)}, ${coords.lng.toFixed(4)}) · ${formatDistanceShort(distToNabawi)} from Al-Masjid An-Nabawi`
+      );
+      return;
+    }
+    setLoadingGps(false);
+    setGpsStatus('Location unavailable — measuring distances from Al-Masjid An-Nabawi.');
   };
 
   const osmPolylines = useMemo<OsmPolylineItem[]>(() => {
@@ -291,7 +294,7 @@ export default function MadinaLandmarksView({
         title: 'Your GPS Position',
         iconSize: [20, 20],
         zIndexOffset: 750,
-        html: `<div style="width:18px;height:18px;background:#3b82f6;border:3px solid #ffffff;border-radius:50%;box-shadow:0 0 0 8px rgba(59,130,246,0.28);"></div>`,
+        html: `<div style="width:18px;height:18px;background:#2563eb;border:3px solid #bae6fd;border-radius:50%;box-shadow:0 0 0 8px rgba(59,130,246,0.28);"></div>`,
         popupHtml: `<div style="padding:4px 2px;color:#0f172a;font-size:12px;"><strong>Your GPS Location</strong><br/><span style="color:#475569;font-size:11px;">${userGps.lat.toFixed(4)}, ${userGps.lng.toFixed(4)}</span></div>`,
       });
     }
@@ -309,7 +312,7 @@ export default function MadinaLandmarksView({
         iconSize: [isActiveAmenity ? 32 : 26, isActiveAmenity ? 32 : 26],
         zIndexOffset: isActiveAmenity ? 650 : 10,
         popupMaxWidth: 270,
-        html: `<div style="width:${isActiveAmenity ? 32 : 26}px;height:${isActiveAmenity ? 32 : 26}px;background:${meta.color};opacity:0.92;border:${isActiveAmenity ? '2.5px solid #ffffff' : '1.5px solid rgba(255,255,255,0.85)'};border-radius:9px;box-shadow:0 3px 10px rgba(0,0,0,0.35);display:flex;align-items:center;justify-content:center;font-size:${isActiveAmenity ? 15 : 12}px;cursor:pointer;">${meta.emoji}</div>`,
+        html: `<div style="width:${isActiveAmenity ? 32 : 26}px;height:${isActiveAmenity ? 32 : 26}px;background:${meta.color};opacity:0.92;border:${isActiveAmenity ? '2.5px solid #bae6fd' : '1.5px solid rgba(186,230,253,0.85)'};border-radius:9px;box-shadow:0 3px 10px rgba(0,0,0,0.35);display:flex;align-items:center;justify-content:center;font-size:${isActiveAmenity ? 15 : 12}px;cursor:pointer;">${meta.emoji}</div>`,
         popupHtml: `
           <div style="color:#0f172a;font-family:inherit;">
             <div style="font-size:10px;font-weight:700;text-transform:uppercase;color:#475569;margin-bottom:2px;">
@@ -321,7 +324,7 @@ export default function MadinaLandmarksView({
             ${item.arabicName ? `<div dir="rtl" style="font-size:12px;color:#047857;font-weight:700;margin-bottom:4px;">${escapeOsmHtml(item.arabicName)}</div>` : ''}
             <div style="font-size:11px;color:#475569;margin-bottom:4px;">${escapeOsmHtml(item.address)}</div>
             <div style="font-size:11px;font-weight:700;color:#047857;margin-bottom:6px;">${formatDistanceShort(item.distanceKm)} (~${item.walkingMinutes} min walk)</div>
-            <a href="${dirUrl}" target="_blank" rel="noopener noreferrer" style="display:block;text-align:center;background:#0f172a;color:#ffffff;font-weight:700;padding:6px 10px;border-radius:8px;font-size:11px;text-decoration:none;">
+            <a href="${dirUrl}" target="_blank" rel="noopener noreferrer" style="display:block;text-align:center;background:#0f172a;color:#bae6fd;font-weight:700;padding:6px 10px;border-radius:8px;font-size:11px;text-decoration:none;">
               OpenStreetMap Route
             </a>
           </div>
@@ -358,7 +361,7 @@ export default function MadinaLandmarksView({
         iconSize: [size, size],
         zIndexOffset: isSelected ? 1000 : 220,
         popupMaxWidth: 320,
-        html: `<div style="position:relative;width:${size}px;height:${size}px;background:${meta.color};border:${isSelected ? '3px solid #ffffff' : '2px solid rgba(255,255,255,0.92)'};border-radius:50%;box-shadow:${isSelected ? '0 0 0 6px rgba(212,175,55,0.35), 0 6px 18px rgba(0,0,0,0.5)' : '0 4px 12px rgba(0,0,0,0.42)'};display:flex;align-items:center;justify-content:center;font-size:${isSelected ? 21 : 17}px;cursor:pointer;">${meta.emoji}${isVisited ? '<span style="position:absolute;top:-3px;right:-3px;width:13px;height:13px;background:#10b981;border:2px solid #ffffff;border-radius:50%;"></span>' : ''}</div>`,
+        html: `<div style="position:relative;width:${size}px;height:${size}px;background:${meta.color};border:${isSelected ? '3px solid #bae6fd' : '2px solid rgba(186,230,253,0.92)'};border-radius:50%;box-shadow:${isSelected ? '0 0 0 6px rgba(212,175,55,0.35), 0 6px 18px rgba(0,0,0,0.5)' : '0 4px 12px rgba(0,0,0,0.42)'};display:flex;align-items:center;justify-content:center;font-size:${isSelected ? 21 : 17}px;cursor:pointer;">${meta.emoji}${isVisited ? '<span style="position:absolute;top:-3px;right:-3px;width:13px;height:13px;background:#10b981;border:2px solid #bae6fd;border-radius:50%;"></span>' : ''}</div>`,
         popupHtml: `
           <div style="color:#0f172a;font-family:inherit;min-width:240px;">
             <div style="font-size:10px;font-weight:800;text-transform:uppercase;letter-spacing:0.06em;color:#047857;margin-bottom:2px;">
@@ -391,13 +394,13 @@ export default function MadinaLandmarksView({
               📍 ${formatDistanceShort(distKm)} (~${walkMins} min walk)
             </div>
             <div style="display:flex;gap:6px;flex-wrap:wrap;">
-              <button type="button" data-madina-pray="${escapeOsmHtml(site.id)}" style="flex:1;background:#059669;color:#ffffff;font-weight:700;padding:6px 8px;border:none;border-radius:8px;font-size:10.5px;cursor:pointer;">
+              <button type="button" data-madina-pray="${escapeOsmHtml(site.id)}" style="flex:1;background:#059669;color:#bae6fd;font-weight:700;padding:6px 8px;border:none;border-radius:8px;font-size:10.5px;cursor:pointer;">
                 ${isVisited ? 'Recite Again (+5)' : 'Log Ziyarah (+10)'}
               </button>
               <button type="button" data-madina-copy="${escapeOsmHtml(site.id)}" style="background:#e2e8f0;color:#0f172a;font-weight:700;padding:6px 8px;border:none;border-radius:8px;font-size:10.5px;cursor:pointer;">
                 Copy Dua
               </button>
-              <a href="${dirUrl}" target="_blank" rel="noopener noreferrer" style="flex-basis:100%;text-align:center;background:#0f172a;color:#ffffff;font-weight:700;padding:6px 8px;border-radius:8px;font-size:10.5px;text-decoration:none;">
+              <a href="${dirUrl}" target="_blank" rel="noopener noreferrer" style="flex-basis:100%;text-align:center;background:#0f172a;color:#bae6fd;font-weight:700;padding:6px 8px;border-radius:8px;font-size:10.5px;text-decoration:none;">
                 OpenStreetMap Route
               </a>
             </div>
@@ -455,7 +458,7 @@ export default function MadinaLandmarksView({
             Madina Landmarks &amp; Sacred Ziyarah
           </h2>
           <p className="text-xs sm:text-sm text-slate-300 max-w-2xl leading-relaxed">
-            Explore significant Islamic sites across Madinah on an interactive Stadia / OpenStreetMap view—complete with historical context, authentic prophetic Duas, and nearby hotels, dining, medical clinics, and transit.
+            Explore significant Islamic sites across Madinah on an interactive MapLibre Native / OpenStreetMap view—complete with historical context, authentic prophetic Duas, and nearby hotels, dining, medical clinics, and transit.
           </p>
           <p className="text-[11px] text-slate-400 font-medium">{gpsStatus}</p>
         </div>
@@ -535,7 +538,7 @@ export default function MadinaLandmarksView({
             onClick={() => setSelectedCategory('all')}
             className={`min-h-[38px] px-3.5 py-1.5 rounded-xl text-xs font-bold border transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
               selectedCategory === 'all'
-                ? 'bg-brand-primary text-brand-depth border-brand-primary'
+                ? 'bg-brand-primary text-on-primary border-brand-primary'
                 : 'bg-white/5 text-slate-300 border-white/10 hover:bg-white/10'
             }`}
           >
@@ -551,7 +554,7 @@ export default function MadinaLandmarksView({
                 onClick={() => setSelectedCategory(cat)}
                 className={`min-h-[38px] px-3 py-1.5 rounded-xl text-xs font-semibold border transition-colors flex items-center gap-1.5 whitespace-nowrap shrink-0 cursor-pointer ${
                   active
-                    ? 'bg-brand-primary text-brand-depth border-brand-primary'
+                    ? 'bg-brand-primary text-on-primary border-brand-primary'
                     : 'bg-white/5 text-slate-300 border-white/10 hover:bg-white/10'
                 }`}
               >
@@ -564,10 +567,13 @@ export default function MadinaLandmarksView({
         </div>
       </div>
 
-      {/* Main Split Grid: Stadia/OSM Map + Interactive Site History & Dua Panel */}
+      {/* Main Split Grid: MapLibre Native Map + Interactive Site History & Dua Panel */}
       <div className="grid grid-cols-1 lg:grid-cols-12 gap-5 items-stretch">
-        {/* Left: OpenStreetMap / StadiaMaps Interactive Map */}
-        <div className="lg:col-span-7 h-[430px] sm:h-[540px] rounded-3xl overflow-hidden border border-white/10 relative bg-slate-900 shadow-2xl">
+        {/* Left: MapLibre Native / GL Interactive Map */}
+        <div
+          data-maplibre-wrapper="true"
+          className="lg:col-span-7 h-[430px] sm:h-[540px] rounded-3xl overflow-hidden border border-white/10 relative bg-slate-900 shadow-2xl"
+        >
           <OpenStreetMapView
             center={mapCenter}
             zoom={zoomLevel}
@@ -584,14 +590,14 @@ export default function MadinaLandmarksView({
           />
 
           {/* Top-Left Map Style Selector */}
-          <div className="absolute top-3 left-3 z-[800] flex items-center gap-1 p-1 rounded-xl bg-slate-950/85 backdrop-blur-md border border-white/15 shadow-lg">
+          <div data-keep-dark="true" data-maplibre-overlay="true" className="absolute top-3 left-3 z-[800] flex items-center gap-1 p-1 rounded-xl bg-slate-950/85 backdrop-blur-md border border-white/15 shadow-lg">
             {(['roadmap', 'terrain', 'satellite', 'dark'] as const).map((mode) => (
               <button
                 key={mode}
                 type="button"
                 onClick={() => setMapStyle(mode)}
                 className={`min-h-[34px] px-2.5 py-1 rounded-lg text-[11px] font-bold transition-colors cursor-pointer ${
-                  mapStyle === mode ? 'bg-brand-primary text-brand-depth' : 'text-slate-200 hover:bg-white/10'
+                  mapStyle === mode ? 'bg-brand-primary text-on-primary' : 'text-slate-200 hover:bg-white/10'
                 }`}
               >
                 {mode === 'roadmap' ? 'Street' : mode === 'terrain' ? 'Terrain' : mode === 'satellite' ? 'Satellite' : 'Night'}
@@ -600,7 +606,7 @@ export default function MadinaLandmarksView({
           </div>
 
           {/* Top-Right Sites Counter */}
-          <div className="hidden sm:flex absolute top-3 right-3 z-[800] bg-slate-950/85 backdrop-blur-md border border-white/15 px-3 py-1.5 rounded-xl items-center gap-2 shadow-lg pointer-events-none">
+          <div data-keep-dark="true" data-maplibre-overlay="true" className="hidden sm:flex absolute top-3 right-3 z-[800] bg-slate-950/85 backdrop-blur-md border border-white/15 px-3 py-1.5 rounded-xl items-center gap-2 shadow-lg pointer-events-none">
             <Sparkles size={13} className="text-brand-primary" />
             <span className="text-[11px] font-bold text-white tabular-nums">
               {filteredSites.length} Sacred Sites{showAmenities ? ` · ${madinahAmenities.length} Services` : ''}
@@ -608,7 +614,7 @@ export default function MadinaLandmarksView({
           </div>
 
           {/* Bottom-Right Zoom & Pop-up Reopen Controls */}
-          <div className="absolute bottom-7 right-3 z-[800] flex flex-col gap-1.5">
+          <div data-keep-dark="true" data-maplibre-overlay="true" className="absolute bottom-7 right-3 z-[800] flex flex-col gap-1.5">
             <button
               type="button"
               aria-label="Zoom in"
@@ -675,22 +681,40 @@ export default function MadinaLandmarksView({
                 <p className="text-xs text-slate-300 leading-relaxed">{selectedAmenity.notes}</p>
               )}
               <div className="flex gap-2 pt-2">
-                <a
-                  href={getOsmDirectionsUrl(selectedAmenity.lat, selectedAmenity.lng, userGps || MADINAH_CENTER)}
-                  target="_blank"
-                  rel="noopener noreferrer"
-                  className="flex-1 min-h-[42px] px-4 rounded-xl bg-brand-primary text-brand-depth font-bold text-xs flex items-center justify-center gap-1.5"
+                <button
+                  type="button"
+                  onClick={() => {
+                    const dirUrl = getOsmDirectionsUrl(
+                      selectedAmenity.lat,
+                      selectedAmenity.lng,
+                      userGps || MADINAH_CENTER
+                    );
+                    if (NativeAudioBridge.isAndroidNative()) {
+                      NativeAudioBridge.openExternalUrl(dirUrl);
+                    } else {
+                      window.open(dirUrl, '_blank', 'noopener,noreferrer');
+                    }
+                  }}
+                  className="flex-1 min-h-[42px] px-4 rounded-xl bg-brand-primary text-on-primary font-bold text-xs flex items-center justify-center gap-1.5 cursor-pointer"
                 >
                   <Navigation size={14} />
                   OSM Directions
-                </a>
-                <a
-                  href={getNativeGeoUri(selectedAmenity.lat, selectedAmenity.lng, selectedAmenity.name)}
-                  className="min-h-[42px] px-4 rounded-xl bg-white/10 hover:bg-white/15 text-white font-bold text-xs flex items-center justify-center gap-1.5"
+                </button>
+                <button
+                  type="button"
+                  onClick={() =>
+                    openMapDirectionsOrPin(
+                      selectedAmenity.lat,
+                      selectedAmenity.lng,
+                      selectedAmenity.name,
+                      userGps || MADINAH_CENTER
+                    )
+                  }
+                  className="min-h-[42px] px-4 rounded-xl bg-white/10 hover:bg-white/15 text-white font-bold text-xs flex items-center justify-center gap-1.5 cursor-pointer"
                 >
                   <ExternalLink size={14} />
                   Maps App
-                </a>
+                </button>
               </div>
             </div>
           ) : (
@@ -811,22 +835,40 @@ export default function MadinaLandmarksView({
                     {visitedIds.includes(selectedSite.id) ? 'Ziyarah Logged · Recite (+5)' : 'Recite Dua & Log Ziyarah (+10)'}
                   </span>
                 </button>
-                <a
-                  href={getOsmDirectionsUrl(selectedSite.lat, selectedSite.lng, userGps || MADINAH_CENTER)}
-                  target="_blank"
-                  rel="noopener noreferrer"
-                  className="min-h-[42px] px-3.5 py-2 rounded-xl bg-brand-primary text-brand-depth font-bold text-xs flex items-center justify-center gap-1.5"
+                <button
+                  type="button"
+                  onClick={() => {
+                    const dirUrl = getOsmDirectionsUrl(
+                      selectedSite.lat,
+                      selectedSite.lng,
+                      userGps || MADINAH_CENTER
+                    );
+                    if (NativeAudioBridge.isAndroidNative()) {
+                      NativeAudioBridge.openExternalUrl(dirUrl);
+                    } else {
+                      window.open(dirUrl, '_blank', 'noopener,noreferrer');
+                    }
+                  }}
+                  className="min-h-[42px] px-3.5 py-2 rounded-xl bg-brand-primary text-on-primary font-bold text-xs flex items-center justify-center gap-1.5 cursor-pointer"
                 >
                   <Navigation size={14} />
                   <span>Route</span>
-                </a>
-                <a
-                  href={getNativeGeoUri(selectedSite.lat, selectedSite.lng, selectedSite.name)}
-                  className="min-h-[42px] px-3 py-2 rounded-xl bg-white/10 hover:bg-white/15 text-white font-bold text-xs flex items-center justify-center gap-1"
+                </button>
+                <button
+                  type="button"
+                  onClick={() =>
+                    openMapDirectionsOrPin(
+                      selectedSite.lat,
+                      selectedSite.lng,
+                      selectedSite.name,
+                      userGps || MADINAH_CENTER
+                    )
+                  }
+                  className="min-h-[42px] px-3 py-2 rounded-xl bg-white/10 hover:bg-white/15 text-white font-bold text-xs flex items-center justify-center gap-1 cursor-pointer"
                   aria-label="Open in device maps app"
                 >
                   <ExternalLink size={14} />
-                </a>
+                </button>
               </div>
             </>
           )}

@@ -15,8 +15,7 @@ import {
   arrayRemove,
   db
 } from '../lib/sanctuaryStore.ts';
-import { auth } from '../lib/sanctuaryAuth.ts';
-import { restDbClient } from '../lib/restDbClient.ts';
+import { auth, onAuthStateChanged } from '../lib/sanctuaryAuth.ts';
 import { AdminConfigService } from './adminConfigService.ts';
 import { notificationService } from './notificationService.ts';
 import { shareService, ShareablePayload } from './shareService.ts';
@@ -561,37 +560,50 @@ export class YoutubeBroadcastService {
       callback(combinedList);
     };
 
-    try {
-      // 1. Subscribe to khatam_videos collection
-      const colRef = collection(db, 'khatam_videos');
-      const unsubVideos = onSnapshot(colRef, (snapshot) => {
-        firestoreVideosRaw = snapshot.docs.map(doc => ({ id: doc.id, data: doc.data() }));
-        emitMergedList();
-      }, (error) => {
-        console.warn("Firestore khatam_videos subscription warning, using local cache:", error);
-        callback(this.getLocalVideos());
-      });
-
-      // 2. Subscribe to deleted_khatam_videos collection for real-time deletion syncing across all devices
-      const delColRef = collection(db, 'deleted_khatam_videos');
-      const unsubDeleted = onSnapshot(delColRef, (snapshot) => {
-        const nextDeleted = new Set<string>(this.getDeletedVideoIds());
-        snapshot.forEach(doc => nextDeleted.add(doc.id));
-        firestoreDeletedIds = nextDeleted;
-        emitMergedList();
-      }, (delErr) => {
-        console.warn("Firestore deleted_khatam_videos subscription fallback:", delErr);
-      });
-
-      return () => {
+    let unsubVideos: (() => void) | null = null;
+    let unsubDeleted: (() => void) | null = null;
+    const unsubAuth = onAuthStateChanged(auth, (fbUser) => {
+      if (unsubVideos) {
         unsubVideos();
+        unsubVideos = null;
+      }
+      if (unsubDeleted) {
         unsubDeleted();
-      };
-    } catch (e) {
-      console.warn("Firestore unconfigured, fallback to local storage:", e);
-      callback(this.getLocalVideos());
-      return () => {};
-    }
+        unsubDeleted = null;
+      }
+      if (!fbUser) return;
+      try {
+        // 1. Subscribe to khatam_videos collection
+        const colRef = collection(db, 'khatam_videos');
+        unsubVideos = onSnapshot(colRef, (snapshot) => {
+          firestoreVideosRaw = snapshot.docs.map(doc => ({ id: doc.id, data: doc.data() }));
+          emitMergedList();
+        }, (error) => {
+          console.warn("Firestore khatam_videos subscription warning, using local cache:", error);
+          callback(this.getLocalVideos());
+        });
+
+        // 2. Subscribe to deleted_khatam_videos collection for real-time deletion syncing across all devices
+        const delColRef = collection(db, 'deleted_khatam_videos');
+        unsubDeleted = onSnapshot(delColRef, (snapshot) => {
+          const nextDeleted = new Set<string>(this.getDeletedVideoIds());
+          snapshot.forEach(doc => nextDeleted.add(doc.id));
+          firestoreDeletedIds = nextDeleted;
+          emitMergedList();
+        }, (delErr) => {
+          console.warn("Firestore deleted_khatam_videos subscription fallback:", delErr);
+        });
+      } catch (e) {
+        console.warn("Firestore unconfigured, fallback to local storage:", e);
+        callback(this.getLocalVideos());
+      }
+    });
+
+    return () => {
+      if (unsubVideos) unsubVideos();
+      if (unsubDeleted) unsubDeleted();
+      unsubAuth();
+    };
   }
 
   /**
@@ -685,13 +697,6 @@ export class YoutubeBroadcastService {
     if (activeFbUser && AdminConfigService.isAdminUser(activeFbUser)) {
       return true;
     }
-    try {
-      const cachedRaw = localStorage.getItem('sanctuary_local_user');
-      if (cachedRaw) {
-        const cached = JSON.parse(cachedRaw);
-        if (cached && AdminConfigService.isAdminUser(cached)) return true;
-      }
-    } catch {}
     return false;
   }
 
@@ -923,10 +928,7 @@ export class YoutubeBroadcastService {
 
       // 1b. Redundant cloud REST persistence (authenticated)
       try {
-        let authToken = restDbClient.getToken();
-        if (!authToken && auth.currentUser) {
-          authToken = await auth.currentUser.getIdToken();
-        }
+        const authToken = auth.currentUser ? await auth.currentUser.getIdToken() : null;
         await fetch(`/api/db/khatam/videos/${encodeURIComponent(videoId)}`, {
           method: 'POST',
           headers: {
@@ -1439,22 +1441,32 @@ export class YoutubeBroadcastService {
    * Real-time subscription to the 'announcements' collection for Khatam Journey updates
    */
   static subscribeToAnnouncements(callback: (announcements: any[]) => void): () => void {
-    try {
-      const q = query(collection(db, 'announcements'), orderBy('createdAt', 'desc'));
-      const unsub = onSnapshot(q, (snapshot) => {
-        const list: any[] = [];
-        snapshot.forEach((d) => {
-          list.push({ id: d.id, ...d.data() });
+    let unsub: (() => void) | null = null;
+    const unsubAuth = onAuthStateChanged(auth, (fbUser) => {
+      if (unsub) {
+        unsub();
+        unsub = null;
+      }
+      if (!fbUser) return;
+      try {
+        const q = query(collection(db, 'announcements'), orderBy('createdAt', 'desc'));
+        unsub = onSnapshot(q, (snapshot) => {
+          const list: any[] = [];
+          snapshot.forEach((d) => {
+            list.push({ id: d.id, ...d.data() });
+          });
+          callback(list);
+        }, (error) => {
+          console.warn("Firestore announcements subscription error:", error);
         });
-        callback(list);
-      }, (error) => {
-        console.warn("Firestore announcements subscription error:", error);
-      });
-      return unsub;
-    } catch (err) {
-      console.warn("Announcements subscription fallback:", err);
-      return () => {};
-    }
+      } catch (err) {
+        console.warn("Announcements subscription fallback:", err);
+      }
+    });
+    return () => {
+      if (unsub) unsub();
+      unsubAuth();
+    };
   }
 
   /**
@@ -1529,46 +1541,54 @@ export class YoutubeBroadcastService {
     callback(initialLocal);
 
     let unsub: (() => void) | null = null;
-    try {
-      const q = query(collection(db, 'khatam_videos', videoId, 'comments'), orderBy('createdAt', 'asc'));
-      unsub = onSnapshot(q, (snapshot) => {
-        const remoteList: KhatamComment[] = [];
-        snapshot.forEach((docSnap) => {
-          const d = docSnap.data();
-          remoteList.push({
-            id: docSnap.id,
-            videoId,
-            userId: d.userId || 'seeker',
-            userName: d.userName || 'Sanctuary Seeker',
-            userAvatar: d.userAvatar || undefined,
-            userRole: d.userRole || undefined,
-            text: d.text || '',
-            parentCommentId: d.parentCommentId || undefined,
-            replyToUser: d.replyToUser || undefined,
-            likesCount: Number(d.likesCount || 0),
-            ameensCount: Number(d.ameensCount || 0),
-            likedBy: Array.isArray(d.likedBy) ? d.likedBy : [],
-            ameenedBy: Array.isArray(d.ameenedBy) ? d.ameenedBy : [],
-            createdAt: d.createdAt?.toDate ? d.createdAt.toDate().toISOString() : (d.createdAt || new Date().toISOString())
+    const unsubAuth = onAuthStateChanged(auth, (fbUser) => {
+      if (unsub) {
+        unsub();
+        unsub = null;
+      }
+      if (!fbUser) return;
+      try {
+        const q = query(collection(db, 'khatam_videos', videoId, 'comments'), orderBy('createdAt', 'asc'));
+        unsub = onSnapshot(q, (snapshot) => {
+          const remoteList: KhatamComment[] = [];
+          snapshot.forEach((docSnap) => {
+            const d = docSnap.data();
+            remoteList.push({
+              id: docSnap.id,
+              videoId,
+              userId: d.userId || 'seeker',
+              userName: d.userName || 'Sanctuary Seeker',
+              userAvatar: d.userAvatar || undefined,
+              userRole: d.userRole || undefined,
+              text: d.text || '',
+              parentCommentId: d.parentCommentId || undefined,
+              replyToUser: d.replyToUser || undefined,
+              likesCount: Number(d.likesCount || 0),
+              ameensCount: Number(d.ameensCount || 0),
+              likedBy: Array.isArray(d.likedBy) ? d.likedBy : [],
+              ameenedBy: Array.isArray(d.ameenedBy) ? d.ameenedBy : [],
+              createdAt: d.createdAt?.toDate ? d.createdAt.toDate().toISOString() : (d.createdAt || new Date().toISOString())
+            });
           });
+          const mergedMap = new Map<string, KhatamComment>();
+          this.getLocalComments(videoId).forEach(c => mergedMap.set(c.id, c));
+          remoteList.forEach(c => mergedMap.set(c.id, c));
+          const merged = Array.from(mergedMap.values()).sort(
+            (a, b) => (Date.parse(a.createdAt) || 0) - (Date.parse(b.createdAt) || 0)
+          );
+          this.saveLocalComments(videoId, merged);
+          callback(merged);
+        }, () => {
+          callback(this.getLocalComments(videoId));
         });
-        const mergedMap = new Map<string, KhatamComment>();
-        this.getLocalComments(videoId).forEach(c => mergedMap.set(c.id, c));
-        remoteList.forEach(c => mergedMap.set(c.id, c));
-        const merged = Array.from(mergedMap.values()).sort(
-          (a, b) => (Date.parse(a.createdAt) || 0) - (Date.parse(b.createdAt) || 0)
-        );
-        this.saveLocalComments(videoId, merged);
-        callback(merged);
-      }, () => {
-        callback(this.getLocalComments(videoId));
-      });
-    } catch {
-      callback(initialLocal);
-    }
+      } catch {
+        callback(initialLocal);
+      }
+    });
 
     return () => {
       if (unsub) unsub();
+      unsubAuth();
     };
   }
 
@@ -1617,10 +1637,10 @@ export class YoutubeBroadcastService {
       try {
         await setDoc(doc(db, 'khatam_videos', videoId, 'comments', commentId), {
           videoId,
-          userId: uid,
+          userId: auth.currentUser.uid,
           userName,
-          userAvatar: userAvatar || null,
-          userRole: commentObj.userRole || null,
+          ...(userAvatar ? { userAvatar } : {}),
+          ...(commentObj.userRole ? { userRole: commentObj.userRole } : {}),
           text: commentObj.text,
           ...(payload.parentCommentId ? { parentCommentId: payload.parentCommentId } : {}),
           ...(payload.replyToUser ? { replyToUser: payload.replyToUser } : {}),

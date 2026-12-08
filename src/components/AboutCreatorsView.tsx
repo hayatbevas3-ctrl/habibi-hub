@@ -1,5 +1,4 @@
 import React, { useState } from 'react';
-import { motion } from 'motion/react';
 import {
   Heart,
   Sparkles,
@@ -194,9 +193,9 @@ export default function AboutCreatorsView({ onBack, addHasanat }: AboutCreatorsV
           </button>
           <button
             onClick={handleSendDua}
-            className="flex items-center gap-2 px-5 py-2.5 rounded-xl bg-gradient-to-r from-amber-500 to-amber-600 hover:from-amber-400 hover:to-amber-500 text-brand-depth font-black text-xs shadow-lg shadow-amber-500/20 active:scale-95 transition-all cursor-pointer"
+            className="flex items-center gap-2 px-5 py-2.5 rounded-xl bg-gradient-to-r from-amber-500 to-amber-600 hover:from-amber-400 hover:to-amber-500 text-slate-950 font-black text-xs shadow-lg shadow-amber-500/20 active:scale-95 transition-all cursor-pointer"
           >
-            {duaToast ? <Check size={16} /> : <Heart size={16} className="fill-brand-depth" />}
+            {duaToast ? <Check size={16} /> : <Heart size={16} className="fill-slate-950" />}
             <span className="tabular-nums">{duaToast ? "Du'a Sent! (+15 Hasanat)" : `Send Du'a (${duasSent})`}</span>
           </button>
         </div>
@@ -210,7 +209,7 @@ export default function AboutCreatorsView({ onBack, addHasanat }: AboutCreatorsV
           </p>
           
           <h2 className="text-3xl md:text-5xl font-black text-white leading-tight tracking-tight">
-            Empowering the Global Ummah Through <span className="text-transparent bg-clip-text bg-gradient-to-r from-amber-300 via-amber-400 to-emerald-300">Youth, Faith & Technology</span>.
+            Empowering the Global Ummah Through <span className="text-transparent bg-clip-text bg-gradient-to-r from-blue-700 via-emerald-700 to-amber-700 dark:from-amber-300 dark:via-amber-400 dark:to-emerald-300">Youth, Faith & Technology</span>.
           </h2>
 
           <p className="text-base md:text-lg text-slate-300 leading-relaxed font-normal">
@@ -408,10 +407,7 @@ export default function AboutCreatorsView({ onBack, addHasanat }: AboutCreatorsV
       </section>
 
       {/* Official Humanitarian Partner: Firdaws Charity Organization */}
-      <motion.section 
-        initial={{ opacity: 0, y: 20 }}
-        whileInView={{ opacity: 1, y: 0 }}
-        viewport={{ once: true }}
+      <section 
         className="space-y-8 pb-10 border-b border-white/10"
       >
         <div className="flex flex-col lg:flex-row items-start lg:items-center justify-between gap-6 pb-6 border-b border-white/10">
@@ -419,7 +415,7 @@ export default function AboutCreatorsView({ onBack, addHasanat }: AboutCreatorsV
             <span className="text-[#F5D061] text-[10px] font-black uppercase tracking-widest block">
               Official Strategic Humanitarian Partner
             </span>
-            <h3 className="text-3xl font-black text-white">
+            <h3 className="text-3xl font-black text-sky-200">
               Firdaws Charity Organisation
             </h3>
             <p className="text-sm text-emerald-300 font-medium italic">
@@ -435,7 +431,7 @@ export default function AboutCreatorsView({ onBack, addHasanat }: AboutCreatorsV
           <div className="space-y-2.5 md:pr-4">
             <div className="flex items-center gap-2 text-amber-300">
               <Droplets size={18} />
-              <h4 className="text-base font-black text-white">Clean Water Wells</h4>
+              <h4 className="text-base font-black text-sky-200">Clean Water Wells</h4>
             </div>
             <p className="text-xs text-slate-300 leading-relaxed">
               Funding solar-powered boreholes and clean water access across vulnerable rural communities in Uganda and East Africa.
@@ -445,7 +441,7 @@ export default function AboutCreatorsView({ onBack, addHasanat }: AboutCreatorsV
           <div className="space-y-2.5 md:px-4">
             <div className="flex items-center gap-2 text-emerald-400">
               <Gift size={18} />
-              <h4 className="text-base font-black text-white">Orphan & Education Care</h4>
+              <h4 className="text-base font-black text-sky-200">Orphan & Education Care</h4>
             </div>
             <p className="text-xs text-slate-300 leading-relaxed">
               Direct educational sponsorship, school supplies, Quranic memorization circles, and living support for orphans and vulnerable students.
@@ -455,7 +451,7 @@ export default function AboutCreatorsView({ onBack, addHasanat }: AboutCreatorsV
           <div className="space-y-2.5 md:pl-4">
             <div className="flex items-center gap-2 text-cyan-400">
               <Heart size={18} />
-              <h4 className="text-base font-black text-white">Halal Food Relief & Sadaqah</h4>
+              <h4 className="text-base font-black text-sky-200">Halal Food Relief & Sadaqah</h4>
             </div>
             <p className="text-xs text-slate-300 leading-relaxed">
               Ramadan food hampers, Qurbani distribution, and emergency family assistance, bringing tangible relief to the Ummah.
@@ -478,7 +474,7 @@ export default function AboutCreatorsView({ onBack, addHasanat }: AboutCreatorsV
             Join Global Chat Group
           </button>
         </div>
-      </motion.section>
+      </section>
 
       {/* Direct Contact, Collaboration & Encouragement Section */}
       <div className="grid grid-cols-1 lg:grid-cols-12 gap-10">

@@ -87,7 +87,7 @@ export default function AdminFirdausCharityPanel({
         'FIRDAUS CONFIG'
       );
     } catch (err: any) {
-      showActionFeedback(err?.message || 'Saved locally; check Firestore admin permissions.');
+      showActionFeedback(err?.message || 'Saved locally; check Sanctuary SQL admin permissions.');
     } finally {
       setSavingConfig(false);
     }
@@ -113,7 +113,7 @@ export default function AdminFirdausCharityPanel({
               : 'Verified badge hidden';
       showActionFeedback(label);
     } catch (err: any) {
-      showActionFeedback(err?.message || 'Could not update setting in Firestore.');
+      showActionFeedback(err?.message || 'Could not update setting in Sanctuary SQL.');
     }
   };
 

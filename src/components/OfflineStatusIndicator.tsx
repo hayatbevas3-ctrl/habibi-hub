@@ -36,13 +36,30 @@ export default function OfflineStatusIndicator({ compact = false }: OfflineStatu
   const reconnectTimeoutRef = useRef<NodeJS.Timeout | null>(null);
 
   useEffect(() => {
+    const syncNetworkState = () => {
+      if (typeof navigator !== 'undefined') {
+        const currentOnline = navigator.onLine;
+        setIsOnline((prev) => {
+          if (currentOnline && !prev) {
+            setJustReconnected(true);
+            if (reconnectTimeoutRef.current) clearTimeout(reconnectTimeoutRef.current);
+            reconnectTimeoutRef.current = setTimeout(() => {
+              setJustReconnected(false);
+            }, 4000);
+          }
+          return currentOnline;
+        });
+      }
+      setIsOfflineModeSetting(localStorage.getItem('offline-mode') === 'true');
+    };
+
     const handleOnline = () => {
       setIsOnline(true);
       setJustReconnected(true);
       if (reconnectTimeoutRef.current) clearTimeout(reconnectTimeoutRef.current);
       reconnectTimeoutRef.current = setTimeout(() => {
         setJustReconnected(false);
-      }, 5000);
+      }, 4000);
     };
 
     const handleOffline = () => {
@@ -54,35 +71,29 @@ export default function OfflineStatusIndicator({ compact = false }: OfflineStatu
       setIsOfflineModeSetting(localStorage.getItem('offline-mode') === 'true');
     };
 
+    const handleVisibilityChange = () => {
+      if (document.visibilityState === 'visible') {
+        syncNetworkState();
+      }
+    };
+
     window.addEventListener('online', handleOnline);
     window.addEventListener('offline', handleOffline);
+    window.addEventListener('focus', syncNetworkState);
+    document.addEventListener('visibilitychange', handleVisibilityChange);
     window.addEventListener('storage', handleStorageChange);
     window.addEventListener('offline_mode_toggled', handleStorageChange);
-
-    // Periodic check for local storage settings & connectivity
-    const interval = setInterval(() => {
-      if (typeof navigator !== 'undefined') {
-        const currentOnline = navigator.onLine;
-        if (currentOnline !== isOnline) {
-          setIsOnline(currentOnline);
-          if (currentOnline) {
-            setJustReconnected(true);
-            setTimeout(() => setJustReconnected(false), 5000);
-          }
-        }
-      }
-      setIsOfflineModeSetting(localStorage.getItem('offline-mode') === 'true');
-    }, 2000);
 
     return () => {
       window.removeEventListener('online', handleOnline);
       window.removeEventListener('offline', handleOffline);
+      window.removeEventListener('focus', syncNetworkState);
+      document.removeEventListener('visibilitychange', handleVisibilityChange);
       window.removeEventListener('storage', handleStorageChange);
       window.removeEventListener('offline_mode_toggled', handleStorageChange);
-      clearInterval(interval);
       if (reconnectTimeoutRef.current) clearTimeout(reconnectTimeoutRef.current);
     };
-  }, [isOnline]);
+  }, []);
 
   const handleTestConnection = async () => {
     setIsTestingConnection(true);

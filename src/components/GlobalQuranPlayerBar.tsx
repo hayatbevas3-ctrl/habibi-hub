@@ -116,7 +116,7 @@ export default function GlobalQuranPlayerBar({
           <button
             type="button"
             onClick={() => QuranAudioService.togglePlay()}
-            className="w-7 h-7 rounded-full bg-gradient-to-br from-brand-primary to-amber-500 text-brand-depth flex items-center justify-center shrink-0 cursor-pointer"
+            className="w-7 h-7 rounded-full bg-brand-primary text-on-primary flex items-center justify-center shrink-0 cursor-pointer shadow-sm"
             title={isPlaying ? 'Pause' : 'Play'}
           >
             {isPlaying ? <Pause size={13} fill="currentColor" /> : <Play size={13} fill="currentColor" className="ml-0.5" />}
@@ -310,7 +310,7 @@ export default function GlobalQuranPlayerBar({
               <button
                 type="button"
                 onClick={() => QuranAudioService.togglePlay()}
-                className="w-8 h-8 rounded-full bg-gradient-to-br from-brand-primary to-amber-500 text-brand-depth flex items-center justify-center shadow-md shadow-brand-primary/25 hover:scale-105 active:scale-95 transition-transform cursor-pointer"
+                className="w-8 h-8 rounded-full bg-brand-primary text-on-primary flex items-center justify-center shadow-md shadow-brand-primary/25 hover:scale-105 active:scale-95 transition-transform cursor-pointer"
                 title={isPlaying ? 'Pause' : 'Play'}
               >
                 {isPlaying ? <Pause size={14} fill="currentColor" /> : <Play size={14} fill="currentColor" className="ml-0.5" />}

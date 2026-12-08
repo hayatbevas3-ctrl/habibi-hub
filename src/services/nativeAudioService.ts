@@ -10,8 +10,21 @@ interface AndroidAudioBridgeInterface {
   isSpeaking?: () => boolean;
   hasMicPermission?: () => boolean;
   requestMicPermission?: () => void;
+  hasLocationPermission?: () => boolean;
+  requestLocationPermission?: () => void;
+  isLocationEnabled?: () => boolean;
+  openLocationSettings?: () => void;
+  getCurrentLocationNative?: (requestId: string) => void;
+  startCompass?: () => boolean;
+  stopCompass?: () => void;
   openExternalUrl?: (url: string) => boolean;
   consumePendingDeepLink?: () => string | null;
+  setNativeWindowBackground?: (hexColor: string) => void;
+  hasGoogleSignIn?: () => boolean;
+  getAppSigningSha1?: () => string;
+  getAppSigningSha256?: () => string;
+  signInWithGoogleNative?: (serverClientId: string) => boolean;
+  signOutGoogleNative?: (serverClientId: string) => void;
   speak: (text: string, lang: string, rate: number, sessionId: string) => boolean;
   stopSpeak: () => void;
   playUrl: (url: string, volume: number, loop: boolean, sessionId: string) => void;
@@ -20,6 +33,38 @@ interface AndroidAudioBridgeInterface {
   playNotificationSound: () => void;
   scheduleNativeAlarms?: (alarmsJson: string) => void;
   cancelNativeAlarmsByPrefix?: (prefix: string) => void;
+  showImmediateNotification?: (
+    title: string,
+    body: string,
+    channelId: string,
+    actionUrl: string,
+    notifId: number
+  ) => boolean;
+}
+
+export interface AndroidLocationResult {
+  success: boolean;
+  requestId?: string;
+  lat?: number;
+  lng?: number;
+  accuracy?: number;
+  provider?: string;
+  code?: string;
+  message?: string;
+}
+
+export interface AndroidGoogleSignInResult {
+  success: boolean;
+  idToken?: string;
+  email?: string;
+  displayName?: string;
+  photoUrl?: string;
+  cancelled?: boolean;
+  errorCode?: number;
+  message?: string;
+  sha1?: string;
+  sha256?: string;
+  packageName?: string;
 }
 
 const ttsEndCallbacks = new Map<string, () => void>();
@@ -28,7 +73,12 @@ const audioEndCallbacks = new Map<string, () => void>();
 const audioErrorCallbacks = new Map<string, () => void>();
 const audioPrepareWatchdogs = new Map<string, any>();
 const micPermissionWaiters = new Set<(granted: boolean) => void>();
+const locationPermissionWaiters = new Set<(granted: boolean) => void>();
+const nativeLocationCallbacks = new Map<string, (res: AndroidLocationResult) => void>();
+const compassListeners = new Set<(headingDeg: number) => void>();
 const deepLinkListeners = new Set<(url: string) => void>();
+const googleSignInWaiters = new Set<(res: AndroidGoogleSignInResult) => void>();
+const appResumeListeners = new Set<() => void>();
 
 let sharedAudioCtx: AudioContext | null = null;
 let sessionSeq = 0;
@@ -87,6 +137,42 @@ if (typeof window !== 'undefined') {
     micPermissionWaiters.clear();
   };
 
+  (window as any).__onAndroidLocationPermission = (status: string) => {
+    const granted = status === 'granted';
+    locationPermissionWaiters.forEach((resolve) => {
+      try { resolve(granted); } catch {}
+    });
+    locationPermissionWaiters.clear();
+  };
+
+  (window as any).__onAndroidLocationResult = (payloadJson: string) => {
+    let parsed: AndroidLocationResult = { success: false, message: 'Location unavailable' };
+    try {
+      const obj = typeof payloadJson === 'string' ? JSON.parse(payloadJson) : payloadJson;
+      if (obj && typeof obj === 'object') {
+        parsed = obj as AndroidLocationResult;
+      }
+    } catch {}
+    if (parsed.requestId && nativeLocationCallbacks.has(parsed.requestId)) {
+      const cb = nativeLocationCallbacks.get(parsed.requestId)!;
+      nativeLocationCallbacks.delete(parsed.requestId);
+      try { cb(parsed); } catch {}
+      return;
+    }
+    nativeLocationCallbacks.forEach((cb, key) => {
+      nativeLocationCallbacks.delete(key);
+      try { cb(parsed); } catch {}
+    });
+  };
+
+  (window as any).__onAndroidCompassHeading = (degRaw: string | number) => {
+    const deg = typeof degRaw === 'number' ? degRaw : parseFloat(String(degRaw));
+    if (!Number.isFinite(deg)) return;
+    compassListeners.forEach((fn) => {
+      try { fn(((deg % 360) + 360) % 360); } catch {}
+    });
+  };
+
   (window as any).__onNativeDeepLink = (url: string) => {
     if (!url) return;
     deepLinkListeners.forEach((fn) => {
@@ -95,6 +181,26 @@ if (typeof window !== 'undefined') {
       } catch (e) {
         console.warn('Deep link listener error:', e);
       }
+    });
+  };
+
+  (window as any).__onAndroidGoogleSignIn = (payloadJson: string) => {
+    let parsed: AndroidGoogleSignInResult = { success: false, message: 'Unknown Google Sign-In response.' };
+    try {
+      const obj = typeof payloadJson === 'string' ? JSON.parse(payloadJson) : payloadJson;
+      if (obj && typeof obj === 'object') {
+        parsed = obj as AndroidGoogleSignInResult;
+      }
+    } catch {}
+    googleSignInWaiters.forEach((resolve) => {
+      try { resolve(parsed); } catch {}
+    });
+    googleSignInWaiters.clear();
+  };
+
+  (window as any).__onAndroidAppResume = () => {
+    appResumeListeners.forEach((fn) => {
+      try { fn(); } catch {}
     });
   };
 }
@@ -125,7 +231,7 @@ export class NativeAudioBridge {
   }
 
   static openExternalUrl(url: string): boolean {
-    if (!url || (!url.startsWith('https://') && !url.startsWith('http://'))) {
+    if (!url || (!url.startsWith('https://') && !url.startsWith('http://') && !url.startsWith('geo:'))) {
       return false;
     }
     const bridge = this.getAndroidBridge();
@@ -137,6 +243,96 @@ export class NativeAudioBridge {
       }
     }
     return false;
+  }
+
+  static hasLocationPermission(): boolean {
+    const bridge = this.getAndroidBridge();
+    if (!bridge?.hasLocationPermission) return true;
+    try {
+      return Boolean(bridge.hasLocationPermission());
+    } catch {
+      return true;
+    }
+  }
+
+  static isLocationServiceEnabled(): boolean {
+    const bridge = this.getAndroidBridge();
+    if (!bridge?.isLocationEnabled) return true;
+    try {
+      return Boolean(bridge.isLocationEnabled());
+    } catch {
+      return true;
+    }
+  }
+
+  static openLocationSettings(): void {
+    const bridge = this.getAndroidBridge();
+    try {
+      bridge?.openLocationSettings?.();
+    } catch {}
+  }
+
+  static async requestLocationPermission(): Promise<boolean> {
+    const bridge = this.getAndroidBridge();
+    if (!bridge?.requestLocationPermission) return true;
+    if (bridge.hasLocationPermission && bridge.hasLocationPermission()) return true;
+    return new Promise<boolean>((resolve) => {
+      const done = (granted: boolean) => {
+        clearTimeout(timer);
+        locationPermissionWaiters.delete(done);
+        resolve(granted);
+      };
+      const timer = setTimeout(() => done(this.hasLocationPermission()), 20000);
+      locationPermissionWaiters.add(done);
+      try {
+        bridge.requestLocationPermission?.();
+      } catch {
+        done(false);
+      }
+    });
+  }
+
+  static async getNativeLocation(timeoutMs: number = 9500): Promise<AndroidLocationResult> {
+    const bridge = this.getAndroidBridge();
+    if (!bridge?.getCurrentLocationNative) {
+      return { success: false, code: 'UNAVAILABLE', message: 'Native location bridge unavailable.' };
+    }
+    const reqId = `loc_${++sessionSeq}_${Date.now()}`;
+    return new Promise<AndroidLocationResult>((resolve) => {
+      const done = (res: AndroidLocationResult) => {
+        clearTimeout(timer);
+        nativeLocationCallbacks.delete(reqId);
+        resolve(res);
+      };
+      const timer = setTimeout(
+        () => done({ success: false, requestId: reqId, code: 'TIMEOUT', message: 'Native location timed out.' }),
+        timeoutMs
+      );
+      nativeLocationCallbacks.set(reqId, done);
+      try {
+        bridge.getCurrentLocationNative?.(reqId);
+      } catch {
+        done({ success: false, requestId: reqId, code: 'ERROR', message: 'Failed to invoke native location.' });
+      }
+    });
+  }
+
+  static startNativeCompass(listener: (headingDeg: number) => void): () => void {
+    compassListeners.add(listener);
+    const bridge = this.getAndroidBridge();
+    if (bridge?.startCompass) {
+      try {
+        bridge.startCompass();
+      } catch {}
+    }
+    return () => {
+      compassListeners.delete(listener);
+      if (compassListeners.size === 0 && bridge?.stopCompass) {
+        try {
+          bridge.stopCompass();
+        } catch {}
+      }
+    };
   }
 
   static onDeepLink(listener: (url: string) => void): () => void {
@@ -153,6 +349,64 @@ export class NativeAudioBridge {
     return () => {
       deepLinkListeners.delete(listener);
     };
+  }
+
+  static hasGoogleSignIn(): boolean {
+    const bridge = this.getAndroidBridge();
+    return Boolean(bridge && typeof bridge.signInWithGoogleNative === 'function');
+  }
+
+  static getAppSigningSha1(): string {
+    const bridge = this.getAndroidBridge();
+    if (bridge?.getAppSigningSha1) {
+      try {
+        return String(bridge.getAppSigningSha1() || '').trim();
+      } catch {}
+    }
+    return '';
+  }
+
+  static getAppSigningSha256(): string {
+    const bridge = this.getAndroidBridge();
+    if (bridge?.getAppSigningSha256) {
+      try {
+        return String(bridge.getAppSigningSha256() || '').trim();
+      } catch {}
+    }
+    return '';
+  }
+
+  static async signInWithGoogleNative(serverClientId: string): Promise<AndroidGoogleSignInResult> {
+    const bridge = this.getAndroidBridge();
+    if (!bridge?.signInWithGoogleNative) {
+      return { success: false, message: 'Native Android Google Sign-In bridge is unavailable.' };
+    }
+    return new Promise((resolve) => {
+      const done = (res: AndroidGoogleSignInResult) => {
+        clearTimeout(timer);
+        googleSignInWaiters.delete(done);
+        resolve(res);
+      };
+      const timer = setTimeout(() => done({ success: false, cancelled: true, message: 'Google Sign-In timed out.' }), 120000);
+      googleSignInWaiters.add(done);
+      try {
+        const launched = bridge.signInWithGoogleNative!(serverClientId);
+        if (!launched) {
+          done({ success: false, message: 'Could not launch Android Google Sign-In.' });
+        }
+      } catch (e: any) {
+        done({ success: false, message: e?.message || 'Could not launch Android Google Sign-In.' });
+      }
+    });
+  }
+
+  static signOutGoogleNative(serverClientId: string): void {
+    const bridge = this.getAndroidBridge();
+    if (bridge?.signOutGoogleNative && serverClientId) {
+      try {
+        bridge.signOutGoogleNative(serverClientId);
+      } catch {}
+    }
   }
 
   static isSpeakReadyNative(): boolean {
@@ -373,6 +627,7 @@ export class NativeAudioBridge {
       prayerName?: string;
       prayerTime?: string;
       isExactPrayerAdhan?: boolean;
+      adhanUrl?: string;
     }>
   ): boolean {
     const bridge = this.getAndroidBridge();
@@ -396,6 +651,38 @@ export class NativeAudioBridge {
     } catch {
       return false;
     }
+  }
+
+  static showImmediateNotificationNative(
+    title: string,
+    body: string,
+    channelId: string,
+    actionUrl: string = '/#/notifications',
+    notifId?: number
+  ): boolean {
+    const bridge = this.getAndroidBridge();
+    if (!bridge?.showImmediateNotification) return false;
+    try {
+      const id = notifId ?? Math.floor(10000 + Math.random() * 900000);
+      return Boolean(bridge.showImmediateNotification(title, body, channelId, actionUrl, id));
+    } catch {
+      return false;
+    }
+  }
+
+  static setNativeWindowBackground(hexColor: string): void {
+    const bridge = this.getAndroidBridge();
+    if (!bridge?.setNativeWindowBackground || !hexColor) return;
+    try {
+      bridge.setNativeWindowBackground(hexColor);
+    } catch {}
+  }
+
+  static onAppResume(listener: () => void): () => void {
+    appResumeListeners.add(listener);
+    return () => {
+      appResumeListeners.delete(listener);
+    };
   }
 
   /**
@@ -463,6 +750,34 @@ export class NativeAudioBridge {
         gain.connect(ctx.destination);
         osc.start(now + start);
         osc.stop(now + start + dur + 0.05);
+      });
+    } catch {}
+  }
+
+  /**
+   * Tactile double-pulse error tone for wrong code / invalid passcode feedback (100% offline).
+   */
+  static playErrorSound(volume: number = 0.18): void {
+    const ctx = this.getSharedAudioContext();
+    if (!ctx) return;
+    try {
+      const now = ctx.currentTime;
+      const pulses = [
+        { freq: 185, start: 0, dur: 0.075 },
+        { freq: 135, start: 0.085, dur: 0.095 },
+      ];
+      pulses.forEach(({ freq, start, dur }) => {
+        const osc = ctx.createOscillator();
+        const gain = ctx.createGain();
+        osc.type = 'triangle';
+        osc.frequency.setValueAtTime(freq, now + start);
+        gain.gain.setValueAtTime(0.001, now + start);
+        gain.gain.linearRampToValueAtTime(volume, now + start + 0.012);
+        gain.gain.exponentialRampToValueAtTime(0.001, now + start + dur);
+        osc.connect(gain);
+        gain.connect(ctx.destination);
+        osc.start(now + start);
+        osc.stop(now + start + dur + 0.02);
       });
     } catch {}
   }

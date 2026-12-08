@@ -28,11 +28,7 @@ async function startServer() {
   });
 
   console.log(
-    `[SanctuaryDB] Active engine: ${sanctuaryDb.getEngine().toUpperCase()} (${
-      sanctuaryDb.getEngine() === "postgresql"
-        ? "Managed PostgreSQL via DATABASE_URL"
-        : sanctuaryDb.getSqlitePath()
-    })`
+    `[SanctuaryDB] Active engine: ${sanctuaryDb.getEngine().toUpperCase()} (${sanctuaryDb.getStorageSummary()})`
   );
 
   // ==================== RELATIONAL SQL DATABASE & AUTH API (1M+ USER ARCHITECTURE) ====================
@@ -139,102 +135,10 @@ async function startServer() {
     });
   });
 
-  // 1. Custom Remote Register (Relational SQL)
-  app.post("/api/db/auth/register", async (req, res) => {
-    try {
-      const { email, password, displayName } = req.body || {};
-      if (!email || !password || !displayName) {
-        return res.status(400).json({ error: "Please enter your email, password, and display name." });
-      }
-      const emailKey = String(email).trim().toLowerCase();
-      if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(emailKey)) {
-        return res.status(400).json({ error: "Please enter a valid email address." });
-      }
-      if (String(password).length < 6) {
-        return res.status(400).json({ error: "Password must be at least 6 characters long." });
-      }
-
-      const existing = await sanctuaryDb.getUserByEmail(emailKey, false);
-      if (existing) {
-        return res.status(409).json({ error: "An account already exists with this email. Please switch to Sign In." });
-      }
-
-      const uid = "rest_" + crypto.createHash("sha256").update(emailKey).digest("hex").substring(0, 16);
-      const role = ADMIN_EMAILS.has(emailKey) ? "superadmin" : "user";
-      const createdUser = await sanctuaryDb.createUser({
-        uid,
-        email: emailKey,
-        password: String(password),
-        displayName: String(displayName).trim().slice(0, 120),
-        role
-      });
-
-      const session = await sanctuaryDb.createSession({
-        uid: createdUser.uid,
-        email: createdUser.email,
-        displayName: createdUser.displayName,
-        role: createdUser.role
-      });
-
-      emitStoreEvent("users", "users");
-      res.json({ token: session.token, user: createdUser });
-    } catch (err: any) {
-      console.error("[Auth Register] Error:", err);
-      res.status(500).json({ error: "Registration service encountered an error. Please try again." });
-    }
+  app.post("/api/db/auth/login", (_req, res) => {
+    res.status(410).json({ error: "Legacy SQL login has been replaced by Firebase Google Sign-In." });
   });
 
-  // 2. Custom Remote Login (Relational SQL with scrypt verification)
-  app.post("/api/db/auth/login", async (req, res) => {
-    try {
-      const { email, password } = req.body || {};
-      if (!email || !password) {
-        return res.status(400).json({ error: "Please enter both your email address and password." });
-      }
-
-      const emailKey = String(email).trim().toLowerCase();
-      const userWithHash = await sanctuaryDb.getUserByEmail(emailKey, true);
-
-      if (!userWithHash) {
-        return res.status(401).json({ error: "No account found with this email. Please create an account first." });
-      }
-
-      if (userWithHash.status === "banned" || userWithHash.status === "suspended") {
-        return res.status(403).json({ error: "This account is currently restricted. Please contact support." });
-      }
-
-      if (!verifyUserPassword(String(password), userWithHash.passwordHash)) {
-        return res.status(401).json({ error: "Incorrect password. Please verify your password and try again." });
-      }
-
-      // Upgrade legacy hash to scrypt on successful login
-      if (userWithHash.passwordHash && !userWithHash.passwordHash.startsWith("scrypt:")) {
-        try {
-          const upgradedHash = hashUserPassword(String(password));
-          await sanctuaryDb.updatePasswordHash(userWithHash.uid, upgradedHash);
-        } catch {}
-      }
-
-      const refreshedUser = (await sanctuaryDb.syncUserByUid(userWithHash.uid, {})) || (() => {
-        const { passwordHash: _, ...rest } = userWithHash;
-        return rest;
-      })();
-
-      const session = await sanctuaryDb.createSession({
-        uid: refreshedUser.uid,
-        email: refreshedUser.email,
-        displayName: refreshedUser.displayName,
-        role: refreshedUser.role
-      });
-
-      res.json({ token: session.token, user: refreshedUser });
-    } catch (err: any) {
-      console.error("[Auth Login] Error:", err);
-      res.status(500).json({ error: "Login service encountered a temporary error. Please try again." });
-    }
-  });
-
-  // 2b. Logout & Invalidate Session Token
   app.post("/api/db/auth/logout", async (req, res) => {
     try {
       const authHeader = req.headers.authorization;
@@ -248,248 +152,26 @@ async function startServer() {
     }
   });
 
-  // 2c. Instant Guest Session (Relational SQL - no external auth provider needed)
-  app.post("/api/db/auth/guest", async (req, res) => {
-    try {
-      const requestedUid = typeof req.body?.uid === "string" && /^guest_[a-zA-Z0-9_-]{4,64}$/.test(req.body.uid)
-        ? req.body.uid
-        : `guest_${crypto.randomBytes(6).toString("hex")}`;
-      const guestEmail = `${requestedUid}@guest.sanctuary.local`;
-      const guestName = typeof req.body?.displayName === "string" && req.body.displayName.trim()
-        ? req.body.displayName.trim().slice(0, 80)
-        : "Spiritual Pilgrim";
-      const user = await sanctuaryDb.upsertExternalUser({
-        uid: requestedUid,
-        email: guestEmail,
-        displayName: guestName,
-        role: "user",
-      });
-      const session = await sanctuaryDb.createSession({
-        uid: user.uid,
-        email: user.email,
-        displayName: user.displayName,
-        role: user.role,
-      });
-      res.json({ token: session.token, user });
-    } catch (err: any) {
-      res.status(500).json({ error: "Failed to start guest session" });
-    }
+  app.post("/api/db/auth/guest", (_req, res) => {
+    res.status(410).json({ error: "Sign in with Google inside the app." });
   });
 
-  // 2c-bis. Sign In with Google (Verified server-side via Google OAuth endpoints -> Relational SQL session)
-  let cachedAppGoogleClientId = "";
-  try {
-    const cfgPath = path.join(process.cwd(), "firebase-applet-config.json");
-    if (fs.existsSync(cfgPath)) {
-      const parsedCfg = JSON.parse(fs.readFileSync(cfgPath, "utf8"));
-      if (parsedCfg?.oAuthClientId) cachedAppGoogleClientId = String(parsedCfg.oAuthClientId).trim();
-    }
-  } catch {}
-
-  const ALLOWED_GOOGLE_CLIENT_IDS = new Set(
-    [
-      process.env.GOOGLE_OAUTH_CLIENT_ID,
-      process.env.VITE_GOOGLE_OAUTH_CLIENT_ID,
-      cachedAppGoogleClientId,
-    ]
-      .map((v) => String(v || "").trim())
-      .filter(Boolean)
-  );
-
-  app.post("/api/db/auth/google", async (req, res) => {
-    try {
-      const { idToken, accessToken } = req.body || {};
-      const cleanIdToken = typeof idToken === "string" ? idToken.trim() : "";
-      const cleanAccessToken = typeof accessToken === "string" ? accessToken.trim() : "";
-
-      if (!cleanIdToken && !cleanAccessToken) {
-        return res.status(400).json({ error: "Google credential or access token is required." });
-      }
-
-      let email = "";
-      let emailVerified = false;
-      let displayName = "";
-      let photoURL = "";
-      let aud = "";
-
-      if (cleanIdToken) {
-        const verifyRes = await fetch(
-          `https://oauth2.googleapis.com/tokeninfo?id_token=${encodeURIComponent(cleanIdToken)}`
-        );
-        if (!verifyRes.ok) {
-          return res.status(401).json({ error: "Invalid or expired Google ID token." });
-        }
-        const info: any = await verifyRes.json();
-        aud = String(info?.aud || info?.azp || "").trim();
-        email = String(info?.email || "").trim().toLowerCase();
-        emailVerified = info?.email_verified === true || info?.email_verified === "true";
-        displayName = String(info?.name || info?.given_name || "").trim();
-        photoURL = String(info?.picture || "").trim();
-      } else {
-        const tokenInfoRes = await fetch(
-          `https://oauth2.googleapis.com/tokeninfo?access_token=${encodeURIComponent(cleanAccessToken)}`
-        );
-        if (!tokenInfoRes.ok) {
-          return res.status(401).json({ error: "Invalid or expired Google access token." });
-        }
-        const tokenInfo: any = await tokenInfoRes.json();
-        aud = String(tokenInfo?.aud || tokenInfo?.azp || "").trim();
-        email = String(tokenInfo?.email || "").trim().toLowerCase();
-        emailVerified = tokenInfo?.email_verified === true || tokenInfo?.email_verified === "true";
-
-        const userInfoRes = await fetch("https://www.googleapis.com/oauth2/v3/userinfo", {
-          headers: { Authorization: `Bearer ${cleanAccessToken}` },
-        });
-        if (!userInfoRes.ok) {
-          return res.status(401).json({ error: "Could not verify Google account profile." });
-        }
-        const profile: any = await userInfoRes.json();
-        if (!email && profile?.email) email = String(profile.email).trim().toLowerCase();
-        if (profile?.email_verified === true || profile?.email_verified === "true") {
-          emailVerified = true;
-        }
-        displayName = String(profile?.name || profile?.given_name || "").trim();
-        photoURL = String(profile?.picture || "").trim();
-      }
-
-      if (ALLOWED_GOOGLE_CLIENT_IDS.size > 0 && (!aud || !ALLOWED_GOOGLE_CLIENT_IDS.has(aud))) {
-        return res.status(401).json({ error: "Google token audience mismatch." });
-      }
-      if (!email || !emailVerified) {
-        return res.status(401).json({ error: "Verified Google email address is required." });
-      }
-
-      const fallbackName = email.split("@")[0] || "Seeker";
-      const safeName = (displayName || fallbackName).slice(0, 120);
-      const role = ADMIN_EMAILS.has(email) ? "superadmin" : "user";
-
-      const existing = await sanctuaryDb.getUserByEmail(email, false);
-      let userRecord = existing;
-
-      if (existing) {
-        if (existing.status === "banned" || existing.status === "suspended") {
-          return res.status(403).json({ error: "This account is currently restricted. Please contact support." });
-        }
-        const isDefaultAvatar =
-          !existing.photoURL || existing.photoURL.includes("api.dicebear.com");
-        userRecord =
-          (await sanctuaryDb.syncUserByUid(existing.uid, {
-            displayName: existing.displayName || safeName,
-            photoURL: isDefaultAvatar && photoURL ? photoURL : existing.photoURL,
-          })) || existing;
-      } else {
-        const uid =
-          "rest_google_" +
-          crypto.createHash("sha256").update(email).digest("hex").substring(0, 14);
-        userRecord = await sanctuaryDb.createUser({
-          uid,
-          email,
-          displayName: safeName,
-          photoURL: photoURL || undefined,
-          role,
-        });
-      }
-
-      const session = await sanctuaryDb.createSession({
-        uid: userRecord.uid,
-        email: userRecord.email,
-        displayName: userRecord.displayName,
-        role: userRecord.role,
-      });
-
-      emitStoreEvent("users", "users");
-      res.json({ token: session.token, user: userRecord });
-    } catch (err: any) {
-      console.error("[Auth Google] Error:", err);
-      res.status(500).json({ error: "Google Sign-In failed. Please try again." });
-    }
+  app.get("/api/config/public", async (_req, res) => {
+    res.json({
+      dbEngine: "firebase-firestore",
+      authProvider: "firebase-google-android",
+      androidNativeAuth: true,
+      productionApiUrl:
+        (process.env.APP_URL || process.env.PRODUCTION_API_URL || "https://ais-pre-76pavphwwrsnvxct7fkfit-271069005357.europe-west3.run.app").replace(/\/$/, ""),
+    });
   });
 
-  // 2d. Overseer / Admin SQL Session Login
-  app.post("/api/db/auth/admin-login", async (req, res) => {
-    try {
-      const { identifier, passcode } = req.body || {};
-      const cleanId = String(identifier || "").trim().toLowerCase();
-      const cleanPass = String(passcode || "").trim();
-      if (!cleanId || !cleanPass) {
-        return res.status(400).json({ error: "Identifier and security key are required." });
-      }
+  app.post("/api/db/auth/android-continue", (_req, res) => {
+    res.status(410).json({ error: "Use native Firebase Google Sign-In." });
+  });
 
-      const isKnownAdminId =
-        ADMIN_EMAILS.has(cleanId) ||
-        ADMIN_UIDS.has(cleanId) ||
-        cleanId === "admin";
-
-      const kvConfig = await sanctuaryDb.getKvRecord<any>("admin_config", "security_settings").catch(() => null);
-      const allowedEmails = Array.isArray(kvConfig?.allowedAdminEmails)
-        ? kvConfig.allowedAdminEmails.map((e: string) => String(e).toLowerCase())
-        : [];
-      const allowedUids = Array.isArray(kvConfig?.allowedAdminUids)
-        ? kvConfig.allowedAdminUids.map((u: string) => String(u).toLowerCase())
-        : [];
-
-      if (!isKnownAdminId && !allowedEmails.includes(cleanId) && !allowedUids.includes(cleanId)) {
-        return res.status(403).json({ error: "Unrecognized administrator identification." });
-      }
-
-      const envPasscode = (process.env.ADMIN_PASSCODE || "").trim();
-      const storedPassHash = kvConfig?.adminPasscodeHash;
-      let verified = false;
-
-      if (envPasscode) {
-        const a = Buffer.from(cleanPass);
-        const b = Buffer.from(envPasscode);
-        verified = a.length === b.length && crypto.timingSafeEqual(a, b);
-      } else if (storedPassHash) {
-        verified = verifyUserPassword(cleanPass, storedPassHash);
-      } else {
-        // Also allow matching registered SQL admin user password
-        const sqlAdmin = cleanId.includes("@") ? await sanctuaryDb.getUserByEmail(cleanId, true) : null;
-        if (sqlAdmin?.passwordHash && verifyUserPassword(cleanPass, sqlAdmin.passwordHash)) {
-          verified = true;
-        } else if (kvConfig?.adminPasscode) {
-          verified = cleanPass === String(kvConfig.adminPasscode);
-        } else {
-          // First-run claim: persist scrypt hash of first claimed admin passcode on server
-          const claimedHash = hashUserPassword(cleanPass);
-          await sanctuaryDb.putKvRecord("admin_config", "security_settings", {
-            ...(kvConfig || {}),
-            adminPasscodeHash: claimedHash,
-            claimedAt: Date.now(),
-          });
-          verified = true;
-        }
-      }
-
-      if (!verified) {
-        return res.status(401).json({ error: "Invalid administrator security key." });
-      }
-
-      const uid = cleanId.includes("@") ? cleanId.split("@")[0] : cleanId;
-      const email = cleanId.includes("@") ? cleanId : `${cleanId}@sanctuary.app`;
-      const adminUser = await sanctuaryDb.upsertExternalUser({
-        uid,
-        email,
-        displayName: `${uid.toUpperCase()} (Super Admin)`,
-        role: "superadmin",
-      });
-      await sanctuaryDb.syncUserByUid(adminUser.uid, {
-        isPremium: true,
-        subscriptionTier: "vip_yearly",
-        hasanat: Math.max(adminUser.hasanat, 99999),
-      });
-      const updatedAdmin = (await sanctuaryDb.getUserByUid(adminUser.uid)) || adminUser;
-      const session = await sanctuaryDb.createSession({
-        uid: updatedAdmin.uid,
-        email: updatedAdmin.email,
-        displayName: updatedAdmin.displayName,
-        role: "superadmin",
-      });
-      res.json({ token: session.token, user: updatedAdmin });
-    } catch (err: any) {
-      console.error("[Admin Login] Error:", err);
-      res.status(500).json({ error: "Admin login failed" });
-    }
+  app.post("/api/db/auth/admin-login", (_req, res) => {
+    res.status(410).json({ error: "Sign in with your authorized Admin Google account." });
   });
 
   // 2e. Delete Own Account (SQL)
@@ -554,6 +236,29 @@ async function startServer() {
         premiumExpiresAt,
         onboardingCompleted
       });
+
+      if (updated) {
+        const existingExtras = await sanctuaryDb.getKvRecord<Record<string, any>>("user_extras", updated.uid);
+        if (existingExtras) {
+          const nextExtras: Record<string, any> = {
+            ...existingExtras,
+            uid: updated.uid,
+            displayName: updated.displayName,
+            photoURL: updated.photoURL,
+            bio: updated.bio,
+            hasanat: updated.hasanat,
+            streak: updated.streak,
+            versesRead: updated.versesRead,
+            duaCount: updated.duaCount,
+            isPremium: updated.isPremium,
+            subscriptionTier: updated.subscriptionTier,
+            premiumExpiresAt: updated.premiumExpiresAt,
+            onboardingCompleted: updated.onboardingCompleted,
+          };
+          delete nextExtras.passwordHash;
+          await sanctuaryDb.putKvRecord("user_extras", updated.uid, nextExtras).catch(() => {});
+        }
+      }
 
       emitStoreEvent("users", "users");
       res.json({ success: true, user: updated });
@@ -2828,7 +2533,7 @@ Your output MUST be a valid JSON array of these objects. Do not include markdown
         return res.status(400).json({ error: "Invalid tile filename" });
       }
 
-      const stadiaKey = (process.env.STADIA_MAPS_API_KEY || process.env.VITE_STADIA_MAPS_API_KEY || "").trim();
+      const stadiaKey = (process.env.MAPS_API_KEY || process.env.STADIA_MAPS_API_KEY || process.env.VITE_STADIA_MAPS_API_KEY || "").trim();
       const keyQuery = stadiaKey ? `?api_key=${encodeURIComponent(stadiaKey)}` : "";
       const upstreamUrl = `https://tiles.stadiamaps.com/tiles/${style}/${z}/${x}/${tileFile}${keyQuery}`;
 
@@ -3219,22 +2924,137 @@ Your output MUST be a valid JSON array of these objects. Do not include markdown
 
     try {
       await sanctuaryDb.putKvRecord("payment_sessions", session.checkoutToken, session);
-      if (session.uid && !session.uid.startsWith("local_") && !session.uid.startsWith("guest_")) {
-        const existingUser = await sanctuaryDb.getUserByUid(session.uid);
-        if (existingUser) {
-          await sanctuaryDb.syncUserByUid(session.uid, {
-            isPremium: true,
-            subscriptionTier: session.tier,
-            premiumExpiresAt: session.expiresAt,
-            hasanat: existingUser.hasanat + session.hasanatBonus
-          });
-        }
+      let targetUser =
+        session.uid && !session.uid.startsWith("local_") && !session.uid.startsWith("guest_")
+          ? await sanctuaryDb.getUserByUid(session.uid)
+          : null;
+      if (!targetUser && session.email) {
+        targetUser = await sanctuaryDb.getUserByEmail(session.email);
+      }
+      if (targetUser) {
+        await sanctuaryDb.syncUserByUid(targetUser.uid, {
+          isPremium: true,
+          subscriptionTier: session.tier,
+          premiumExpiresAt: session.expiresAt,
+          hasanat: targetUser.hasanat + session.hasanatBonus,
+        });
       }
     } catch (sqlErr) {
       console.warn("SQL payment_sessions sync warning:", sqlErr);
     }
 
     return session;
+  };
+
+  const isPrivateOrLocalHostname = (hostname: string): boolean => {
+    const clean = hostname.toLowerCase().replace(/^\[|\]$/g, "");
+    if (
+      clean === "localhost" ||
+      clean === "127.0.0.1" ||
+      clean === "0.0.0.0" ||
+      clean === "::1" ||
+      clean.endsWith(".local") ||
+      clean.endsWith(".internal")
+    ) {
+      return true;
+    }
+    if (/^127\./.test(clean) || /^10\./.test(clean) || /^169\.254\./.test(clean) || /^192\.168\./.test(clean)) {
+      return true;
+    }
+    const match172 = clean.match(/^172\.(\d+)\./);
+    if (match172) {
+      const secondOctet = Number(match172[1]);
+      if (secondOctet >= 16 && secondOctet <= 31) return true;
+    }
+    return false;
+  };
+
+  const parsePaytrustVerifyUrl = (rawUrl: string): URL | null => {
+    const trimmed = String(rawUrl || "").trim();
+    if (!trimmed || !/^https?:\/\//i.test(trimmed)) return null;
+    try {
+      const parsed = new URL(trimmed);
+      if (parsed.protocol !== "https:" && parsed.protocol !== "http:") return null;
+      if (!parsed.hostname || isPrivateOrLocalHostname(parsed.hostname)) return null;
+      return parsed;
+    } catch {
+      return null;
+    }
+  };
+
+  const resolvePaytrustVerifyConfig = (): { apiKey: string; verifyUrl: URL } | null => {
+    const rawApiKey = (process.env.PAYTRUST_API_KEY || "").trim();
+    const rawVerifyUrl = (process.env.PAYTRUST_VERIFY_URL || "").trim();
+
+    const parsedVerifyUrl = parsePaytrustVerifyUrl(rawVerifyUrl);
+    if (parsedVerifyUrl && rawApiKey) {
+      return { apiKey: rawApiKey, verifyUrl: parsedVerifyUrl };
+    }
+
+    // Handle swapped env vars gracefully if PAYTRUST_VERIFY_URL holds the key and PAYTRUST_API_KEY holds the URL
+    const parsedFromApiKey = parsePaytrustVerifyUrl(rawApiKey);
+    if (parsedFromApiKey && rawVerifyUrl && !parsePaytrustVerifyUrl(rawVerifyUrl)) {
+      return { apiKey: rawVerifyUrl, verifyUrl: parsedFromApiKey };
+    }
+
+    return null;
+  };
+
+  const verifyPaytrustRemoteTransaction = async (
+    referenceOrToken: string
+  ): Promise<{ verified: boolean; pending: boolean; transactionId?: string; message?: string }> => {
+    const config = resolvePaytrustVerifyConfig();
+    if (!config || !referenceOrToken) {
+      return { verified: false, pending: true };
+    }
+    try {
+      const targetUrl = new URL(config.verifyUrl.toString());
+      targetUrl.searchParams.set("reference", referenceOrToken);
+      const controller = new AbortController();
+      const timer = setTimeout(() => controller.abort(), 5000);
+      const verifyResp = await fetch(targetUrl.toString(), {
+        headers: {
+          Authorization: `Bearer ${config.apiKey}`,
+          "x-api-key": config.apiKey,
+          Accept: "application/json",
+        },
+        signal: controller.signal,
+      });
+      clearTimeout(timer);
+      if (!verifyResp.ok) {
+        return { verified: false, pending: true };
+      }
+      const verifyData: any = await verifyResp.json();
+      const rawStatus = String(
+        verifyData?.status || verifyData?.payment_status || verifyData?.data?.status || ""
+      ).toLowerCase();
+      const paidFlag = verifyData?.paid === true || verifyData?.data?.paid === true;
+      if (paidFlag || ["paid", "completed", "success", "succeeded"].includes(rawStatus)) {
+        const txnId = String(
+          verifyData?.transaction_id ||
+            verifyData?.payment_id ||
+            verifyData?.data?.transaction_id ||
+            verifyData?.data?.id ||
+            referenceOrToken
+        ).trim();
+        return { verified: true, pending: false, transactionId: txnId };
+      }
+      if (["cancelled", "canceled", "failed", "expired"].includes(rawStatus)) {
+        return {
+          verified: false,
+          pending: false,
+          message: "PayTrust reports this transaction was cancelled or failed.",
+        };
+      }
+      return {
+        verified: false,
+        pending: true,
+        message: "PayTrust reports this transaction is not yet completed.",
+      };
+    } catch (verifyErr) {
+      console.warn("PayTrust verify URL check warning:", verifyErr);
+      return { verified: false, pending: true };
+    }
   };
 
   app.post("/api/payments/checkout-session", async (req, res) => {
@@ -3270,11 +3090,13 @@ Your output MUST be a valid JSON array of these objects. Do not include markdown
 
   app.get("/api/payments/checkout-status", async (req, res) => {
     const token = String(req.query.token || "").trim();
-    if (!token) {
+    const uidHint = String(req.query.uid || "").trim();
+    const emailHint = String(req.query.email || "").trim().toLowerCase();
+    if (!token && !uidHint && !emailHint) {
       return res.status(400).json({ found: false, status: "pending", error: "token is required" });
     }
-    let session = checkoutSessions.get(token);
-    if (!session) {
+    let session = token ? checkoutSessions.get(token) : undefined;
+    if (!session && token) {
       try {
         const kvSession = await sanctuaryDb.getKvRecord<CheckoutSessionRecord>("payment_sessions", token);
         if (kvSession) {
@@ -3283,8 +3105,50 @@ Your output MUST be a valid JSON array of these objects. Do not include markdown
         }
       } catch {}
     }
+    if ((!session || session.status !== "paid") && (uidHint || emailHint)) {
+      const recentCutoff = Date.now() - 24 * 60 * 60 * 1000;
+      const memoryMatch = Array.from(checkoutSessions.values())
+        .filter(
+          (s) =>
+            s.status === "paid" &&
+            s.updatedAt >= recentCutoff &&
+            ((uidHint && s.uid === uidHint) || (emailHint && s.email === emailHint))
+        )
+        .sort((a, b) => b.updatedAt - a.updatedAt)[0];
+      if (memoryMatch) {
+        session = memoryMatch;
+      } else {
+        try {
+          const kvList = await sanctuaryDb.listKvCollection<CheckoutSessionRecord>("payment_sessions", 200);
+          const kvMatch = kvList
+            .map((r) => r.data)
+            .filter(
+              (s) =>
+                s &&
+                s.status === "paid" &&
+                s.updatedAt >= recentCutoff &&
+                ((uidHint && s.uid === uidHint) || (emailHint && s.email === emailHint))
+            )
+            .sort((a, b) => b.updatedAt - a.updatedAt)[0];
+          if (kvMatch) {
+            session = kvMatch;
+            checkoutSessions.set(kvMatch.checkoutToken, kvMatch);
+          }
+        } catch {}
+      }
+    }
     if (!session) {
       return res.json({ found: false, status: "pending" });
+    }
+    if (session.status === "pending" && resolvePaytrustVerifyConfig()) {
+      const remoteCheck = await verifyPaytrustRemoteTransaction(session.transactionId || token || session.checkoutToken);
+      if (remoteCheck.verified) {
+        session = await markCheckoutSessionPaid(
+          session,
+          remoteCheck.transactionId || `PT-${session.checkoutToken.slice(-10).toUpperCase()}`,
+          "paytrust_api_verify"
+        );
+      }
     }
     return res.json({
       found: true,
@@ -3349,31 +3213,15 @@ Your output MUST be a valid JSON array of these objects. Do not include markdown
         });
       }
 
-      // Optional live PayTrust server verification when PAYTRUST_API_KEY is configured
-      if (process.env.PAYTRUST_API_KEY && process.env.PAYTRUST_VERIFY_URL) {
-        try {
-          const verifyResp = await fetch(
-            `${process.env.PAYTRUST_VERIFY_URL}?reference=${encodeURIComponent(cleanTxn)}`,
-            {
-              headers: {
-                Authorization: `Bearer ${process.env.PAYTRUST_API_KEY}`,
-                Accept: "application/json",
-              },
-            }
-          );
-          if (verifyResp.ok) {
-            const verifyData: any = await verifyResp.json();
-            const vStatus = String(verifyData?.status || "").toLowerCase();
-            if (vStatus && !["paid", "completed", "success", "succeeded"].includes(vStatus)) {
-              return res.json({
-                success: false,
-                status: "pending",
-                message: "PayTrust reports this transaction is not yet completed.",
-              });
-            }
-          }
-        } catch (verifyErr) {
-          console.warn("PayTrust verify URL check warning:", verifyErr);
+      // Optional live PayTrust server verification when PAYTRUST_API_KEY & a valid PAYTRUST_VERIFY_URL are configured
+      if (resolvePaytrustVerifyConfig()) {
+        const remoteCheck = await verifyPaytrustRemoteTransaction(cleanTxn);
+        if (!remoteCheck.verified && remoteCheck.message) {
+          return res.json({
+            success: false,
+            status: "pending",
+            message: remoteCheck.message,
+          });
         }
       }
 
@@ -3395,9 +3243,9 @@ Your output MUST be a valid JSON array of these objects. Do not include markdown
     }
   });
 
-  app.get("/api/payments/paytrust-callback", async (req, res) => {
+  const handlePaytrustCallback = async (req: express.Request, res: express.Response) => {
     try {
-      const q = req.query as Record<string, string>;
+      const q = { ...(req.query as Record<string, string>), ...(typeof req.body === "object" && req.body ? req.body : {}) } as Record<string, any>;
       const checkoutToken = String(
         q.checkout_token || q.reference || q.client_reference_id || q.session_id || ""
       ).trim();
@@ -3416,6 +3264,9 @@ Your output MUST be a valid JSON array of these objects. Do not include markdown
         } catch {}
       }
 
+      const uidHint = typeof q.uid === "string" ? q.uid.trim() : undefined;
+      const emailHint = typeof q.email === "string" ? q.email.trim().toLowerCase() : undefined;
+
       const plan = resolveCheckoutPlan(q.amount ?? session?.amount, q.plan ?? session?.planId);
       if (!session && checkoutToken) {
         session = {
@@ -3425,11 +3276,16 @@ Your output MUST be a valid JSON array of these objects. Do not include markdown
           amount: plan.amount,
           daysGranted: plan.daysGranted,
           hasanatBonus: plan.hasanatBonus,
+          uid: uidHint || undefined,
+          email: emailHint || undefined,
           platform,
           status: "pending",
           createdAt: Date.now(),
           updatedAt: Date.now(),
         };
+      } else if (session) {
+        if (!session.uid && uidHint) session.uid = uidHint;
+        if (!session.email && emailHint) session.email = emailHint;
       }
 
       const allStatuses = [q.status, q.payment_status, q.payment, q.event].map((v) =>
@@ -3439,8 +3295,8 @@ Your output MUST be a valid JSON array of these objects. Do not include markdown
         allStatuses.some((s) => s === "cancelled" || s === "canceled" || s === "failed" || s === "error") ||
         paidFlag === "false";
 
-      let finalStatus: "paid" | "cancelled" | "pending" = "pending";
-      if (isCancelled) {
+      let finalStatus: "paid" | "cancelled" | "pending" = session?.status === "paid" ? "paid" : "pending";
+      if (isCancelled && finalStatus !== "paid") {
         finalStatus = "cancelled";
         if (session) {
           session.status = "cancelled";
@@ -3457,7 +3313,19 @@ Your output MUST be a valid JSON array of these objects. Do not include markdown
           paidFlag === "true" ||
           Boolean(q.payment_id || q.transaction_id || q.tx_ref);
 
-        if (session && hasPositiveConfirm) {
+        if (session && session.status === "pending" && resolvePaytrustVerifyConfig()) {
+          const remoteCheck = await verifyPaytrustRemoteTransaction(q.transaction_id || q.payment_id || checkoutToken);
+          if (remoteCheck.verified) {
+            session = await markCheckoutSessionPaid(
+              session,
+              remoteCheck.transactionId || txnRef,
+              "paytrust_api_verify"
+            );
+            finalStatus = "paid";
+          }
+        }
+
+        if (session && finalStatus !== "paid" && hasPositiveConfirm) {
           await markCheckoutSessionPaid(session, txnRef, "paytrust_callback");
           finalStatus = "paid";
         }
@@ -3473,7 +3341,9 @@ Your output MUST be a valid JSON array of these objects. Do not include markdown
           transaction_id: session?.transactionId || txnRef,
         }).toString();
         const deepLinkUrl = `sanctuary://payment-return?${deepLinkParams}`;
+        const intentUrl = `intent://payment-return?${deepLinkParams}#Intent;scheme=sanctuary;package=com.base6972dcae305936a313eddb67.app;end`;
         const safeDeepLink = escapeHtml(deepLinkUrl);
+        const safeIntentUrl = escapeHtml(intentUrl);
         const heading =
           finalStatus === "paid"
             ? "Payment Verified"
@@ -3493,23 +3363,32 @@ Your output MUST be a valid JSON array of these objects. Do not include markdown
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
   <title>${escapeHtml(heading)} - Habibi Sanctuary</title>
   <style>
-    body { margin: 0; font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif; background: #07131e; color: #f8fafc; min-height: 100vh; display: flex; align-items: center; justify-content: center; padding: 24px; text-align: center; }
-    .card { max-width: 400px; width: 100%; background: #0d2133; border: 1px solid rgba(251, 191, 36, 0.35); border-radius: 24px; padding: 28px; box-shadow: 0 20px 50px rgba(0,0,0,0.5); }
-    h1 { font-size: 20px; margin: 0 0 10px; color: #fbbf24; }
-    p { font-size: 14px; line-height: 1.5; color: #cbd5e1; margin: 0 0 22px; }
-    a.btn { display: inline-block; width: 100%; box-sizing: border-box; padding: 14px 20px; border-radius: 14px; background: linear-gradient(90deg, #fbbf24, #f59e0b); color: #07131e; font-weight: 800; text-decoration: none; font-size: 14px; text-transform: uppercase; letter-spacing: 0.05em; }
+    body { margin: 0; font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif; background: #f8fafc; color: #0f172a; min-height: 100vh; display: flex; align-items: center; justify-content: center; padding: 24px; text-align: center; }
+    .card { max-width: 400px; width: 100%; background: #ffffff; border: 1.5px solid #047857; border-radius: 24px; padding: 28px; box-shadow: 0 20px 50px rgba(15, 23, 42, 0.14); }
+    .badge { display: inline-block; padding: 5px 12px; border-radius: 999px; background: #ecfdf5; color: #047857; font-size: 11px; font-weight: 800; letter-spacing: 0.08em; text-transform: uppercase; margin-bottom: 12px; }
+    h1 { font-size: 20px; margin: 0 0 10px; color: #0f172a; }
+    p { font-size: 14px; line-height: 1.5; color: #334155; margin: 0 0 22px; }
+    a.btn { display: inline-block; width: 100%; box-sizing: border-box; padding: 14px 20px; border-radius: 14px; background: linear-gradient(135deg, #047857, #059669); color: #f8fafc; font-weight: 800; text-decoration: none; font-size: 14px; text-transform: uppercase; letter-spacing: 0.05em; box-shadow: 0 4px 0 #064e3b; }
+    a.btn-secondary { display: inline-block; width: 100%; box-sizing: border-box; margin-top: 10px; padding: 11px 16px; border-radius: 12px; background: #0f172a; color: #f8fafc; font-weight: 700; text-decoration: none; font-size: 12px; }
   </style>
 </head>
 <body>
   <div class="card">
+    <div class="badge">${finalStatus === "paid" ? "Aurora Pass Active" : "Sanctuary Return"}</div>
     <h1>${escapeHtml(heading)}</h1>
     <p>${escapeHtml(summary)}</p>
     <a class="btn" href="${safeDeepLink}">Return to Habibi Sanctuary</a>
+    <a class="btn-secondary" href="${safeIntentUrl}">Open App Directly (Android)</a>
   </div>
   <script>
     setTimeout(function () {
       window.location.replace(${JSON.stringify(deepLinkUrl)});
-    }, 150);
+    }, 120);
+    setTimeout(function () {
+      if (!document.hidden) {
+        window.location.href = ${JSON.stringify(intentUrl)};
+      }
+    }, 850);
   </script>
 </body>
 </html>`);
@@ -3521,12 +3400,16 @@ Your output MUST be a valid JSON array of these objects. Do not include markdown
         status: finalStatus,
         plan: session?.planId || plan.planId,
         amount: String(session?.amount || plan.amount),
+        transaction_id: session?.transactionId || txnRef,
       }).toString();
       return res.redirect(302, `/?${webRedirectParams}`);
     } catch (err: any) {
       return res.redirect(302, "/premium");
     }
-  });
+  };
+
+  app.get("/api/payments/paytrust-callback", handlePaytrustCallback);
+  app.post("/api/payments/paytrust-callback", handlePaytrustCallback);
 
   app.post("/api/payments/process-transaction", async (req, res) => {
     try {
@@ -3587,6 +3470,19 @@ Your output MUST be a valid JSON array of these objects. Do not include markdown
   const handlePaytrustWebhook = async (req: express.Request, res: express.Response) => {
     try {
       const secret = process.env.PAYTRUST_WEBHOOK_SECRET;
+      const rawApiKey = (process.env.PAYTRUST_API_KEY || "").trim();
+      const rawVerifyUrl = (process.env.PAYTRUST_VERIFY_URL || "").trim();
+      const apiKey =
+        rawApiKey && !/^https?:\/\//i.test(rawApiKey)
+          ? rawApiKey
+          : rawVerifyUrl && !/^https?:\/\//i.test(rawVerifyUrl)
+          ? rawVerifyUrl
+          : rawApiKey;
+      const authHeader = String(req.headers["authorization"] || "");
+      const bearerToken = authHeader.toLowerCase().startsWith("bearer ")
+        ? authHeader.slice(7).trim()
+        : String(req.headers["x-api-key"] || "").trim();
+
       if (secret) {
         const providedSig = String(
           req.headers["x-paytrust-signature"] || req.headers["x-webhook-signature"] || ""
@@ -3597,24 +3493,38 @@ Your output MUST be a valid JSON array of these objects. Do not include markdown
           .digest("hex");
         const providedBuf = Buffer.from(providedSig);
         const expectedBuf = Buffer.from(expectedSig);
-        if (!providedSig || providedBuf.length !== expectedBuf.length || !crypto.timingSafeEqual(providedBuf, expectedBuf)) {
+        const sigValid =
+          Boolean(providedSig) &&
+          providedBuf.length === expectedBuf.length &&
+          crypto.timingSafeEqual(providedBuf, expectedBuf);
+
+        const apiKeyBuf = apiKey ? Buffer.from(apiKey) : null;
+        const bearerBuf = bearerToken ? Buffer.from(bearerToken) : null;
+        const keyValid =
+          Boolean(apiKeyBuf && bearerBuf) &&
+          apiKeyBuf!.length === bearerBuf!.length &&
+          crypto.timingSafeEqual(apiKeyBuf!, bearerBuf!);
+
+        if (!sigValid && !keyValid) {
           return res.status(401).json({ error: "Invalid webhook signature" });
         }
       }
 
       const body = req.body || {};
       const dataObj = body.data || body.payload || body;
-      const eventStr = String(body.type || body.event || dataObj.status || "").toLowerCase();
+      const eventStr = String(body.type || body.event || dataObj.status || dataObj.payment_status || "").toLowerCase();
       const checkoutToken = String(
         dataObj.checkout_token ||
           dataObj.reference ||
           dataObj.client_reference_id ||
+          dataObj.session_id ||
           dataObj.metadata?.checkout_token ||
           ""
       ).trim();
-      const email = String(dataObj.customer_email || dataObj.email || "").trim().toLowerCase();
+      const email = String(dataObj.customer_email || dataObj.email || dataObj.metadata?.email || "").trim().toLowerCase();
+      const uid = String(dataObj.uid || dataObj.user_id || dataObj.metadata?.uid || "").trim();
       const txnId = String(
-        dataObj.transaction_id || dataObj.payment_id || dataObj.id || `WH-${Date.now()}`
+        dataObj.transaction_id || dataObj.payment_id || dataObj.tx_ref || dataObj.id || `WH-${Date.now()}`
       ).trim();
 
       const isPaidEvent =
@@ -3624,10 +3534,51 @@ Your output MUST be a valid JSON array of these objects. Do not include markdown
         dataObj.paid === true;
 
       let targetSession = checkoutToken ? checkoutSessions.get(checkoutToken) : undefined;
+      if (!targetSession && checkoutToken) {
+        try {
+          const kvSession = await sanctuaryDb.getKvRecord<CheckoutSessionRecord>("payment_sessions", checkoutToken);
+          if (kvSession) {
+            targetSession = kvSession;
+            checkoutSessions.set(checkoutToken, kvSession);
+          }
+        } catch {}
+      }
       if (!targetSession && email) {
         targetSession = Array.from(checkoutSessions.values())
           .filter((s) => s.email === email && s.status === "pending")
           .sort((a, b) => b.createdAt - a.createdAt)[0];
+        if (!targetSession) {
+          try {
+            const kvList = await sanctuaryDb.listKvCollection<CheckoutSessionRecord>("payment_sessions", 200);
+            const matched = kvList
+              .map((r) => r.data)
+              .filter((s) => s?.email === email && s.status === "pending")
+              .sort((a, b) => b.createdAt - a.createdAt)[0];
+            if (matched) {
+              targetSession = matched;
+              checkoutSessions.set(matched.checkoutToken, matched);
+            }
+          } catch {}
+        }
+      }
+
+      if (!targetSession && isPaidEvent && (checkoutToken || email || uid)) {
+        const plan = resolveCheckoutPlan(dataObj.amount, dataObj.plan || dataObj.planId || dataObj.tier);
+        const synthToken = checkoutToken || `wh_${Date.now()}_${txnId.slice(-8)}`;
+        targetSession = {
+          checkoutToken: synthToken,
+          planId: plan.planId,
+          tier: plan.tier,
+          amount: plan.amount,
+          daysGranted: plan.daysGranted,
+          hasanatBonus: plan.hasanatBonus,
+          uid: uid || undefined,
+          email: email || undefined,
+          platform: dataObj.platform === "apk" ? "apk" : "web",
+          status: "pending",
+          createdAt: Date.now(),
+          updatedAt: Date.now(),
+        };
       }
 
       if (targetSession && isPaidEvent) {
@@ -3637,9 +3588,10 @@ Your output MUST be a valid JSON array of these objects. Do not include markdown
         targetSession.updatedAt = Date.now();
         checkoutSessions.set(targetSession.checkoutToken, targetSession);
         persistCheckoutSessions();
+        sanctuaryDb.putKvRecord("payment_sessions", targetSession.checkoutToken, targetSession).catch(() => {});
       }
 
-      return res.json({ received: true, matched: Boolean(targetSession) });
+      return res.json({ received: true, matched: Boolean(targetSession), status: targetSession?.status || "ignored" });
     } catch (err: any) {
       return res.status(400).json({ error: "Webhook verification error" });
     }

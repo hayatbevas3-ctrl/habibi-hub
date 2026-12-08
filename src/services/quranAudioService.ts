@@ -1,7 +1,7 @@
 // Centralized Global Quran Audio Service
 // Enables continuous background playback across route changes, browser backgrounding, and MediaSession integration.
 
-import { SURAH_LIST, RECITERS, getAyahAudioUrl } from '../constants';
+import { SURAH_LIST, RECITERS, getAyahAudioUrl, getAyahAudioFallbackUrls } from '../constants';
 import { Surah } from '../types';
 import { NativeAudioBridge } from './nativeAudioService';
 
@@ -14,6 +14,7 @@ export interface QuranTrack {
   textArabic: string;
   textTranslation?: string;
   audioUrl: string;
+  fallbackUrls?: string[];
 }
 
 export interface QuranAudioState {
@@ -47,6 +48,7 @@ class QuranAudioEngine {
   private repeatMode: 'none' | 'ayah' | 'surah' = 'none';
   private currentAyahRepeatRemaining: number = 0;
   private isUsingNativeAudio: boolean = false;
+  private activeFallbackIndex: number = 0;
 
   private state: QuranAudioState = {
     isPlaying: false,
@@ -117,8 +119,7 @@ class QuranAudioEngine {
     this.audio.addEventListener('error', (e) => {
       console.warn("QuranAudioEngine playback error:", e);
       const track = this.state.currentTrack;
-      if (track?.audioUrl && NativeAudioBridge.isAndroidNative() && !this.isUsingNativeAudio) {
-        this.tryNativeQuranFallback(track);
+      if (track && this.tryNextFallbackOrNative(track)) {
         return;
       }
       this.state.isLoading = false;
@@ -131,15 +132,66 @@ class QuranAudioEngine {
     });
   }
 
-  private tryNativeQuranFallback(track: QuranTrack) {
-    if (!track?.audioUrl) return;
+  private getTrackCandidateUrls(track: QuranTrack): string[] {
+    const computed = getAyahAudioFallbackUrls(
+      this.activeReciterId,
+      track.surahNumber,
+      track.numberInSurah,
+      track.number
+    );
+    return Array.from(
+      new Set([
+        ...(track.audioUrl ? [track.audioUrl] : []),
+        ...(Array.isArray(track.fallbackUrls) ? track.fallbackUrls : []),
+        ...computed
+      ])
+    ).filter(Boolean);
+  }
+
+  private tryNextFallbackOrNative(track: QuranTrack): boolean {
+    const candidates = this.getTrackCandidateUrls(track);
+    const nextIdx = this.activeFallbackIndex + 1;
+    if (nextIdx < candidates.length && this.audio) {
+      this.activeFallbackIndex = nextIdx;
+      const nextUrl = this.getDirectOrProxiedAudioUrl(candidates[nextIdx]);
+      this.audio.src = nextUrl;
+      this.audio.playbackRate = this.playbackSpeed;
+      this.audio.play().catch(() => {
+        if (NativeAudioBridge.isAndroidNative() && !this.isUsingNativeAudio) {
+          this.tryNativeQuranFallback(track, nextIdx);
+        }
+      });
+      return true;
+    }
+
+    if (NativeAudioBridge.isAndroidNative() && !this.isUsingNativeAudio) {
+      this.tryNativeQuranFallback(track, 0);
+      return true;
+    }
+    return false;
+  }
+
+  private tryNativeQuranFallback(track: QuranTrack, candidateIndex: number = 0) {
+    const candidates = this.getTrackCandidateUrls(track);
+    const urlToPlay = candidates[candidateIndex];
+    if (!urlToPlay) {
+      this.isUsingNativeAudio = false;
+      this.state.isLoading = false;
+      this.state.isPlaying = false;
+      this.notify();
+      if (this.autoPlayNextAyah) {
+        setTimeout(() => this.playNext(), 600);
+      }
+      return;
+    }
+
     this.isUsingNativeAudio = true;
     this.state.isLoading = false;
     this.state.isPlaying = true;
     this.updateMediaSessionPlaybackState('playing');
     this.notify();
 
-    const started = NativeAudioBridge.playUrlNative(track.audioUrl, {
+    const started = NativeAudioBridge.playUrlNative(urlToPlay, {
       volume: 1.0,
       onEnd: () => {
         this.isUsingNativeAudio = false;
@@ -147,6 +199,10 @@ class QuranAudioEngine {
       },
       onError: () => {
         this.isUsingNativeAudio = false;
+        if (candidateIndex + 1 < candidates.length) {
+          this.tryNativeQuranFallback(track, candidateIndex + 1);
+          return;
+        }
         this.state.isLoading = false;
         this.state.isPlaying = false;
         this.notify();
@@ -156,6 +212,10 @@ class QuranAudioEngine {
       },
     });
     if (!started) {
+      if (candidateIndex + 1 < candidates.length) {
+        this.tryNativeQuranFallback(track, candidateIndex + 1);
+        return;
+      }
       this.isUsingNativeAudio = false;
       this.state.isPlaying = false;
       this.notify();
@@ -268,15 +328,19 @@ class QuranAudioEngine {
       const data = await res.json();
       
       if (data?.data?.ayahs && Array.isArray(data.data.ayahs)) {
-        const tracks: QuranTrack[] = data.data.ayahs.map((a: any) => ({
-          number: a.number,
-          numberInSurah: a.numberInSurah,
-          surahNumber: nextSurahNumber,
-          surahName: surahObj.name,
-          surahEnglishName: surahObj.englishName,
-          textArabic: a.text,
-          audioUrl: getAyahAudioUrl(this.activeReciterId, nextSurahNumber, a.numberInSurah, a.number)
-        }));
+        const tracks: QuranTrack[] = data.data.ayahs.map((a: any) => {
+          const fallbackUrls = getAyahAudioFallbackUrls(this.activeReciterId, nextSurahNumber, a.numberInSurah, a.number);
+          return {
+            number: a.number,
+            numberInSurah: a.numberInSurah,
+            surahNumber: nextSurahNumber,
+            surahName: surahObj.name,
+            surahEnglishName: surahObj.englishName,
+            textArabic: a.text,
+            audioUrl: fallbackUrls[0] || getAyahAudioUrl(this.activeReciterId, nextSurahNumber, a.numberInSurah, a.number),
+            fallbackUrls
+          };
+        });
 
         this.setPlaylist(tracks, surahObj, this.activeReciterId, 0, true);
       }
@@ -323,6 +387,7 @@ class QuranAudioEngine {
     }
 
     this.currentTrackIndex = index;
+    this.activeFallbackIndex = 0;
     const track = this.playlist[index];
     this.state.currentTrack = track;
     this.state.isLoading = true;
@@ -336,8 +401,7 @@ class QuranAudioEngine {
     if (autoPlay) {
       this.audio.play().catch((e) => {
         console.warn("Quran audio play error:", e);
-        if (NativeAudioBridge.isAndroidNative()) {
-          this.tryNativeQuranFallback(track);
+        if (e?.name !== 'AbortError' && this.tryNextFallbackOrNative(track)) {
           return;
         }
         this.state.isLoading = false;
@@ -365,7 +429,10 @@ class QuranAudioEngine {
   public resume() {
     this.initAudio();
     if (this.audio && this.state.currentTrack) {
-      this.audio.play().catch(() => {});
+      const track = this.state.currentTrack;
+      this.audio.play().catch(() => {
+        this.tryNextFallbackOrNative(track);
+      });
     }
   }
 
@@ -447,12 +514,16 @@ class QuranAudioEngine {
       return;
     }
 
-    // Rebuild all playlist URLs so continuous playback (next/prev/next surah) uses the new reciter
+    // Rebuild all playlist URLs & fallbacks so continuous playback (next/prev/next surah) uses the new reciter
     if (this.playlist.length > 0) {
-      this.playlist = this.playlist.map(track => ({
-        ...track,
-        audioUrl: getAyahAudioUrl(resolvedId, track.surahNumber, track.numberInSurah, track.number)
-      }));
+      this.playlist = this.playlist.map(track => {
+        const fallbackUrls = getAyahAudioFallbackUrls(resolvedId, track.surahNumber, track.numberInSurah, track.number);
+        return {
+          ...track,
+          audioUrl: fallbackUrls[0] || getAyahAudioUrl(resolvedId, track.surahNumber, track.numberInSurah, track.number),
+          fallbackUrls
+        };
+      });
     }
 
     if (
@@ -461,11 +532,17 @@ class QuranAudioEngine {
       this.currentTrackIndex < this.playlist.length
     ) {
       const updatedTrack = this.playlist[this.currentTrackIndex];
+      this.activeFallbackIndex = 0;
       this.state.currentTrack = updatedTrack;
       this.updateMediaSessionMetadata(updatedTrack, this.currentSurahData);
 
+      const wasPlaying = this.state.isPlaying || Boolean(this.audio && !this.audio.paused) || this.isUsingNativeAudio;
+      if (this.isUsingNativeAudio) {
+        this.isUsingNativeAudio = false;
+        NativeAudioBridge.stopUrlNative();
+      }
+
       if (this.audio) {
-        const wasPlaying = this.state.isPlaying || !this.audio.paused;
         const streamUrl = this.getDirectOrProxiedAudioUrl(updatedTrack.audioUrl);
         this.audio.pause();
         this.audio.src = streamUrl;
@@ -478,6 +555,9 @@ class QuranAudioEngine {
           this.state.isLoading = true;
           this.audio.play().catch((e) => {
             console.warn("Quran audio reciter switch play error:", e);
+            if (e?.name !== 'AbortError' && this.tryNextFallbackOrNative(updatedTrack)) {
+              return;
+            }
             this.state.isLoading = false;
             this.notify();
           });

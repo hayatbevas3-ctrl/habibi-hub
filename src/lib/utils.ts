@@ -1,4 +1,4 @@
-import { auth } from './sanctuaryAuth.ts';
+import { firebaseAuth } from './firebase.ts';
 
 export enum OperationType {
   CREATE = 'create',
@@ -23,40 +23,31 @@ export interface FirestoreErrorInfo {
       providerId?: string | null;
       email?: string | null;
     }[];
-  }
+  };
 }
 
-export function handleFirestoreError(error: unknown, operationType: OperationType, path: string | null) {
-  const errorMessage = error instanceof Error ? error.message : String(error);
-
-  const isOffline =
-    errorMessage.includes('offline') ||
-    errorMessage.includes('network-request-failed') ||
-    errorMessage.includes('Failed to fetch');
-
+export function handleFirestoreError(
+  error: unknown,
+  operationType: OperationType,
+  path: string | null
+): never {
   const errInfo: FirestoreErrorInfo = {
-    error: errorMessage,
+    error: error instanceof Error ? error.message : String(error),
     authInfo: {
-      userId: auth.currentUser?.uid,
-      email: auth.currentUser?.email,
-      emailVerified: auth.currentUser?.emailVerified,
-      isAnonymous: auth.currentUser?.isAnonymous,
-      tenantId: null,
-      providerInfo: auth.currentUser?.providerData?.map(provider => ({
-        providerId: provider.providerId,
-        email: provider.email,
-      })) || []
+      userId: firebaseAuth.currentUser?.uid ?? null,
+      email: firebaseAuth.currentUser?.email ?? null,
+      emailVerified: firebaseAuth.currentUser?.emailVerified ?? null,
+      isAnonymous: firebaseAuth.currentUser?.isAnonymous ?? null,
+      tenantId: firebaseAuth.currentUser?.tenantId ?? null,
+      providerInfo:
+        firebaseAuth.currentUser?.providerData?.map((provider) => ({
+          providerId: provider.providerId,
+          email: provider.email,
+        })) || [],
     },
     operationType,
-    path
+    path,
   };
-
-  const errorString = JSON.stringify(errInfo);
-
-  if (isOffline) {
-    console.warn('Sanctuary SQL Offline Mode:', errorString);
-    return;
-  }
-
-  console.warn('Sanctuary Store Operation Notice:', errorString);
+  console.error('Firestore Error: ', JSON.stringify(errInfo));
+  throw new Error(JSON.stringify(errInfo));
 }

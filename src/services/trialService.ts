@@ -179,7 +179,6 @@ class TrialService {
         }
       };
 
-      updateCachedProfile('sanctuary_local_user');
       if (uid) updateCachedProfile(`sanctuary_profile_${uid}`);
     } catch {
       // ignore storage errors
@@ -657,24 +656,6 @@ class TrialService {
       localStorage.setItem(STORAGE_PAID_AMOUNT_KEY, String(paidAmount));
     } else {
       localStorage.removeItem(STORAGE_PAID_AMOUNT_KEY);
-    }
-
-    try {
-      const localRaw = localStorage.getItem('sanctuary_local_user');
-      if (localRaw) {
-        const parsed = JSON.parse(localRaw);
-        parsed.isPremium = true;
-        parsed.subscriptionExpired = false;
-        parsed.subscriptionTier = tier;
-        parsed.premiumActivatedAt = startedIso;
-        parsed.premiumExpiresAt = expiresDate;
-        if (typeof paidAmount === 'number' && Number.isFinite(paidAmount) && paidAmount > 0) {
-          parsed.paidAmount = paidAmount;
-        }
-        localStorage.setItem('sanctuary_local_user', JSON.stringify(parsed));
-      }
-    } catch {
-      // ignore storage errors
     }
 
     // Dispatch global event for immediate reactivity

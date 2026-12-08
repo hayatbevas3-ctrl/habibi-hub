@@ -44,7 +44,7 @@ import laylatulQadrBg from '../assets/images/laylatul_qadr_night_1795876194944.j
 import RamadanGoldenParticles from './RamadanGoldenParticles.tsx';
 
 interface RamadanHubProps {
-  currentTime: Date;
+  currentTime?: Date;
   prayerData: PrayerTimeData | null;
   addHasanat?: (amount: number) => void;
   onExitRamadanMode?: () => void;
@@ -326,11 +326,25 @@ export default function RamadanHub({
   showGoldenParticles = true
 }: RamadanHubProps) {
   const navigate = useNavigate();
+  const [internalNow, setInternalNow] = useState<Date>(() => currentTime || new Date());
 
-  const liveRamadanStatus = useMemo(() => getRamadanStatus(currentTime), [currentTime]);
+  useEffect(() => {
+    if (currentTime) return;
+    const id = setInterval(() => {
+      if (document.visibilityState !== 'hidden') {
+        setInternalNow(new Date());
+      }
+    }, 1000);
+    return () => clearInterval(id);
+  }, [currentTime]);
+
+  const effectiveTime = currentTime || internalNow;
+  const effectiveDayKey = effectiveTime.toDateString();
+
+  const liveRamadanStatus = useMemo(() => getRamadanStatus(effectiveTime), [effectiveDayKey]);
 
   const [ramadanDay, setRamadanDay] = useState<number>(() => {
-    const status = getRamadanStatus(currentTime);
+    const status = getRamadanStatus(effectiveTime);
     if (status.isActualRamadan) return status.ramadanDay;
     const saved = Number(localStorage.getItem('ramadan-current-day') || '1');
     return saved >= 1 && saved <= 30 ? saved : 1;
@@ -605,8 +619,8 @@ export default function RamadanHub({
       timesRecord.Maghrib = fmt(prayerData.maghrib);
       timesRecord.Isha = fmt(prayerData.isha);
     }
-    return calculateFastingProgress(timesRecord, currentTime);
-  }, [prayerData, currentTime]);
+    return calculateFastingProgress(timesRecord, effectiveTime);
+  }, [prayerData, effectiveTime]);
 
   const tahajjudInfo = useMemo(() => {
     if (!prayerData) return calculateTahajjudTimings();

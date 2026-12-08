@@ -1,14 +1,22 @@
 import { useState, useEffect, useRef } from 'react';
 import { useNavigate } from 'react-router-dom';
-import { Moon, Sun, Globe, Bell, Shield, Info, Database, LogOut, ArrowRight, ChevronRight, Sparkles, MessageSquare, RefreshCw, CheckCircle2, AlertCircle, Zap, Waves, Tent, Trash2, WifiOff, Compass, Heart, Flame, Palette, Sliders, Type, BookOpen, Volume2, VolumeX, CloudRain, Wind, Radio, Play, Pause, Music, Mic } from 'lucide-react';
+import { Moon, Sun, Globe, Bell, Shield, Info, Database, LogOut, ArrowRight, ChevronRight, Sparkles, MessageSquare, RefreshCw, CheckCircle2, AlertCircle, Zap, Waves, Tent, Trash2, WifiOff, Compass, Heart, Flame, Palette, Sliders, Type, BookOpen, Volume2, VolumeX, CloudRain, Wind, Radio, Play, Pause, Music, Mic, Smartphone } from 'lucide-react';
 import { LANGUAGES } from '../constants.ts';
 import { notificationService } from '../services/notificationService';
 import { offlineService, SyncProgress } from '../services/offlineService';
 import { CURATED_THEMES, ThemeService, FONT_STYLE_PRESETS, ARABIC_FONT_OPTIONS, FONT_SIZE_OPTIONS } from '../services/themeService';
 import { DuaAudioService, DUA_RECITERS, DUA_AMBIENT_SOUNDS, DuaReciter, DuaAmbientSound } from '../services/duaAudioService';
 import { VoiceService } from '../services/voiceService';
+import {
+  auth,
+  signInWithGoogle,
+  signOut,
+  getAuthProviderKind,
+  resetPasswordWithEmail,
+  resendVerificationEmail,
+  mapFirebaseAuthError,
+} from '../lib/sanctuaryAuth';
 import { NativeAudioBridge } from '../services/nativeAudioService';
-import { auth, signInWithGoogle } from '../lib/sanctuaryAuth';
 import { motion, AnimatePresence } from 'motion/react';
 
 interface SettingsViewProps {
@@ -338,21 +346,38 @@ export default function SettingsView({ theme, setTheme, darkMode, setDarkMode, o
   const [googleAuthLoading, setGoogleAuthLoading] = useState(false);
   const [googleAuthFeedback, setGoogleAuthFeedback] = useState<{ type: 'success' | 'error'; message: string } | null>(null);
 
+  useEffect(() => {
+    const syncAdhkarFromStorage = () => {
+      try {
+        const saved = localStorage.getItem('adhkar-reminder-settings');
+        if (saved) setAdhkarReminders(JSON.parse(saved));
+      } catch {}
+    };
+    window.addEventListener('adhkar_settings_updated', syncAdhkarFromStorage);
+    window.addEventListener('storage', syncAdhkarFromStorage);
+    return () => {
+      window.removeEventListener('adhkar_settings_updated', syncAdhkarFromStorage);
+      window.removeEventListener('storage', syncAdhkarFromStorage);
+    };
+  }, []);
+
   const updateAdhkarSetting = async (patch: Partial<typeof adhkarReminders>) => {
     const next = { ...adhkarReminders, ...patch };
     setAdhkarReminders(next);
     localStorage.setItem('adhkar-reminder-settings', JSON.stringify(next));
+    window.dispatchEvent(new CustomEvent('adhkar_settings_updated', { detail: next }));
     if (next.enabled) {
       await notificationService.requestPermission();
     }
     await notificationService.scheduleDailyAdhkarAndDuaReminders();
   };
 
-  const handleSettingsGoogleSignIn = async () => {
+  const handleSettingsGoogleSwitch = async () => {
     try {
       setGoogleAuthLoading(true);
       setGoogleAuthFeedback(null);
-      const user = await signInWithGoogle();
+      await signOut(auth);
+      const { user } = await signInWithGoogle();
       setGoogleAuthFeedback({
         type: 'success',
         message: `Signed in with Google as ${user.displayName || user.email}`,
@@ -360,7 +385,48 @@ export default function SettingsView({ theme, setTheme, darkMode, setDarkMode, o
     } catch (err: any) {
       setGoogleAuthFeedback({
         type: 'error',
-        message: err?.message || 'Google Sign-In could not be completed.',
+        message: err?.cancelled ? 'Google account switch cancelled.' : (err?.message || 'Could not switch Google account.'),
+      });
+    } finally {
+      setGoogleAuthLoading(false);
+    }
+  };
+
+  const handleSettingsPasswordReset = async () => {
+    const email = auth.currentUser?.email;
+    if (!email) return;
+    try {
+      setGoogleAuthLoading(true);
+      setGoogleAuthFeedback(null);
+      await resetPasswordWithEmail(email);
+      setGoogleAuthFeedback({
+        type: 'success',
+        message: `Password reset email sent to ${email}. Check your inbox or spam folder.`,
+      });
+    } catch (err: any) {
+      setGoogleAuthFeedback({
+        type: 'error',
+        message: mapFirebaseAuthError(err),
+      });
+    } finally {
+      setGoogleAuthLoading(false);
+    }
+  };
+
+  const handleSettingsResendVerification = async () => {
+    if (!auth.currentUser) return;
+    try {
+      setGoogleAuthLoading(true);
+      setGoogleAuthFeedback(null);
+      await resendVerificationEmail(auth.currentUser);
+      setGoogleAuthFeedback({
+        type: 'success',
+        message: `Verification email sent to ${auth.currentUser.email}.`,
+      });
+    } catch (err: any) {
+      setGoogleAuthFeedback({
+        type: 'error',
+        message: mapFirebaseAuthError(err),
       });
     } finally {
       setGoogleAuthLoading(false);
@@ -444,16 +510,53 @@ export default function SettingsView({ theme, setTheme, darkMode, setDarkMode, o
       <section className="space-y-6 pb-8 border-b border-white/10">
         <div className="flex items-center justify-between">
           <h3 className="text-[11px] font-bold uppercase tracking-[0.25em] text-brand-primary/80 flex items-center gap-2.5">
-            <Moon size={14} /> Global Appearance & Spiritual Atmosphere
+            {darkMode ? <Moon size={14} /> : <Sun size={14} />} Global Appearance & Spiritual Atmosphere
           </h3>
           <button
             type="button"
             onClick={() => navigate('/settings/theme')}
-            className="text-xs font-bold text-brand-primary hover:text-white flex items-center gap-1.5 transition-colors cursor-pointer"
+            className="text-xs font-bold text-brand-primary hover:text-app-text flex items-center gap-1.5 transition-colors cursor-pointer"
           >
             <span>Advanced Studio</span>
             <ChevronRight size={14} />
           </button>
+        </div>
+
+        {/* Universal Light / Dark Mode Switch */}
+        <div className="py-3 border-b border-white/10 flex items-center justify-between gap-4">
+          <div className="flex items-center gap-3.5">
+            {darkMode ? (
+              <Moon size={20} className="text-brand-primary shrink-0" />
+            ) : (
+              <Sun size={20} className="text-amber-500 shrink-0" />
+            )}
+            <div>
+              <p className="font-bold text-slate-200">Display Mode ({darkMode ? 'Dark Mode' : 'Light Mode'})</p>
+              <p className="text-xs text-slate-400">Switch any curated or custom theme between Dark &amp; Light canvases</p>
+            </div>
+          </div>
+          <div className="inline-flex items-center p-1 rounded-xl bg-white/5 border border-white/10 shrink-0">
+            <button
+              type="button"
+              onClick={() => setDarkMode(true)}
+              className={`px-3 py-1.5 rounded-lg text-xs font-bold flex items-center gap-1.5 transition-all cursor-pointer ${
+                darkMode ? 'bg-brand-primary text-brand-depth shadow-sm' : 'text-slate-400 hover:text-white'
+              }`}
+            >
+              <Moon size={13} />
+              <span>Dark</span>
+            </button>
+            <button
+              type="button"
+              onClick={() => setDarkMode(false)}
+              className={`px-3 py-1.5 rounded-lg text-xs font-bold flex items-center gap-1.5 transition-all cursor-pointer ${
+                !darkMode ? 'bg-brand-primary text-brand-depth shadow-sm' : 'text-slate-400 hover:text-white'
+              }`}
+            >
+              <Sun size={13} />
+              <span>Light</span>
+            </button>
+          </div>
         </div>
 
         {/* Open Spiritual Studio Launch Strip */}
@@ -518,13 +621,13 @@ export default function SettingsView({ theme, setTheme, darkMode, setDarkMode, o
                   >
                     <div
                       className={`w-12 h-12 rounded-full flex items-center justify-center text-black transition-transform group-hover:scale-110 relative ${
-                        isSelected ? 'ring-2 ring-white ring-offset-2 ring-offset-transparent' : ''
+                        isSelected ? 'ring-2 ring-brand-primary dark:ring-white ring-offset-2 ring-offset-transparent' : ''
                       }`}
                       style={{ backgroundColor: t.colors.primary }}
                     >
                       <Sparkles size={18} />
                       {isSelected && (
-                        <div className="absolute -top-1 -right-1 w-4 h-4 bg-white text-black rounded-full flex items-center justify-center">
+                        <div className="absolute -top-1 -right-1 w-4 h-4 bg-white text-black border border-slate-900/20 shadow-sm rounded-full flex items-center justify-center">
                           <CheckCircle2 size={12} />
                         </div>
                       )}
@@ -1356,7 +1459,7 @@ export default function SettingsView({ theme, setTheme, darkMode, setDarkMode, o
           </div>
           <button
             onClick={() => navigate('/premium')}
-            className="px-6 py-3 bg-gradient-to-r from-amber-400 to-orange-500 hover:brightness-110 text-brand-depth rounded-xl font-black text-xs uppercase tracking-widest flex items-center gap-2 active:scale-95 transition-all cursor-pointer whitespace-nowrap min-h-[44px]"
+            className="btn-3d btn-3d-aurora sheen-3d px-6 py-3 bg-gradient-to-r from-amber-400 to-orange-500 hover:brightness-110 text-brand-depth rounded-xl font-black text-xs uppercase tracking-widest flex items-center gap-2 transition-all cursor-pointer whitespace-nowrap min-h-[44px]"
           >
             Manage Subscription <ArrowRight size={14} />
           </button>
@@ -1380,7 +1483,7 @@ export default function SettingsView({ theme, setTheme, darkMode, setDarkMode, o
             </div>
             <button
               onClick={() => navigate('/about-creators')}
-              className="px-5 py-2.5 bg-gradient-to-r from-amber-500 to-amber-600 text-brand-depth font-black text-xs rounded-xl flex items-center justify-between transition-all cursor-pointer w-fit gap-3 min-h-[40px]"
+              className="btn-3d btn-3d-aurora px-5 py-2.5 bg-gradient-to-r from-amber-500 to-amber-600 text-slate-950 font-black text-xs rounded-xl flex items-center justify-between transition-all cursor-pointer w-fit gap-3 min-h-[40px]"
             >
               <span>View Creators Page</span>
               <ArrowRight size={14} />
@@ -1397,7 +1500,7 @@ export default function SettingsView({ theme, setTheme, darkMode, setDarkMode, o
             </div>
             <button
               onClick={() => navigate('/resources', { state: { initialTab: 'mobile' } })}
-              className="px-5 py-2.5 border border-white/15 hover:bg-white/5 text-white font-bold text-xs rounded-xl flex items-center justify-between transition-all cursor-pointer w-fit gap-3 min-h-[40px]"
+              className="btn-3d px-5 py-2.5 border border-white/15 hover:bg-white/5 text-white font-bold text-xs rounded-xl flex items-center justify-between transition-all cursor-pointer w-fit gap-3 min-h-[40px]"
             >
               <span>Mobile Build Guide</span>
               <ArrowRight size={14} />
@@ -1413,64 +1516,101 @@ export default function SettingsView({ theme, setTheme, darkMode, setDarkMode, o
         </h3>
         <div className="flex flex-col md:flex-row md:items-center justify-between gap-4">
           <div className="space-y-1">
-            <h4 className="text-base font-black text-white uppercase tracking-tight">Admin & Governance Hub</h4>
-            <p className="text-xs text-slate-400">Manage pilgrim deeds, grant Hasanat, broadcast Ummah announcements, and inspect Firestore entities.</p>
+            <h4 className="text-base font-black text-white uppercase tracking-tight">Admin &amp; Governance Hub</h4>
+            <p className="text-xs text-slate-400">Manage pilgrim deeds, grant Hasanat, broadcast Ummah announcements, and inspect Firebase Cloud Firestore records.</p>
           </div>
           <button
             onClick={() => window.dispatchEvent(new CustomEvent('app_navigate', { detail: { tab: 'admin' } }))}
-            className="px-6 py-3 bg-amber-500 hover:bg-amber-400 text-amber-950 rounded-xl font-black text-xs uppercase tracking-widest flex items-center gap-2 active:scale-95 transition-all cursor-pointer whitespace-nowrap min-h-[44px]"
+            className="btn-3d btn-3d-aurora px-6 py-3 bg-amber-500 hover:bg-amber-400 text-amber-950 rounded-xl font-black text-xs uppercase tracking-widest flex items-center gap-2 transition-all cursor-pointer whitespace-nowrap min-h-[44px]"
           >
             Launch Admin Hub <ArrowRight size={14} />
           </button>
         </div>
       </section>
 
-      {/* Account & Sign In with Google Section */}
-      <section className="space-y-4 pb-8 border-b border-white/10">
-        <h3 className="text-[11px] font-bold uppercase tracking-[0.25em] text-brand-primary/80 flex items-center gap-2.5">
-          <Shield size={14} /> Sanctuary Account &amp; Google Sign-In
-        </h3>
-        <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4 py-3 border-t border-white/10">
-          <div className="space-y-1">
-            <h4 className="text-base font-black text-white">
-              {auth.currentUser?.isAnonymous ? 'Guest Session Active' : (auth.currentUser?.displayName || 'Sanctuary Account')}
-            </h4>
-            <p className="text-xs text-slate-400">
-              {auth.currentUser?.email
-                ? `Signed in as ${auth.currentUser.email}`
-                : 'Sign in with Google to sync your progress, bookmarks, and preferences across devices.'}
-            </p>
-          </div>
-          <button
-            type="button"
-            onClick={handleSettingsGoogleSignIn}
-            disabled={googleAuthLoading}
-            className="px-5 py-3 bg-white hover:bg-slate-100 text-slate-900 rounded-xl font-bold text-xs flex items-center justify-center gap-2.5 shadow-md active:scale-95 transition-all cursor-pointer disabled:opacity-50 shrink-0 min-h-[44px]"
-          >
-            {googleAuthLoading ? (
-              <RefreshCw size={14} className="animate-spin" />
-            ) : (
-              <svg viewBox="0 0 24 24" className="w-4 h-4 shrink-0" aria-hidden="true">
-                <path fill="#4285F4" d="M23.745 12.27c0-.7-.06-1.4-.19-2.07H12v4.51h6.6c-.29 1.52-1.14 2.82-2.4 3.68v3.05h3.88c2.27-2.09 3.665-5.17 3.665-9.17Z" />
-                <path fill="#34A853" d="M12 24c3.24 0 5.95-1.08 7.93-2.91l-3.88-3.05c-1.08.72-2.45 1.16-4.05 1.16-3.12 0-5.77-2.11-6.72-4.96H1.29v3.14C3.26 21.3 7.37 24 12 24Z" />
-                <path fill="#FBBC05" d="M5.28 14.24c-.24-.72-.38-1.49-.38-2.24s.14-1.52.38-2.24V6.62H1.29C.47 8.24 0 10.06 0 12s.47 3.76 1.29 5.38l3.99-3.14Z" />
-                <path fill="#EA4335" d="M12 4.75c1.77 0 3.35.61 4.6 1.8l3.42-3.42C17.95 1.19 15.24 0 12 0 7.37 0 3.26 2.7 1.29 6.62l3.99 3.14c.95-2.85 3.6-4.96 6.72-4.96Z" />
-              </svg>
+      {/* Account & Cloud Sync Section */}
+      {(() => {
+        const providerKind = getAuthProviderKind(auth.currentUser);
+        const isGoogleAccount = providerKind === 'google';
+        const userEmail = auth.currentUser?.email || '';
+        const needsEmailVerification = !isGoogleAccount && Boolean(auth.currentUser) && !auth.currentUser?.emailVerified;
+
+        return (
+          <section className="space-y-4 pb-8 border-b border-white/10">
+            <h3 className="text-[11px] font-bold uppercase tracking-[0.25em] text-brand-primary/80 flex items-center gap-2.5">
+              <Shield size={14} /> {isGoogleAccount ? 'Google Account & Cloud Sync' : 'Email Account & Security'}
+            </h3>
+            <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4 py-3 border-t border-white/10">
+              <div className="space-y-1">
+                <h4 className="text-base font-black text-white">
+                  {auth.currentUser?.displayName || 'Sanctuary Account'}
+                </h4>
+                <p className="text-xs text-slate-400">
+                  {userEmail
+                    ? isGoogleAccount
+                      ? `Signed in via Google as ${userEmail}`
+                      : `Signed in with Email (${userEmail})${auth.currentUser?.emailVerified ? ' · Verified' : ' · Verification pending'}`
+                    : 'Sign in with your Google account or Email & Password to sync across devices.'}
+                </p>
+              </div>
+              <div className="flex flex-wrap items-center gap-2 shrink-0">
+                {isGoogleAccount ? (
+                  <button
+                    type="button"
+                    onClick={handleSettingsGoogleSwitch}
+                    disabled={googleAuthLoading}
+                    className="btn-3d px-5 py-3 bg-white hover:bg-slate-100 text-slate-900 rounded-xl font-bold text-xs flex items-center justify-center gap-2.5 shadow-md transition-all cursor-pointer disabled:opacity-50 shrink-0 min-h-[44px]"
+                  >
+                    {googleAuthLoading ? (
+                      <RefreshCw size={14} className="animate-spin" />
+                    ) : (
+                      <Smartphone size={15} className="text-emerald-700 shrink-0" />
+                    )}
+                    <span>Switch Google Account</span>
+                  </button>
+                ) : (
+                  <>
+                    {needsEmailVerification && (
+                      <button
+                        type="button"
+                        onClick={handleSettingsResendVerification}
+                        disabled={googleAuthLoading}
+                        className="btn-3d btn-3d-aurora px-4 py-3 bg-emerald-600 hover:bg-emerald-500 text-white rounded-xl font-bold text-xs flex items-center justify-center gap-2 shadow-md transition-all cursor-pointer disabled:opacity-50 min-h-[44px]"
+                      >
+                        <CheckCircle2 size={14} />
+                        <span>Verify Email</span>
+                      </button>
+                    )}
+                    <button
+                      type="button"
+                      onClick={handleSettingsPasswordReset}
+                      disabled={googleAuthLoading || !userEmail}
+                      className="btn-3d px-5 py-3 bg-white/10 hover:bg-white/15 text-white border border-white/15 rounded-xl font-bold text-xs flex items-center justify-center gap-2 shadow-md transition-all cursor-pointer disabled:opacity-50 min-h-[44px]"
+                    >
+                      {googleAuthLoading ? (
+                        <RefreshCw size={14} className="animate-spin" />
+                      ) : (
+                        <Shield size={14} className="text-brand-primary shrink-0" />
+                      )}
+                      <span>Send Password Reset</span>
+                    </button>
+                  </>
+                )}
+              </div>
+            </div>
+            {googleAuthFeedback && (
+              <div className={`text-xs font-semibold flex items-center gap-2 px-3.5 py-2.5 rounded-xl border ${
+                googleAuthFeedback.type === 'success'
+                  ? 'bg-emerald-500/10 border-emerald-500/30 text-emerald-300'
+                  : 'bg-red-500/10 border-red-500/30 text-red-300'
+              }`}>
+                {googleAuthFeedback.type === 'success' ? <CheckCircle2 size={14} /> : <AlertCircle size={14} />}
+                <span>{googleAuthFeedback.message}</span>
+              </div>
             )}
-            <span>{auth.currentUser?.email ? 'Switch Google Account' : 'Sign in with Google'}</span>
-          </button>
-        </div>
-        {googleAuthFeedback && (
-          <div className={`text-xs font-semibold flex items-center gap-2 px-3.5 py-2.5 rounded-xl border ${
-            googleAuthFeedback.type === 'success'
-              ? 'bg-emerald-500/10 border-emerald-500/30 text-emerald-300'
-              : 'bg-red-500/10 border-red-500/30 text-red-300'
-          }`}>
-            {googleAuthFeedback.type === 'success' ? <CheckCircle2 size={14} /> : <AlertCircle size={14} />}
-            <span>{googleAuthFeedback.message}</span>
-          </div>
-        )}
-      </section>
+          </section>
+        );
+      })()}
 
       {/* Logout Section */}
       <section className="space-y-3">
