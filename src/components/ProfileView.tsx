@@ -43,6 +43,7 @@ import { gatePassService } from '../services/gatePassService.ts';
 import { db, doc, onSnapshot, updateDoc, serverTimestamp, deleteDoc, collection, query, where, getDocs } from '../lib/sanctuaryStore.ts';
 import {
   auth,
+  onAuthStateChanged,
   updateProfile,
   deleteUser,
   signInWithGoogle,
@@ -360,27 +361,42 @@ export default function ProfileView({
   };
 
   useEffect(() => {
-    if (!currentUser?.uid) {
+    if (!currentUser?.uid || currentUser.uid.startsWith('local_') || currentUser.uid.startsWith('rest_')) {
       setLoading(false);
       return;
     }
 
-    const userRef = doc(db, 'users', currentUser.uid);
-    const unsubscribe = onSnapshot(userRef, (docSnap) => {
-      if (docSnap.exists()) {
-        const data = docSnap.data();
-        setUserData(data);
-        setEditName(data.displayName || '');
-        setEditPhoto(data.photoURL || '');
-        setEditBio(data.bio || '');
+    let unsubFirestore: (() => void) | null = null;
+    const unsubAuth = onAuthStateChanged(auth, (fbUser) => {
+      if (unsubFirestore) {
+        unsubFirestore();
+        unsubFirestore = null;
       }
-      setLoading(false);
-    }, (error) => {
-      handleFirestoreError(error, OperationType.GET, `users/${currentUser.uid}`);
-      setLoading(false);
+      if (!fbUser) {
+        setLoading(false);
+        return;
+      }
+
+      const userRef = doc(db, 'users', fbUser.uid);
+      unsubFirestore = onSnapshot(userRef, (docSnap) => {
+        if (docSnap.exists()) {
+          const data = docSnap.data();
+          setUserData(data);
+          setEditName(data.displayName || '');
+          setEditPhoto(data.photoURL || '');
+          setEditBio(data.bio || '');
+        }
+        setLoading(false);
+      }, (error) => {
+        console.warn('Profile user sync error:', error);
+        setLoading(false);
+      });
     });
 
-    return () => unsubscribe();
+    return () => {
+      unsubAuth();
+      if (unsubFirestore) unsubFirestore();
+    };
   }, [currentUser?.uid]);
 
   useEffect(() => {
@@ -623,7 +639,7 @@ export default function ProfileView({
     const unsubscribe = onSnapshot(q, (snapshot) => {
       setIncomingRequests(snapshot.docs.map(doc => ({ id: doc.id, ...doc.data() })));
     }, (error) => {
-      handleFirestoreError(error, OperationType.LIST, 'friend_requests');
+      console.warn('Profile incoming friend requests error:', error);
     });
 
     return () => unsubscribe();

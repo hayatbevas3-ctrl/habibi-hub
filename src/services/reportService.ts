@@ -5,10 +5,12 @@ import {
   deleteDoc, 
   onSnapshot, 
   query, 
-  orderBy, 
+  limit,
   serverTimestamp,
   db 
 } from '../lib/sanctuaryStore.ts';
+import { auth, onAuthStateChanged } from '../lib/sanctuaryAuth.ts';
+import { AdminConfigService } from './adminConfigService.ts';
 
 export interface PostReportItem {
   id: string;
@@ -111,6 +113,7 @@ export class ReportService {
     }
 
     const reportId = `report_${Date.now()}_${Math.random().toString(36).substring(2, 7)}`;
+    const reporterId = auth?.currentUser?.uid || reportData.reportedByUid;
     const newReport: PostReportItem = {
       id: reportId,
       postId: reportData.postId,
@@ -118,7 +121,7 @@ export class ReportService {
       postContent: reportData.postContent || '',
       postImage: reportData.postImage || '',
       postCategory: reportData.postCategory || 'General',
-      reportedByUid: reportData.reportedByUid,
+      reportedByUid: reporterId,
       reportedByName: reportData.reportedByName || 'Seeker',
       reportedByEmail: reportData.reportedByEmail || '',
       reason: reportData.reason,
@@ -132,11 +135,16 @@ export class ReportService {
     const updated = [newReport, ...current.filter(r => r.id !== reportId)];
     this.saveLocalReports(updated);
 
-    // 2. Firestore write
+    // 2. Firestore write (only when Firebase-authenticated)
+    if (!auth?.currentUser) {
+      return { success: true, id: reportId };
+    }
+
     try {
       const docRef = doc(db, 'post_reports', reportId);
       await setDoc(docRef, {
         ...newReport,
+        reporterId: auth.currentUser.uid,
         createdAt: serverTimestamp()
       });
       return { success: true, id: reportId };
@@ -151,54 +159,71 @@ export class ReportService {
    */
   static subscribeToReports(callback: (reports: PostReportItem[]) => void): () => void {
     callback(this.getLocalReports());
+    let unsubFirestore: (() => void) | null = null;
 
-    try {
-      const q = query(collection(db, 'post_reports'));
-      const unsubscribe = onSnapshot(q, (snapshot) => {
-        if (!snapshot.empty) {
-          const list: PostReportItem[] = [];
-          snapshot.forEach((docSnap) => {
-            const data = docSnap.data();
-            list.push({
-              id: docSnap.id,
-              postId: data.postId || '',
-              postAuthor: data.postAuthor || 'Community Member',
-              postContent: data.postContent || '',
-              postImage: data.postImage || '',
-              postCategory: data.postCategory || 'General',
-              reportedByUid: data.reportedByUid || '',
-              reportedByName: data.reportedByName || 'Anonymous',
-              reportedByEmail: data.reportedByEmail || '',
-              reason: data.reason || 'General Report',
-              details: data.details || '',
-              status: data.status || 'pending',
-              actionTaken: data.actionTaken || '',
-              createdAt: data.createdAt ? (data.createdAt.toDate ? data.createdAt.toDate().toISOString() : data.createdAt) : new Date().toISOString()
+    const attachListener = (fbUser: any) => {
+      if (unsubFirestore) {
+        unsubFirestore();
+        unsubFirestore = null;
+      }
+      if (!fbUser || !AdminConfigService.isAdminUser(fbUser)) {
+        return;
+      }
+
+      try {
+        const q = query(collection(db, 'post_reports'), limit(100));
+        unsubFirestore = onSnapshot(q, (snapshot) => {
+          if (!snapshot.empty) {
+            const list: PostReportItem[] = [];
+            snapshot.forEach((docSnap) => {
+              const data = docSnap.data();
+              list.push({
+                id: docSnap.id,
+                postId: data.postId || '',
+                postAuthor: data.postAuthor || 'Community Member',
+                postContent: data.postContent || '',
+                postImage: data.postImage || '',
+                postCategory: data.postCategory || 'General',
+                reportedByUid: data.reportedByUid || data.reporterId || '',
+                reportedByName: data.reportedByName || 'Anonymous',
+                reportedByEmail: data.reportedByEmail || '',
+                reason: data.reason || 'General Report',
+                details: data.details || '',
+                status: data.status || 'pending',
+                actionTaken: data.actionTaken || '',
+                createdAt: data.createdAt ? (data.createdAt.toDate ? data.createdAt.toDate().toISOString() : data.createdAt) : new Date().toISOString()
+              });
             });
-          });
 
-          // Sort pending first, then by date desc
-          list.sort((a, b) => {
-            if (a.status === 'pending' && b.status !== 'pending') return -1;
-            if (a.status !== 'pending' && b.status === 'pending') return 1;
-            return new Date(b.createdAt).getTime() - new Date(a.createdAt).getTime();
-          });
+            // Sort pending first, then by date desc
+            list.sort((a, b) => {
+              if (a.status === 'pending' && b.status !== 'pending') return -1;
+              if (a.status !== 'pending' && b.status === 'pending') return 1;
+              return new Date(b.createdAt).getTime() - new Date(a.createdAt).getTime();
+            });
 
-          this.saveLocalReports(list);
-          callback(list);
-        } else {
+            this.saveLocalReports(list);
+            callback(list);
+          } else {
+            callback(this.getLocalReports());
+          }
+        }, (err) => {
+          console.warn("Firestore post_reports listener fallback:", err);
           callback(this.getLocalReports());
-        }
-      }, (err) => {
-        console.warn("Firestore post_reports listener fallback:", err);
-        callback(this.getLocalReports());
-      });
+        });
+      } catch (e) {
+        console.warn("Error setting up post_reports listener:", e);
+      }
+    };
 
-      return unsubscribe;
-    } catch (e) {
-      console.warn("Error setting up post_reports listener:", e);
-      return () => {};
-    }
+    const unsubAuth = onAuthStateChanged(auth, (fbUser) => {
+      attachListener(fbUser);
+    });
+
+    return () => {
+      unsubAuth();
+      if (unsubFirestore) unsubFirestore();
+    };
   }
 
   /**
@@ -208,6 +233,8 @@ export class ReportService {
     const current = this.getLocalReports();
     const updated = current.map(r => r.id === reportId ? { ...r, status, actionTaken: actionTaken || r.actionTaken } : r);
     this.saveLocalReports(updated);
+
+    if (!auth?.currentUser) return true;
 
     try {
       const docRef = doc(db, 'post_reports', reportId);
@@ -230,6 +257,8 @@ export class ReportService {
     const current = this.getLocalReports();
     const next = current.filter(r => r.id !== reportId);
     this.saveLocalReports(next);
+
+    if (!auth?.currentUser) return true;
 
     try {
       const docRef = doc(db, 'post_reports', reportId);

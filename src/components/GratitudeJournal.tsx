@@ -40,6 +40,7 @@ import {
   serverTimestamp,
   db
 } from '../lib/sanctuaryStore.ts';
+import { auth, onAuthStateChanged } from '../lib/sanctuaryAuth.ts';
 import { handleFirestoreError, OperationType } from '../lib/utils.ts';
 import { apiFetch } from '../lib/api.ts';
 import { VoiceService } from '../services/voiceService.ts';
@@ -203,40 +204,54 @@ export default function GratitudeJournal({
 
   // Sync entries from Firestore
   useEffect(() => {
-    if (!currentUser?.uid) {
+    if (!currentUser?.uid || currentUser.uid.startsWith('local_') || currentUser.uid.startsWith('rest_')) {
       setIsLoading(false);
       return;
     }
-    setIsLoading(true);
 
-    const entriesRef = collection(db, `users/${currentUser.uid}/gratitude_entries`);
-    const q = query(entriesRef, orderBy('createdAt', 'desc'), limit(100));
+    let unsubFirestore: (() => void) | null = null;
+    const unsubAuth = onAuthStateChanged(auth, (fbUser) => {
+      if (unsubFirestore) {
+        unsubFirestore();
+        unsubFirestore = null;
+      }
+      if (!fbUser) {
+        setIsLoading(false);
+        return;
+      }
 
-    const unsubscribe = onSnapshot(q, (snapshot) => {
-      const items = snapshot.docs.map(d => {
-        const data = d.data();
-        return {
-          id: d.id,
-          userId: data.userId || currentUser.uid,
-          content: data.text || data.content || '',
-          category: data.category || 'faith',
-          mood: data.mood || 'alhamdulillah',
-          hasanatAwarded: 50,
-          dateStr: data.dateStr || todayStr,
-          createdAt: data.createdAt || new Date().toISOString(),
-          alhamdulillahCount: 1
-        } as GratitudeEntry;
+      setIsLoading(true);
+      const entriesRef = collection(db, `users/${fbUser.uid}/gratitude_entries`);
+      const q = query(entriesRef, orderBy('createdAt', 'desc'), limit(100));
+
+      unsubFirestore = onSnapshot(q, (snapshot) => {
+        const items = snapshot.docs.map(d => {
+          const data = d.data();
+          return {
+            id: d.id,
+            userId: data.userId || fbUser.uid,
+            content: data.text || data.content || '',
+            category: data.category || 'faith',
+            mood: data.mood || 'alhamdulillah',
+            hasanatAwarded: 50,
+            dateStr: data.dateStr || todayStr,
+            createdAt: data.createdAt || new Date().toISOString(),
+            alhamdulillahCount: 1
+          } as GratitudeEntry;
+        });
+
+        setEntries(items);
+        setIsLoading(false);
+      }, (err) => {
+        console.warn("Firestore gratitude sync error:", err);
+        setIsLoading(false);
       });
-
-      setEntries(items);
-      setIsLoading(false);
-    }, (err) => {
-      console.warn("Firestore gratitude sync error:", err);
-      handleFirestoreError(err, OperationType.LIST, `users/${currentUser.uid}/gratitude_entries`);
-      setIsLoading(false);
     });
 
-    return () => unsubscribe();
+    return () => {
+      unsubAuth();
+      if (unsubFirestore) unsubFirestore();
+    };
   }, [currentUser?.uid, todayStr]);
 
   // Next inspirational prompt
@@ -255,14 +270,18 @@ A user just wrote this entry in their Islamic Daily Gratitude (Shukr) Journal:
 
 Provide a concise 1-2 sentence heartfelt, spiritually comforting reflection or brief Islamic du'a of gratitude. Keep it gentle, uplifting, and completely natural without preambles.`;
 
-      const response = await apiFetch('/api/gemini/generate', {
+      const response = await apiFetch('/api/ai/chat', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
-          prompt,
+          contents: [{ role: 'user', parts: [{ text: prompt }] }],
           systemInstruction: 'You are Aliyah, an empathetic, warm talk pal. Provide concise, beautiful, 2-sentence reflections on gratitude.'
         })
       });
+
+      if (!response.ok) {
+        throw new Error(`AI reflection request failed (${response.status})`);
+      }
 
       const data = await response.json();
       if (data && data.text) {
@@ -296,7 +315,21 @@ Provide a concise 1-2 sentence heartfelt, spiritually comforting reflection or b
     };
 
     try {
-      await addDoc(collection(db, `users/${currentUser.uid}/gratitude_entries`), newEntry);
+      if (auth.currentUser && !currentUser.uid.startsWith('local_') && !currentUser.uid.startsWith('rest_')) {
+        await addDoc(collection(db, `users/${auth.currentUser.uid}/gratitude_entries`), newEntry);
+      } else {
+        setEntries(prev => [{
+          id: `local_grat_${Date.now()}`,
+          userId: currentUser.uid,
+          content: newEntry.text,
+          category: newEntry.category,
+          mood: newEntry.mood,
+          hasanatAwarded: hasanatReward,
+          dateStr: todayStr,
+          createdAt: new Date().toISOString(),
+          alhamdulillahCount: 1
+        }, ...prev]);
+      }
 
       addHasanat(hasanatReward);
       setLastEarnedAmount(hasanatReward);
@@ -313,8 +346,7 @@ Provide a concise 1-2 sentence heartfelt, spiritually comforting reflection or b
       setContent('');
       setAliyahReflection('');
     } catch (error) {
-      console.error("Failed to save gratitude entry:", error);
-      handleFirestoreError(error, OperationType.CREATE, `users/${currentUser.uid}/gratitude_entries`);
+      console.warn("Failed to save gratitude entry:", error);
     } finally {
       setIsSubmitting(false);
     }
@@ -326,9 +358,13 @@ Provide a concise 1-2 sentence heartfelt, spiritually comforting reflection or b
     if (!currentUser?.uid || !confirm("Are you sure you want to delete this gratitude entry?")) return;
 
     try {
-      await deleteDoc(doc(db, `users/${currentUser.uid}/gratitude_entries`, id));
+      if (auth.currentUser && !currentUser.uid.startsWith('local_') && !currentUser.uid.startsWith('rest_')) {
+        await deleteDoc(doc(db, `users/${auth.currentUser.uid}/gratitude_entries`, id));
+      } else {
+        setEntries(prev => prev.filter(item => item.id !== id));
+      }
     } catch (error) {
-      handleFirestoreError(error, OperationType.DELETE, `users/${currentUser.uid}/gratitude_entries/${id}`);
+      console.warn("Failed to delete gratitude entry:", error);
     }
   };
 

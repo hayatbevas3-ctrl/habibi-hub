@@ -56,7 +56,7 @@ import {
   updateDoc,
   db
 } from '../lib/sanctuaryStore.ts';
-import { auth } from '../lib/sanctuaryAuth.ts';
+import { auth, onAuthStateChanged } from '../lib/sanctuaryAuth.ts';
 import { handleFirestoreError, OperationType } from '../lib/utils.ts';
 import { SURAH_LIST, JUZ_LIST } from '../constants.ts';
 import { apiFetch } from '../lib/api.ts';
@@ -323,57 +323,68 @@ export default function AliyahMemoriseView({
 
   // 1. FIRESTORE SYNC: Load Aliyah Conversation Context
   useEffect(() => {
-    if (!activeUser) return;
+    if (!activeUser || activeUser.uid.startsWith('local_') || activeUser.uid.startsWith('rest_')) return;
 
-    const convDocRef = doc(db, 'ai_conversations', convId);
-    const unsubConv = onSnapshot(convDocRef, (snap) => {
-      if (snap.exists()) {
-        const data = snap.data();
-        if (data?.topicsSummary && Array.isArray(data.topicsSummary)) {
-          setAliyahTopicsSummary(data.topicsSummary);
+    let unsubConv: (() => void) | null = null;
+    let unsubMsgs: (() => void) | null = null;
+
+    const unsubAuth = onAuthStateChanged(auth, (fbUser) => {
+      if (unsubConv) { unsubConv(); unsubConv = null; }
+      if (unsubMsgs) { unsubMsgs(); unsubMsgs = null; }
+      if (!fbUser) return;
+
+      const scopedConvId = `aliyah_memorise_${fbUser.uid}`;
+      const convDocRef = doc(db, 'ai_conversations', scopedConvId);
+      unsubConv = onSnapshot(convDocRef, (snap) => {
+        if (snap.exists()) {
+          const data = snap.data();
+          if (data?.topicsSummary && Array.isArray(data.topicsSummary)) {
+            setAliyahTopicsSummary(data.topicsSummary);
+          }
+          setFirestoreSynced(true);
+        } else {
+          setDoc(convDocRef, {
+            userId: fbUser.uid,
+            title: 'Aliyah Talk Pal & Memorisation Companion',
+            topicsSummary: [
+              'Quran Memorisation Guidance',
+              'Tajweed Articulation & Makharij',
+              'Spiritual Reflections & Peace'
+            ],
+            createdAt: serverTimestamp(),
+            updatedAt: serverTimestamp()
+          }).catch(err => console.warn('Could not initialize Aliyah conversation doc:', err));
         }
+      }, (err) => {
+        console.warn('Firestore Aliyah conversation listener fallback:', err);
+      });
+
+      const msgsQuery = query(
+        collection(db, 'ai_conversations', scopedConvId, 'messages'),
+        orderBy('timestamp', 'asc')
+      );
+
+      unsubMsgs = onSnapshot(msgsQuery, (snapshot) => {
+        const msgs: AliyahMessage[] = snapshot.docs.map(docSnap => ({
+          id: docSnap.id,
+          role: docSnap.data().role || 'user',
+          content: docSnap.data().content || docSnap.data().text || '',
+          timestamp: docSnap.data().timestamp,
+          topic: docSnap.data().topic
+        }));
+        setAliyahMessages(msgs);
         setFirestoreSynced(true);
-      } else {
-        setDoc(convDocRef, {
-          userId: activeUser.uid,
-          title: 'Aliyah Talk Pal & Memorisation Companion',
-          topicsSummary: [
-            'Quran Memorisation Guidance',
-            'Tajweed Articulation & Makharij',
-            'Spiritual Reflections & Peace'
-          ],
-          createdAt: serverTimestamp(),
-          updatedAt: serverTimestamp()
-        }).catch(err => handleFirestoreError(err, OperationType.CREATE, `ai_conversations/${convId}`));
-      }
-    }, (err) => {
-      handleFirestoreError(err, OperationType.GET, `ai_conversations/${convId}`);
-    });
-
-    const msgsQuery = query(
-      collection(db, 'ai_conversations', convId, 'messages'),
-      orderBy('timestamp', 'asc')
-    );
-
-    const unsubMsgs = onSnapshot(msgsQuery, (snapshot) => {
-      const msgs: AliyahMessage[] = snapshot.docs.map(docSnap => ({
-        id: docSnap.id,
-        role: docSnap.data().role || 'user',
-        content: docSnap.data().content || '',
-        timestamp: docSnap.data().timestamp,
-        topic: docSnap.data().topic
-      }));
-      setAliyahMessages(msgs);
-      setFirestoreSynced(true);
-    }, (err) => {
-      handleFirestoreError(err, OperationType.LIST, `ai_conversations/${convId}/messages`);
+      }, (err) => {
+        console.warn('Firestore Aliyah messages listener fallback:', err);
+      });
     });
 
     return () => {
-      unsubConv();
-      unsubMsgs();
+      unsubAuth();
+      if (unsubConv) unsubConv();
+      if (unsubMsgs) unsubMsgs();
     };
-  }, [activeUser, convId]);
+  }, [activeUser?.uid, convId]);
 
   // 2. PARSE RAW AYAHS TO WORD STATE OBJECTS
   const parseAyahData = useCallback((rawAyahs: any[], transAyahs: any[], pageNum: number): PageAyah[] => {
@@ -1102,18 +1113,22 @@ Provide a structured, deep Tajweed Audit. Return ONLY valid JSON in this exact s
     setAliyahChatInput('');
     setIsAliyahGenerating(true);
 
+    const canSyncCloud = Boolean(auth.currentUser && activeUser && !activeUser.uid.startsWith('local_') && !activeUser.uid.startsWith('rest_'));
     const userPayload = {
       role: 'user' as const,
+      sender: 'user',
+      text: messageText.slice(0, 12000),
       content: messageText,
       timestamp: serverTimestamp(),
+      createdAt: serverTimestamp(),
       topic: `Page ${currentPageNumber} • ${pageSurahInfo.englishName}`
     };
 
-    if (activeUser) {
+    if (canSyncCloud) {
       try {
         await addDoc(collection(db, 'ai_conversations', convId, 'messages'), userPayload);
       } catch (err) {
-        handleFirestoreError(err, OperationType.CREATE, `ai_conversations/${convId}/messages`);
+        console.warn('Could not persist Aliyah user message to Firestore:', err);
       }
     } else {
       setAliyahMessages(prev => [...prev, { id: `user_${Date.now()}`, ...userPayload }]);
@@ -1143,12 +1158,15 @@ Respond warmly, concisely, and supportively with mnemonic tips, Tajweed advice, 
       const data = await response.json();
       const replyText = data.text || "SubhanAllah, I hear you and remember our journey. Let's keep flourishing together.";
 
-      if (activeUser) {
+      if (canSyncCloud) {
         try {
           await addDoc(collection(db, 'ai_conversations', convId, 'messages'), {
             role: 'model',
+            sender: 'assistant',
+            text: replyText.slice(0, 12000),
             content: replyText,
             timestamp: serverTimestamp(),
+            createdAt: serverTimestamp(),
             topic: `Page ${currentPageNumber}`
           });
 
@@ -1157,11 +1175,12 @@ Respond warmly, concisely, and supportively with mnemonic tips, Tajweed advice, 
 
           await updateDoc(doc(db, 'ai_conversations', convId), {
             updatedAt: serverTimestamp(),
+            lastMessage: replyText.slice(0, 1000),
             lastTopic: cleanSnippet,
             topicsSummary: updatedTopics
           });
         } catch (err) {
-          handleFirestoreError(err, OperationType.WRITE, `ai_conversations/${convId}`);
+          console.warn('Could not persist Aliyah reply to Firestore:', err);
         }
       } else {
         setAliyahMessages(prev => [...prev, {
@@ -1246,7 +1265,7 @@ Respond warmly, concisely, and supportively with mnemonic tips, Tajweed advice, 
   };
 
   const clearAliyahHistory = async () => {
-    if (!activeUser) {
+    if (!auth.currentUser || !activeUser || activeUser.uid.startsWith('local_') || activeUser.uid.startsWith('rest_')) {
       setAliyahMessages([]);
       return;
     }
@@ -1260,7 +1279,8 @@ Respond warmly, concisely, and supportively with mnemonic tips, Tajweed advice, 
       });
       showToast("✨ Aliyah memory refreshed!");
     } catch (err) {
-      handleFirestoreError(err, OperationType.DELETE, `ai_conversations/${convId}`);
+      console.warn("Could not clear Aliyah cloud history:", err);
+      setAliyahMessages([]);
     }
   };
 

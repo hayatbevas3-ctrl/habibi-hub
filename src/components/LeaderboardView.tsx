@@ -8,6 +8,7 @@ import {
   onSnapshot,
   where
 } from '../lib/sanctuaryStore.ts';
+import { auth, onAuthStateChanged } from '../lib/sanctuaryAuth.ts';
 import { 
   Trophy, 
   Crown, 
@@ -81,31 +82,46 @@ export default function LeaderboardView({
   const isUserInTopList = currentUserRank > 0;
 
   useEffect(() => {
-    if (!currentUser?.uid) {
+    if (!currentUser?.uid || currentUser.uid.startsWith('local_') || currentUser.uid.startsWith('rest_')) {
       setIsLoading(false);
       return;
     }
-    setIsLoading(true);
 
-    const q = query(
-      collection(db, 'users'),
-      orderBy('hasanat', 'desc'),
-      limit(50)
-    );
+    let unsubFirestore: (() => void) | null = null;
+    const unsubAuth = onAuthStateChanged(auth, (fbUser) => {
+      if (unsubFirestore) {
+        unsubFirestore();
+        unsubFirestore = null;
+      }
+      if (!fbUser) {
+        setIsLoading(false);
+        return;
+      }
 
-    const unsubscribe = onSnapshot(q, (snapshot) => {
-      const usersData: LeaderboardUser[] = [];
-      snapshot.forEach((docSnap) => {
-        usersData.push({ ...docSnap.data() as LeaderboardUser, uid: docSnap.id });
+      setIsLoading(true);
+      const q = query(
+        collection(db, 'users'),
+        orderBy('hasanat', 'desc'),
+        limit(50)
+      );
+
+      unsubFirestore = onSnapshot(q, (snapshot) => {
+        const usersData: LeaderboardUser[] = [];
+        snapshot.forEach((docSnap) => {
+          usersData.push({ ...docSnap.data() as LeaderboardUser, uid: docSnap.id });
+        });
+        setUsers(usersData);
+        setIsLoading(false);
+      }, (error) => {
+        console.warn('Firestore leaderboard listener fallback:', error);
+        setIsLoading(false);
       });
-      setUsers(usersData);
-      setIsLoading(false);
-    }, (error) => {
-      setIsLoading(false);
-      handleFirestoreError(error, OperationType.LIST, 'users');
     });
 
-    return () => unsubscribe();
+    return () => {
+      unsubAuth();
+      if (unsubFirestore) unsubFirestore();
+    };
   }, [currentUser?.uid]);
 
   const filteredUsers = users.filter(u => 

@@ -8,7 +8,8 @@ import {
   onSnapshot,
   db
 } from '../lib/sanctuaryStore.ts';
-import { auth } from '../lib/sanctuaryAuth.ts';
+import { auth, onAuthStateChanged } from '../lib/sanctuaryAuth.ts';
+import { AdminConfigService } from './adminConfigService.ts';
 
 export type ActivityType = 
   | 'registration' 
@@ -92,9 +93,9 @@ export class ActivityLoggerService {
       console.warn("Local storage activity cache error:", e);
     }
 
-    // 3. Write to Firestore /activity_logs
+    // 3. Write to Firestore /activity_logs only when Firebase-authenticated
     try {
-      if (db) {
+      if (db && auth?.currentUser) {
         const logsCol = collection(db, 'activity_logs');
         await addDoc(logsCol, {
           ...logEntry,
@@ -256,43 +257,57 @@ export class ActivityLoggerService {
       onUpdate(localLogs);
     }
 
-    // Connect to live Firestore collection
-    try {
-      if (db) {
-        const q = query(
-          collection(db, 'activity_logs'),
-          orderBy('createdAt', 'desc'),
-          limit(50)
-        );
-
-        unsubFirestore = onSnapshot(q, (snapshot) => {
-          if (!snapshot.empty) {
-            const fetchedLogs: ActivityLogItem[] = snapshot.docs.map(doc => {
-              const data = doc.data();
-              return {
-                id: doc.id,
-                type: data.type || 'hasanat',
-                title: data.title || 'System Event',
-                message: data.message || '',
-                userId: data.userId,
-                userName: data.userName,
-                userEmail: data.userEmail,
-                amount: data.amount,
-                badge: data.badge,
-                rewardTitle: data.rewardTitle,
-                timestamp: data.createdAt?.toDate ? data.createdAt.toDate().toISOString() : (data.timestamp || new Date().toISOString()),
-                createdAt: data.createdAt
-              };
-            });
-            onUpdate(fetchedLogs);
-          }
-        }, (error) => {
-          console.warn("Live activity listener warning (fallback in place):", error);
-        });
+    // Connect to live Firestore collection only when authenticated as admin
+    const attachFirestoreStream = (fbUser: any) => {
+      if (unsubFirestore) {
+        unsubFirestore();
+        unsubFirestore = null;
       }
-    } catch (e) {
-      console.warn("Could not initiate Firestore activity stream:", e);
-    }
+      if (!fbUser || !AdminConfigService.isAdminUser(fbUser)) {
+        return;
+      }
+
+      try {
+        if (db) {
+          const q = query(
+            collection(db, 'activity_logs'),
+            orderBy('createdAt', 'desc'),
+            limit(50)
+          );
+
+          unsubFirestore = onSnapshot(q, (snapshot) => {
+            if (!snapshot.empty) {
+              const fetchedLogs: ActivityLogItem[] = snapshot.docs.map(doc => {
+                const data = doc.data();
+                return {
+                  id: doc.id,
+                  type: data.type || 'hasanat',
+                  title: data.title || 'System Event',
+                  message: data.message || '',
+                  userId: data.userId,
+                  userName: data.userName,
+                  userEmail: data.userEmail,
+                  amount: data.amount,
+                  badge: data.badge,
+                  rewardTitle: data.rewardTitle,
+                  timestamp: data.createdAt?.toDate ? data.createdAt.toDate().toISOString() : (data.timestamp || new Date().toISOString()),
+                  createdAt: data.createdAt
+                };
+              });
+              onUpdate(fetchedLogs);
+            }
+          }, (error) => {
+            console.warn("Live activity listener warning (fallback in place):", error);
+          });
+        }
+      } catch (e) {
+        console.warn("Could not initiate Firestore activity stream:", e);
+      }
+    };
+
+    const unsubAuth = onAuthStateChanged(auth, (fbUser) => {
+      attachFirestoreStream(fbUser);
+    });
 
     // Also listen to local window events
     const handleLocalEvent = (e: any) => {
@@ -306,6 +321,7 @@ export class ActivityLoggerService {
     window.addEventListener('sanctuary_activity_logged', handleLocalEvent);
 
     return () => {
+      unsubAuth();
       if (unsubFirestore) unsubFirestore();
       window.removeEventListener('sanctuary_activity_logged', handleLocalEvent);
     };

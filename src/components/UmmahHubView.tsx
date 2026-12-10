@@ -34,7 +34,7 @@ import {
   deleteDoc,
   db
 } from '../lib/sanctuaryStore.ts';
-import { auth } from '../lib/sanctuaryAuth.ts';
+import { auth, onAuthStateChanged } from '../lib/sanctuaryAuth.ts';
 import { handleFirestoreError, OperationType } from '../lib/utils.ts';
 import { notificationService } from '../services/notificationService.ts';
 import islamicGeometryBg from '../assets/images/resource_islamic_geometry_1795771957337.jpg';
@@ -213,11 +213,16 @@ export default function UmmahHubView({
 
   // Load real members from Firestore
   useEffect(() => {
-    if (!currentUser?.uid) {
+    if (!currentUser?.uid || currentUser.uid.startsWith('local_') || currentUser.uid.startsWith('rest_')) {
       setLoading(false);
       return;
     }
-    const fetchUsers = async () => {
+
+    const unsubscribe = onAuthStateChanged(auth, async (fbUser) => {
+      if (!fbUser) {
+        setLoading(false);
+        return;
+      }
       try {
         setLoading(true);
         const q = query(
@@ -239,17 +244,17 @@ export default function UmmahHubView({
               isPremium: !!data.isPremium
             } as UmmahUser;
           })
-          .filter(u => u.uid !== currentUser?.uid);
+          .filter(u => u.uid !== fbUser.uid);
 
         setUsers(userList);
       } catch (error) {
-        handleFirestoreError(error, OperationType.GET, 'users');
+        console.warn('UmmahHub fetch users fallback:', error);
       } finally {
         setLoading(false);
       }
-    };
+    });
 
-    fetchUsers();
+    return () => unsubscribe();
   }, [currentUser?.uid]);
 
   // Send request with full payload for receiver visibility

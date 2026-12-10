@@ -96,6 +96,8 @@ service cloud.firestore {
           'premiumActivatedAt', 'premiumExpiresAt', 'unlimitedVip',
           'masterCodeUsed', 'gatePassUsed', 'promoCodeUsed', 'redeemedPasses',
           'isHabibiKing', 'onboardingCompleted', 'tourCompleted',
+          'coins', 'unlockedShopItems', 'equippedTitle', 'isOnline', 'location',
+          'isBanned', 'directAlert', 'directAlertAt', 'adminNotes',
           'createdAt', 'updatedAt', 'lastSeen'
         ]) &&
         isValidId(data.uid) &&
@@ -120,6 +122,14 @@ service cloud.firestore {
         isOptionalBool(data, 'isHabibiKing') &&
         isOptionalBool(data, 'onboardingCompleted') &&
         isOptionalBool(data, 'tourCompleted') &&
+        isOptionalNumber(data, 'coins') &&
+        isOptionalStringList(data, 'unlockedShopItems', 200) &&
+        isOptionalBoundedString(data, 'equippedTitle', 120) &&
+        isOptionalBool(data, 'isOnline') &&
+        isOptionalBoundedString(data, 'location', 160) &&
+        isOptionalBool(data, 'isBanned') &&
+        isOptionalBoundedString(data, 'directAlert', 1000) &&
+        isOptionalBoundedString(data, 'adminNotes', 2000) &&
         (!('bookmarks' in data) || (data.bookmarks is list && data.bookmarks.size() <= 300)) &&
         isOptionalStringList(data, 'redeemedPasses', 50);
     }
@@ -216,6 +226,7 @@ service cloud.firestore {
         isOptionalBoundedString(data, 'category', 64) &&
         isOptionalNumber(data, 'likes') &&
         isOptionalNumber(data, 'views') &&
+        isOptionalNumber(data, 'commentsCount') &&
         isOptionalStringList(data, 'likedBy', 5000);
     }
 
@@ -256,6 +267,7 @@ service cloud.firestore {
         isOptionalBool(data, 'verified') &&
         isOptionalBoundedString(data, 'createdBy', 128) &&
         isOptionalBoundedString(data, 'lastMessage', 1000) &&
+        isOptionalBoundedString(data, 'lastSenderId', 128) &&
         isOptionalStringList(data, 'participants', 200);
     }
 
@@ -317,7 +329,7 @@ service cloud.firestore {
     function isValidListing(data) {
       return data is map &&
         data.keys().hasAll(['sellerId', 'title']) &&
-        data.keys().size() <= 35 &&
+        data.keys().size() <= 55 &&
         isValidId(data.sellerId) &&
         isBoundedString(data.title, 1, 200) &&
         isOptionalBoundedString(data, 'description', 4000) &&
@@ -327,8 +339,16 @@ service cloud.firestore {
         isOptionalNumber(data, 'views') &&
         isOptionalNumber(data, 'rating') &&
         isOptionalBool(data, 'isFlagged') &&
+        isOptionalBool(data, 'halalCertified') &&
+        isOptionalBool(data, 'isDigital') &&
         isOptionalBoundedString(data, 'flagReason', 1000) &&
         isOptionalBoundedString(data, 'category', 64) &&
+        isOptionalBoundedString(data, 'aisle', 64) &&
+        isOptionalBoundedString(data, 'brand', 160) &&
+        isOptionalBoundedString(data, 'unitLabel', 120) &&
+        isOptionalBoundedString(data, 'cityLocation', 160) &&
+        isOptionalBoundedString(data, 'downloadUrl', 1000) &&
+        isOptionalBoundedString(data, 'downloadFormat', 64) &&
         (!('reviews' in data) || (data.reviews is list && data.reviews.size() <= 500));
     }
 
@@ -357,11 +377,12 @@ service cloud.firestore {
     function isValidPostReport(data) {
       return data is map &&
         data.keys().hasAll(['postId', 'reason']) &&
-        data.keys().size() <= 15 &&
+        data.keys().size() <= 20 &&
         isValidId(data.postId) &&
         isBoundedString(data.reason, 1, 1000) &&
+        isOptionalBoundedString(data, 'details', 2000) &&
         (!('reporterId' in data) || isValidId(data.reporterId)) &&
-        (!('status' in data) || data.status in ['pending', 'resolved', 'dismissed']);
+        (!('status' in data) || data.status in ['pending', 'resolved', 'dismissed', 'reviewed', 'actioned']);
     }
 
     function isValidCreatorMessage(data) {
@@ -430,20 +451,28 @@ service cloud.firestore {
     function isValidAiConversation(data) {
       return data is map &&
         data.keys().hasAll(['userId']) &&
-        data.keys().hasOnly(['id', 'userId', 'title', 'lastMessage', 'updatedAt', 'createdAt']) &&
+        data.keys().hasOnly(['id', 'userId', 'title', 'lastMessage', 'lastTopic', 'topicsSummary', 'updatedAt', 'createdAt']) &&
         isValidId(data.userId) &&
         isOptionalBoundedString(data, 'id', 128) &&
         isOptionalBoundedString(data, 'title', 200) &&
-        isOptionalBoundedString(data, 'lastMessage', 1000);
+        isOptionalBoundedString(data, 'lastMessage', 1000) &&
+        isOptionalBoundedString(data, 'lastTopic', 200) &&
+        isOptionalStringList(data, 'topicsSummary', 200);
     }
 
     function isValidAiMessage(data) {
       return data is map &&
-        data.keys().hasAll(['text']) &&
-        data.keys().hasOnly(['id', 'sender', 'role', 'text', 'createdAt']) &&
-        isBoundedString(data.text, 1, 12000) &&
+        (
+          ('text' in data && isBoundedString(data.text, 0, 12000)) ||
+          ('content' in data && isBoundedString(data.content, 0, 12000))
+        ) &&
+        data.keys().hasOnly(['id', 'sender', 'role', 'text', 'content', 'topic', 'attachments', 'timestamp', 'createdAt']) &&
+        isOptionalBoundedString(data, 'text', 12000) &&
+        isOptionalBoundedString(data, 'content', 12000) &&
+        isOptionalBoundedString(data, 'topic', 200) &&
         isOptionalBoundedString(data, 'sender', 32) &&
-        isOptionalBoundedString(data, 'role', 32);
+        isOptionalBoundedString(data, 'role', 32) &&
+        (!('attachments' in data) || (data.attachments is list && data.attachments.size() <= 20));
     }
 
     // =========================================================================
@@ -503,6 +532,7 @@ service cloud.firestore {
               'isPremium', 'subscriptionTier', 'subscriptionExpired',
               'premiumActivatedAt', 'premiumExpiresAt', 'unlimitedVip',
               'masterCodeUsed', 'gatePassUsed', 'promoCodeUsed', 'redeemedPasses',
+              'coins', 'unlockedShopItems', 'equippedTitle', 'isOnline', 'location',
               'onboardingCompleted', 'tourCompleted', 'lastSeen', 'updatedAt'
             ])
           )
@@ -622,7 +652,7 @@ service cloud.firestore {
         (
           isAdmin() ||
           (existing().userId == request.auth.uid && incoming().diff(existing()).affectedKeys().hasOnly(['caption', 'category'])) ||
-          incoming().diff(existing()).affectedKeys().hasOnly(['likes', 'views', 'likedBy'])
+          incoming().diff(existing()).affectedKeys().hasOnly(['likes', 'views', 'likedBy', 'commentsCount'])
         );
 
       allow delete: if isValidId(storyId) && (existing().userId == request.auth.uid || isAdmin());
@@ -685,7 +715,7 @@ service cloud.firestore {
           (
             (!('type' in existing()) || existing().type != 'private' || ('participants' in existing() && request.auth.uid in existing().participants)) &&
             incoming().diff(existing()).affectedKeys().hasOnly([
-              'lastMessage', 'lastMessageAt', 'updatedAt', 'participants', 'participantNames', 'participantPhotos', 'name', 'title', 'type', 'isBusiness', 'pinnedMessage'
+              'lastMessage', 'lastMessageAt', 'lastSenderId', 'updatedAt', 'participants', 'participantNames', 'participantPhotos', 'name', 'title', 'type', 'isBusiness', 'pinnedMessage'
             ])
           )
         );
@@ -778,7 +808,7 @@ service cloud.firestore {
           (
             existing().status == 'pending' &&
             existing().toId == request.auth.uid &&
-            incoming().diff(existing()).affectedKeys().hasOnly(['status', 'updatedAt'])
+            incoming().diff(existing()).affectedKeys().hasOnly(['status', 'updatedAt', 'acceptedAt'])
           )
         );
       allow delete: if isValidId(requestId) &&
@@ -868,7 +898,11 @@ service cloud.firestore {
         (incoming().sellerId == request.auth.uid || isAdmin());
       allow update: if isSignedIn() && isValidId(listingId) && isValidListing(incoming()) && (
         isAdmin() ||
-        (existing().sellerId == request.auth.uid && incoming().diff(existing()).affectedKeys().hasOnly(['title', 'description', 'price', 'coinPrice', 'stockCount', 'category', 'images', 'updatedAt', 'lastEditedBy'])) ||
+        (existing().sellerId == request.auth.uid && incoming().diff(existing()).affectedKeys().hasOnly([
+          'title', 'description', 'price', 'coinPrice', 'stockCount', 'category',
+          'aisle', 'brand', 'condition', 'cityLocation', 'unitLabel', 'halalCertified',
+          'isDigital', 'downloadUrl', 'downloadFormat', 'images', 'imageUrl', 'updatedAt', 'lastEditedBy'
+        ])) ||
         incoming().diff(existing()).affectedKeys().hasOnly(['views', 'stockCount', 'reviews', 'rating', 'isFlagged', 'flagReason', 'flaggedBy', 'flaggedAt'])
       );
       allow delete: if isValidId(listingId) && (existing().sellerId == request.auth.uid || isAdmin());
@@ -1081,7 +1115,7 @@ service cloud.firestore {
       allow update: if isSignedIn() && isValidId(convId) && isValidAiConversation(incoming()) &&
         incoming().userId == existing().userId &&
         (existing().userId == request.auth.uid || isAdmin()) &&
-        incoming().diff(existing()).affectedKeys().hasOnly(['title', 'lastMessage', 'updatedAt']);
+        incoming().diff(existing()).affectedKeys().hasOnly(['title', 'lastMessage', 'lastTopic', 'topicsSummary', 'updatedAt']);
       allow delete: if isValidId(convId) && (existing().userId == request.auth.uid || isAdmin());
 
       match /messages/{messageId} {

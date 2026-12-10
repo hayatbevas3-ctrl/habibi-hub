@@ -277,7 +277,6 @@ export default function App() {
         qs.has('transaction_id') ||
         ['/payment-success', '/payment/success', '/paytrust/success'].includes(window.location.pathname);
       if (isPaymentReturn) return false;
-      if (sessionStorage.getItem('sanctuary_splash_seen') === '1') return false;
     } catch {}
     return true;
   });
@@ -409,19 +408,36 @@ export default function App() {
     };
   }, [currentUser?.uid]);
 
-  // Reactive listener for Ramadan status & auto-welcome
+  const wasRamadanActiveRef = useRef<boolean>(ramadanStatus.isRamadanActive);
+
+  // Reactive listener for Ramadan status, whole-app DOM theme flag, & auto-welcome
   useEffect(() => {
-    const update = () => {
+    const syncDomFlag = (active: boolean) => {
+      if (typeof document !== 'undefined') {
+        document.documentElement.setAttribute('data-ramadan', active ? 'true' : 'false');
+        document.documentElement.classList.toggle('ramadan-active', active);
+      }
+    };
+
+    const update = (fromManualEvent = false) => {
       const nextStatus = getRamadanStatus();
       setRamadanStatus(nextStatus);
-      void notificationService.triggerRamadanWelcomeIfDue(nextStatus);
+      syncDomFlag(nextStatus.isRamadanActive);
+      const justEntered = !wasRamadanActiveRef.current && nextStatus.isRamadanActive;
+      wasRamadanActiveRef.current = nextStatus.isRamadanActive;
+
+      void notificationService.triggerRamadanWelcomeIfDue(nextStatus, fromManualEvent && justEntered);
+      if (fromManualEvent) {
+        void notificationService.resyncNativeSchedules();
+      }
     };
-    update();
-    const interval = setInterval(update, 60000);
-    window.addEventListener('ramadan_mode_updated', update);
+    update(false);
+    const interval = setInterval(() => update(false), 60000);
+    const onRamadanEvent = () => update(true);
+    window.addEventListener('ramadan_mode_updated', onRamadanEvent);
     return () => {
       clearInterval(interval);
-      window.removeEventListener('ramadan_mode_updated', update);
+      window.removeEventListener('ramadan_mode_updated', onRamadanEvent);
     };
   }, []);
 
@@ -1458,10 +1474,10 @@ export default function App() {
   }, [location.pathname]);
 
   useEffect(() => {
-    // Splash Screen safety fallback (fast handoff)
+    // Splash Screen safety fallback (matches moderate 3-beat Aloha -> Firdaws -> Habibi pacing)
     const timer = setTimeout(() => {
       setShowSplash(false);
-    }, 1500);
+    }, 6200);
 
     return () => clearTimeout(timer);
   }, []);
@@ -1493,48 +1509,60 @@ export default function App() {
 
   useEffect(() => {
     const uid = currentUser?.uid;
-    if (!uid) return;
+    if (!uid || uid.startsWith('local_') || uid.startsWith('rest_')) return;
 
-    // Leaderboard listener to find top user (Habibi Crown)
-    const q = query(
-      collection(db, 'users'),
-      where('hasanat', '>', 0),
-      orderBy('hasanat', 'desc'),
-      limit(1)
-    );
-    
-    const unsubscribe = onSnapshot(q, (snapshot) => {
-      if (!snapshot.empty) {
-        const topUser = snapshot.docs[0];
-        setTopUserId((prev) => (prev === topUser.id ? prev : topUser.id));
+    let unsubFirestore: (() => void) | null = null;
+    const unsubAuth = onAuthStateChanged(auth, (fbUser) => {
+      if (unsubFirestore) {
+        unsubFirestore();
+        unsubFirestore = null;
+      }
+      if (!fbUser) return;
 
-        // Habibi King Reward: If I am the top user, grant premium!
-        if (topUser.id === uid) {
-          const userRef = doc(db, 'users', uid);
-          const topUserData = topUser.data();
-          
-          if (!topUserData.isPremium) {
-            updateDoc(userRef, { 
-              isPremium: true
-            }).then(() => {
-              if (!isPremiumRef.current) {
-                setIsPremium(true);
-                notificationService.notify(
-                  'Sacred Ascension',
-                  'You have been crowned the Habibi King! Premium Sanctuary access is yours.',
-                  'system',
-                  '/leaderboard'
-                );
-              }
-            }).catch(e => console.error("Failed to award Habibi King status", e));
+      // Leaderboard listener to find top user (Habibi Crown)
+      const q = query(
+        collection(db, 'users'),
+        where('hasanat', '>', 0),
+        orderBy('hasanat', 'desc'),
+        limit(1)
+      );
+
+      unsubFirestore = onSnapshot(q, (snapshot) => {
+        if (!snapshot.empty) {
+          const topUser = snapshot.docs[0];
+          setTopUserId((prev) => (prev === topUser.id ? prev : topUser.id));
+
+          // Habibi King Reward: If I am the top user, grant premium!
+          if (topUser.id === fbUser.uid) {
+            const userRef = doc(db, 'users', fbUser.uid);
+            const topUserData = topUser.data();
+
+            if (!topUserData.isPremium) {
+              updateDoc(userRef, {
+                isPremium: true
+              }).then(() => {
+                if (!isPremiumRef.current) {
+                  setIsPremium(true);
+                  notificationService.notify(
+                    'Sacred Ascension',
+                    'You have been crowned the Habibi King! Premium Sanctuary access is yours.',
+                    'system',
+                    '/leaderboard'
+                  );
+                }
+              }).catch(e => console.error("Failed to award Habibi King status", e));
+            }
           }
         }
-      }
-    }, (e) => {
-      handleFirestoreError(e, OperationType.GET, 'users');
+      }, (e) => {
+        console.warn('Top leaderboard listener warning:', e);
+      });
     });
 
-    return () => unsubscribe();
+    return () => {
+      unsubAuth();
+      if (unsubFirestore) unsubFirestore();
+    };
   }, [currentUser?.uid]);
 
   const lastSeenDirectAlertRef = useRef<string | null>(null);
@@ -1544,8 +1572,19 @@ export default function App() {
     const uid = currentUser?.uid;
     if (!uid) return;
 
-    const userRef = doc(db, 'users', uid);
-    const unsubFirestore = onSnapshot(userRef, (snap) => {
+    let unsubFirestore: (() => void) | null = null;
+    let unsubAuth: (() => void) | null = null;
+
+    if (!uid.startsWith('local_') && !uid.startsWith('rest_')) {
+      unsubAuth = onAuthStateChanged(auth, (fbUser) => {
+        if (unsubFirestore) {
+          unsubFirestore();
+          unsubFirestore = null;
+        }
+        if (!fbUser) return;
+
+        const userRef = doc(db, 'users', fbUser.uid);
+        unsubFirestore = onSnapshot(userRef, (snap) => {
       if (snap.exists()) {
         const data = snap.data();
         const activeCur = currentUserRef.current;
@@ -1634,6 +1673,8 @@ export default function App() {
     }, (e) => {
       console.warn("User live sync stream warning:", e);
     });
+      });
+    }
 
     // Local window event listener for instantaneous UI reactivity
     const handleLocalUserUpdate = (e: any) => {
@@ -1687,7 +1728,8 @@ export default function App() {
     window.addEventListener('sanctuary_direct_alert', handleDirectAlertEvent);
 
     return () => {
-      unsubFirestore();
+      if (unsubAuth) unsubAuth();
+      if (unsubFirestore) unsubFirestore();
       window.removeEventListener('sanctuary_user_updated', handleLocalUserUpdate);
       window.removeEventListener('sanctuary_direct_alert', handleDirectAlertEvent);
     };
@@ -1876,7 +1918,7 @@ export default function App() {
   // Friend Request Listener for Notifications (avoids composite index requirement)
   useEffect(() => {
     const uid = currentUser?.uid;
-    if (!uid) return;
+    if (!uid || uid.startsWith('local_') || uid.startsWith('rest_') || !auth.currentUser) return;
 
     let isFirstReqSnap = true;
     const seenReqIds = new Set<string>();
@@ -1922,7 +1964,7 @@ export default function App() {
   // Friend Request Accepted Listener for Notifications (avoids composite index requirement)
   useEffect(() => {
     const uid = currentUser?.uid;
-    if (!uid) return;
+    if (!uid || uid.startsWith('local_') || uid.startsWith('rest_') || !auth.currentUser) return;
 
     let isFirstAcceptedSnap = true;
     const seenAcceptedIds = new Set<string>();
@@ -1968,28 +2010,43 @@ export default function App() {
   // Bookmarks Listener
   useEffect(() => {
     const uid = currentUser?.uid;
-    if (!uid) {
+    if (!uid || uid.startsWith('local_') || uid.startsWith('rest_')) {
       setBookmarks([]);
       return;
     }
 
-    const q = query(
-      collection(db, 'users', uid, 'ayahBookmarks'),
-      orderBy('createdAt', 'desc'),
-      limit(200)
-    );
+    let unsubFirestore: (() => void) | null = null;
+    const unsubAuth = onAuthStateChanged(auth, (fbUser) => {
+      if (unsubFirestore) {
+        unsubFirestore();
+        unsubFirestore = null;
+      }
+      if (!fbUser) {
+        setBookmarks([]);
+        return;
+      }
 
-    const unsubscribe = onSnapshot(q, (snapshot) => {
-      const bks: Ayah[] = snapshot.docs.map(doc => ({
-        ...doc.data(),
-        number: Number(doc.id) // Ayah number is the doc ID
-      } as any));
-      setBookmarks(bks);
-    }, (error) => {
-      handleFirestoreError(error, OperationType.GET, `users/${uid}/ayahBookmarks`);
+      const q = query(
+        collection(db, 'users', fbUser.uid, 'ayahBookmarks'),
+        orderBy('createdAt', 'desc'),
+        limit(200)
+      );
+
+      unsubFirestore = onSnapshot(q, (snapshot) => {
+        const bks: Ayah[] = snapshot.docs.map(doc => ({
+          ...doc.data(),
+          number: Number(doc.id) // Ayah number is the doc ID
+        } as any));
+        setBookmarks(bks);
+      }, (error) => {
+        console.warn('Firestore bookmarks listener fallback:', error);
+      });
     });
 
-    return () => unsubscribe();
+    return () => {
+      unsubAuth();
+      if (unsubFirestore) unsubFirestore();
+    };
   }, [currentUser?.uid]);
 
   
@@ -2642,11 +2699,22 @@ export default function App() {
       >
         {/* Top Sacred Logo */}
         <div 
-          onClick={() => navigate('/home')}
-          className="w-10 h-10 rounded-xl overflow-hidden border border-brand-primary/40 shadow-lg shadow-brand-primary/25 shrink-0 group cursor-pointer bg-brand-depth p-1 flex items-center justify-center text-brand-primary active:scale-95 transition-all"
-          title="Habibi Islamic Sanctuary"
+          onClick={() => navigate(isRamadanActive ? '/ramadan' : '/home')}
+          className={`relative w-10 h-10 rounded-xl overflow-visible border shadow-lg shrink-0 group cursor-pointer bg-brand-depth p-1 flex items-center justify-center text-brand-primary active:scale-95 transition-all ${
+            isRamadanActive
+              ? 'border-[#047857]/60 dark:border-amber-400/70 shadow-[#047857]/20 dark:shadow-amber-400/25'
+              : 'border-brand-primary/40 shadow-brand-primary/25'
+          }`}
+          title={isRamadanActive ? `Ramadan Day ${ramadanStatus.ramadanDay}/30 · Open Ramadan Sanctuary` : 'Habibi Islamic Sanctuary'}
         >
           <Moon size={20} className="fill-brand-primary/25 text-brand-primary group-hover:scale-110 group-hover:rotate-12 transition-transform" />
+          {isRamadanActive && (
+            <span
+              className="absolute -top-1 -right-1 px-1 min-w-[16px] h-4 rounded-full bg-[#047857] dark:bg-amber-400 text-white dark:text-slate-950 text-[8px] font-black font-mono flex items-center justify-center shadow"
+            >
+              {ramadanStatus.ramadanDay}
+            </span>
+          )}
         </div>
         
         {/* Navigation Items (Glued, Compact, Absolute Overflow Hidden, Never Moves or Scrolls) */}
@@ -2783,6 +2851,19 @@ export default function App() {
                 <Moon size={14} className="fill-brand-primary/30 text-brand-primary" />
               </div>
               <span className="text-sm font-black text-app-text uppercase tracking-tight truncate">HABIBI</span>
+              {isRamadanActive && (
+                <button
+                  type="button"
+                  onClick={(e) => {
+                    e.stopPropagation();
+                    navigate('/ramadan');
+                  }}
+                  className="px-1.5 py-0.5 rounded-md bg-[#047857]/12 dark:bg-amber-400/15 border border-[#047857]/30 dark:border-amber-400/35 text-[9px] font-black font-mono text-[#047857] dark:text-amber-300 uppercase tracking-wider shrink-0 cursor-pointer"
+                  title={`Ramadan Day ${ramadanStatus.ramadanDay} of 30`}
+                >
+                  RMD {ramadanStatus.ramadanDay}
+                </button>
+              )}
             </div>
           </div>
 
@@ -2881,6 +2962,18 @@ export default function App() {
                 {darkMode ? <Sun size={16} /> : <Moon size={16} />}
                 <span className="hidden lg:inline">{darkMode ? 'Light' : 'Dark'}</span>
              </button>
+
+             {isRamadanActive && (
+                <button
+                  type="button"
+                  onClick={() => navigate('/ramadan')}
+                  className="h-10 px-3 rounded-full border border-[#047857]/35 dark:border-amber-400/35 bg-[#047857]/10 dark:bg-amber-400/10 hover:bg-[#047857]/20 dark:hover:bg-amber-400/20 flex items-center gap-1.5 text-[#047857] dark:text-amber-300 font-bold text-xs transition-all cursor-pointer shrink-0"
+                  title="Open Ramadan Sanctuary & Daily Fasting Clock"
+                >
+                  <Moon size={14} className="fill-current shrink-0" />
+                  <span className="font-mono tabular-nums">Ramadan {ramadanStatus.ramadanDay}/30</span>
+                </button>
+             )}
 
              <div className="flex items-baseline gap-1.5 px-3 py-1.5 bg-brand-primary/10 rounded-full border border-brand-primary/20">
                 <span className="text-[10px] font-black text-brand-primary uppercase">Hasanat</span>

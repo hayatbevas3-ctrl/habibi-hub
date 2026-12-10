@@ -837,7 +837,7 @@ export default function FeedView({
         }
       } catch (e) {}
     }, (error) => {
-      handleFirestoreError(error, OperationType.LIST, 'posts');
+      console.warn('Firestore posts listener error:', error);
       setLoading(false);
     });
 
@@ -1046,7 +1046,7 @@ export default function FeedView({
         });
         publishStories();
       }, (err) => {
-        handleFirestoreError(err, OperationType.LIST, 'stories');
+        console.warn('Firestore stories listener error:', err);
       });
     } catch (err) {
       console.warn("Firestore stories query setup error:", err);

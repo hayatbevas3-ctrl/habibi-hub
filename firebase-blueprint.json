@@ -17,6 +17,14 @@
         "duaCount": { "type": "number" },
         "isPremium": { "type": "boolean" },
         "subscriptionTier": { "type": "string", "maxLength": 64 },
+        "coins": { "type": "number" },
+        "unlockedShopItems": { "type": "array", "items": { "type": "string" } },
+        "equippedTitle": { "type": "string", "maxLength": 120 },
+        "isOnline": { "type": "boolean" },
+        "location": { "type": "string", "maxLength": 160 },
+        "isBanned": { "type": "boolean" },
+        "directAlert": { "type": "string", "maxLength": 1000 },
+        "adminNotes": { "type": "string", "maxLength": 2000 },
         "onboardingCompleted": { "type": "boolean" },
         "tourCompleted": { "type": "boolean" },
         "createdAt": { "type": "string", "format": "date-time" },
@@ -131,6 +139,7 @@
         "category": { "type": "string", "maxLength": 64 },
         "likes": { "type": "number" },
         "views": { "type": "number" },
+        "commentsCount": { "type": "number" },
         "createdAt": { "type": "string", "format": "date-time" }
       },
       "required": ["userId", "user", "mediaUrl"]
@@ -157,6 +166,7 @@
         "type": { "type": "string", "maxLength": 32 },
         "createdBy": { "type": "string", "maxLength": 128 },
         "lastMessage": { "type": "string", "maxLength": 1000 },
+        "lastSenderId": { "type": "string", "maxLength": 128 },
         "updatedAt": { "type": "string", "format": "date-time" }
       },
       "required": ["createdBy"]
@@ -233,7 +243,16 @@
         "description": { "type": "string", "maxLength": 4000 },
         "price": { "type": "number" },
         "coinPrice": { "type": "number" },
+        "pricingMode": { "type": "string", "maxLength": 32 },
         "category": { "type": "string", "maxLength": 64 },
+        "aisle": { "type": "string", "maxLength": 64 },
+        "brand": { "type": "string", "maxLength": 160 },
+        "unitLabel": { "type": "string", "maxLength": 120 },
+        "imageUrl": { "type": "string", "maxLength": 500000 },
+        "cityLocation": { "type": "string", "maxLength": 160 },
+        "halalCertified": { "type": "boolean" },
+        "isDigital": { "type": "boolean" },
+        "downloadFormat": { "type": "string", "maxLength": 64 },
         "isFlagged": { "type": "boolean" },
         "views": { "type": "number" },
         "createdAt": { "type": "string", "format": "date-time" }
@@ -258,7 +277,8 @@
         "postId": { "type": "string", "minLength": 1, "maxLength": 128 },
         "reporterId": { "type": "string", "minLength": 1, "maxLength": 128 },
         "reason": { "type": "string", "minLength": 1, "maxLength": 1000 },
-        "status": { "type": "string", "enum": ["pending", "resolved", "dismissed"] },
+        "details": { "type": "string", "maxLength": 2000 },
+        "status": { "type": "string", "enum": ["pending", "resolved", "dismissed", "reviewed", "actioned"] },
         "createdAt": { "type": "string", "format": "date-time" }
       },
       "required": ["postId", "reporterId", "reason"]
@@ -329,6 +349,8 @@
       "properties": {
         "userId": { "type": "string", "minLength": 1, "maxLength": 128 },
         "title": { "type": "string", "maxLength": 200 },
+        "lastMessage": { "type": "string", "maxLength": 1000 },
+        "lastTopic": { "type": "string", "maxLength": 200 },
         "updatedAt": { "type": "string", "format": "date-time" }
       },
       "required": ["userId"]
@@ -339,7 +361,10 @@
       "type": "object",
       "properties": {
         "sender": { "type": "string", "enum": ["user", "assistant", "ai"] },
+        "role": { "type": "string", "enum": ["user", "model", "assistant"] },
         "text": { "type": "string", "maxLength": 12000 },
+        "content": { "type": "string", "maxLength": 12000 },
+        "topic": { "type": "string", "maxLength": 200 },
         "createdAt": { "type": "string", "format": "date-time" }
       },
       "required": ["text"]

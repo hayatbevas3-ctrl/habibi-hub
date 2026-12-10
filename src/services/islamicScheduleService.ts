@@ -437,3 +437,98 @@ export function getRamadanStatus(customNow?: Date): RamadanStatus {
   };
 }
 
+export interface RamadanSelfCareGuidance {
+  headline: string;
+  bodyCare: string;
+  heartAndAdab: string;
+  phaseTip: string;
+}
+
+const DAILY_RAMADAN_SELFCARE_TIPS: Array<{ headline: string; bodyCare: string; heartAndAdab: string }> = [
+  {
+    headline: 'Begin Gently Without Pressure',
+    bodyCare: 'Pace your day slowly while your body adjusts to fasting; sip plenty of water between Maghrib and Fajr.',
+    heartAndAdab: 'Speak kindly to yourself when focus dips. Allah rewards sincere effort more than hurried perfection.',
+  },
+  {
+    headline: 'Nourish Without Rush',
+    bodyCare: 'Eat unhurriedly at Suhoor and Iftar—let warm water, dates, and simple foods restore you.',
+    heartAndAdab: 'Let hunger remind you to show extra patience to family, coworkers, and strangers alike.',
+  },
+  {
+    headline: 'Protect Your Quiet Peace',
+    bodyCare: 'Step away from noisy screens for 15 minutes today and rest your eyes and shoulders.',
+    heartAndAdab: 'When irritation rises, whisper "Inni sa’im" (I am fasting) and choose a gentle reply.',
+  },
+  {
+    headline: 'Rest Is Part of Worship',
+    bodyCare: 'Take a brief 20-minute afternoon Qaylulah (rest) without guilt so evening prayer feels lighter.',
+    heartAndAdab: 'You do not have to carry everything at once—hand tomorrow’s worries over in sincere Du’a.',
+  },
+  {
+    headline: 'Soft Speech, Calm Heart',
+    bodyCare: 'Avoid heavy sugary or fried foods tonight so digestion and night rest remain peaceful.',
+    heartAndAdab: 'Fast with your words today: replace self-criticism or gossip with one quiet phrase of gratitude.',
+  },
+  {
+    headline: 'Breathe Through Midday Fatigue',
+    bodyCare: 'Cool water on your wrists and face during Wudu refreshes clarity when afternoon energy fades.',
+    heartAndAdab: 'Every patient hour while tired is seen by Al-Latif, the Most Gentle.',
+  },
+  {
+    headline: 'Hydration & Gratitude Rhythm',
+    bodyCare: 'Keep a glass of water nearby after Iftar and take small, steady sips through the night.',
+    heartAndAdab: 'Write or whisper three small blessings from today before going to sleep.',
+  },
+  {
+    headline: 'Give Without Draining Yourself',
+    bodyCare: 'Listen to your energy limits today—simple, consistent deeds outlast exhausting sprints.',
+    heartAndAdab: 'A warm smile, forgiven slight, or quiet meal shared is noble Sadaqah.',
+  },
+  {
+    headline: 'Release Yesterday’s Mistakes',
+    bodyCare: 'Reset your sleep schedule tonight so waking for Suhoor feels gentle on your body.',
+    heartAndAdab: 'Do not dwell on missed goals; Ramadan is a month of returning, not self-punishment.',
+  },
+  {
+    headline: 'Crown the First Ten Days in Mercy',
+    bodyCare: 'Stretch gently after Taraweeh and keep tomorrow’s Suhoor light, warm, and hydrating.',
+    heartAndAdab: 'Show yourself the same mercy you ask from Ar-Rahman tonight.',
+  },
+];
+
+export function getRamadanAshraLabel(status: RamadanStatus): string {
+  if (status.isLastTenNights) {
+    return status.isOddNight ? 'Odd Night · Seek Laylatul Qadr' : '3rd Ashra · Last 10 Nights';
+  }
+  if (status.ramadanDay >= 11) {
+    return '2nd Ashra · Forgiveness (Maghfirah)';
+  }
+  return '1st Ashra · Mercy (Rahmah)';
+}
+
+export function getRamadanSelfCareGuidance(
+  ramadanDay: number,
+  phase: FastingProgress['phase']
+): RamadanSelfCareGuidance {
+  const safeIdx = Math.max(0, (Math.max(1, ramadanDay) - 1) % DAILY_RAMADAN_SELFCARE_TIPS.length);
+  const daily = DAILY_RAMADAN_SELFCARE_TIPS[safeIdx];
+
+  const phaseTip =
+    phase === 'suhoor'
+      ? 'Suhoor Window: Drink water slowly, eat nourishing slow-release food, and set a calm Niyyah without rushing.'
+      : phase === 'iftar_golden'
+      ? 'Golden Hour before Iftar: Set distractions aside, soften your heart, and ask Allah gently for everything you need.'
+      : phase === 'night_vigil'
+      ? 'Night Window: Rehydrate steadily, pray Taraweeh/Witr at your own peaceful pace, and protect your sleep.'
+      : 'During Your Fast: Pace your energy, pause for quiet breaths when tired, and treat yourself and others with gentleness.';
+
+  return {
+    headline: daily.headline,
+    bodyCare: daily.bodyCare,
+    heartAndAdab: daily.heartAndAdab,
+    phaseTip,
+  };
+}
+
+

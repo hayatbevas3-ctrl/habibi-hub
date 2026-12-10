@@ -1079,7 +1079,7 @@ export default function HajjMap({
       <div className="grid grid-cols-1 lg:grid-cols-12 gap-5 items-stretch">
         <div
           data-maplibre-wrapper="true"
-          className="lg:col-span-7 h-[420px] sm:h-[480px] lg:h-[600px] rounded-3xl overflow-hidden border border-brand-border shadow-2xl relative bg-slate-900"
+          className="lg:col-span-7 h-[420px] sm:h-[480px] lg:h-[600px] rounded-3xl overflow-hidden border border-brand-border shadow-2xl relative isolate z-0 bg-slate-900"
         >
           <OpenStreetMapView
             center={mapCenter}
@@ -1098,7 +1098,7 @@ export default function HajjMap({
           />
 
           {/* Top-Left Map Style Switcher */}
-          <div data-keep-dark="true" data-maplibre-overlay="true" className="absolute top-3 left-3 z-[800] flex items-center gap-1 p-1 rounded-xl bg-slate-950/85 backdrop-blur-md border border-white/15 shadow-lg">
+          <div data-keep-dark="true" data-maplibre-overlay="true" className="absolute top-3 left-3 z-20 flex items-center gap-1 p-1 rounded-xl bg-slate-950/85 backdrop-blur-md border border-white/15 shadow-lg">
             {(
               [
                 { id: 'roadmap', label: 'Street' },
@@ -1120,7 +1120,7 @@ export default function HajjMap({
           </div>
 
           {/* Top-Right Status Count */}
-          <div data-keep-dark="true" data-maplibre-overlay="true" className="absolute top-3 right-3 z-[800] bg-slate-950/85 backdrop-blur-md border border-white/15 px-3 py-1.5 rounded-xl shadow-lg pointer-events-none">
+          <div data-keep-dark="true" data-maplibre-overlay="true" className="absolute top-3 right-3 z-20 bg-slate-950/85 backdrop-blur-md border border-white/15 px-3 py-1.5 rounded-xl shadow-lg pointer-events-none">
             <p className="text-[11px] font-semibold text-white tabular-nums">
               {showSacredMarkers ? `${filteredSites.length} Sites` : ''}
               {showSacredMarkers && showPlaceMarkers ? ' · ' : ''}
@@ -1129,7 +1129,7 @@ export default function HajjMap({
           </div>
 
           {/* Bottom-Left Floating Interactive Service Icons Overlay */}
-          <div data-keep-dark="true" data-maplibre-overlay="true" className="absolute bottom-7 left-3 right-16 z-[800] flex items-center gap-1.5 overflow-x-auto scrollbar-hide p-1.5 rounded-2xl bg-slate-950/88 backdrop-blur-md border border-white/15 shadow-xl">
+          <div data-keep-dark="true" data-maplibre-overlay="true" className="absolute bottom-10 left-3 right-16 z-20 flex items-center gap-1.5 overflow-x-auto scrollbar-hide p-1.5 rounded-2xl bg-slate-950/88 backdrop-blur-md border border-white/15 shadow-xl">
             <button
               type="button"
               onClick={() => {
@@ -1173,7 +1173,7 @@ export default function HajjMap({
           </div>
 
           {/* Bottom-Right Custom Touch Zoom Controls */}
-          <div data-keep-dark="true" data-maplibre-overlay="true" className="absolute bottom-7 right-3 z-[800] flex flex-col gap-1.5">
+          <div data-keep-dark="true" data-maplibre-overlay="true" className="absolute bottom-10 right-3 z-20 flex flex-col gap-1.5">
             <button
               type="button"
               aria-label="Zoom in"

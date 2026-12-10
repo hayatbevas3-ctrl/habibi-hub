@@ -70,7 +70,7 @@ import {
   limit,
   db 
 } from '../lib/sanctuaryStore.ts';
-import { auth } from '../lib/sanctuaryAuth.ts';
+import { auth, onAuthStateChanged } from '../lib/sanctuaryAuth.ts';
 import { handleFirestoreError, OperationType } from '../lib/utils';
 import { getAudioStreamUrl } from '../lib/api';
 import { NativeAudioBridge } from '../services/nativeAudioService';
@@ -328,7 +328,7 @@ export default function ChatView({
 
   // 1. Live stream real users from Firestore
   useEffect(() => {
-    if (!myUser?.uid) {
+    if (!myUser?.uid || myUser.uid.startsWith('local_') || myUser.uid.startsWith('rest_') || !auth.currentUser) {
       setLoadingMembers(false);
       return;
     }
@@ -393,7 +393,7 @@ export default function ChatView({
 
   // 2. Real-time Firestore friend requests listener (Incoming & Sent)
   useEffect(() => {
-    if (!myUser?.uid) {
+    if (!myUser?.uid || myUser.uid.startsWith('local_') || myUser.uid.startsWith('rest_') || !auth.currentUser) {
       const uid = myUser?.uid || 'guest';
       const saved = localStorage.getItem(`sanctuary_received_reqs_${uid}`);
       if (saved) {
@@ -967,7 +967,7 @@ export default function ChatView({
       return;
     }
 
-    const isLocalCompanionRoom = !myUser?.uid || activeRoom.id.startsWith('seeker_');
+    const isLocalCompanionRoom = !myUser?.uid || myUser.uid.startsWith('local_') || myUser.uid.startsWith('rest_') || !auth.currentUser || activeRoom.id.startsWith('seeker_');
 
     // Simulated seeker companion bots & unauthenticated preview sessions remain local
     if (isLocalCompanionRoom) {
@@ -1853,7 +1853,7 @@ export default function ChatView({
     setShowAddMembersModal(false);
     setAddMembersSelected([]);
 
-    if (myUser?.uid && !activeRoom.id.startsWith('group_firdaws') && !activeRoom.id.startsWith('group_general')) {
+    if (auth.currentUser && myUser?.uid && !myUser.uid.startsWith('local_') && !myUser.uid.startsWith('rest_') && !activeRoom.id.startsWith('group_firdaws') && !activeRoom.id.startsWith('group_general')) {
       try {
         await updateDoc(doc(db, 'rooms', activeRoom.id), {
           participants: updatedParticipants,
@@ -1864,8 +1864,9 @@ export default function ChatView({
         });
 
         await addDoc(collection(db, `rooms/${activeRoom.id}/messages`), {
-          senderId: 'system',
+          senderId: myUser.uid,
           senderName: 'System',
+          type: 'system',
           text: `👥 ${myUser.displayName || 'A participant'} added ${addMembersSelected.length} new member(s) to this group.`,
           timestamp: serverTimestamp(),
           isBusiness: activeRoom.isBusiness

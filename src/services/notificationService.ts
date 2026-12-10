@@ -17,7 +17,13 @@ import {
   db
 } from '../lib/sanctuaryStore.ts';
 import { auth, onAuthStateChanged } from '../lib/sanctuaryAuth.ts';
-import { calculateTahajjudTimings, getUpcomingWhiteDays, RamadanStatus } from './islamicScheduleService.ts';
+import {
+  calculateTahajjudTimings,
+  getUpcomingWhiteDays,
+  getRamadanStatus,
+  getRamadanSelfCareGuidance,
+  RamadanStatus,
+} from './islamicScheduleService.ts';
 import { NativeAudioBridge } from './nativeAudioService.ts';
 import { apiFetch } from '../lib/api.ts';
 import { GLOBAL_ADHAN_LIST } from '../constants.ts';
@@ -379,7 +385,7 @@ class NotificationService {
    * in real-time and alert the post author immediately.
    */
   initUserNotificationsWatcher(userId: string) {
-    if (!userId) return;
+    if (!userId || userId.startsWith('local_') || userId.startsWith('rest_') || userId.startsWith('guest_') || !auth.currentUser) return;
     if (this.currentUserWatcherId === userId && this.userNotificationUnsubscribe) {
       return;
     }
@@ -708,13 +714,13 @@ class NotificationService {
     try {
       const stored = this.getStoredPrayerTimes();
       const hasPrayerTimes = stored && Object.keys(stored).length > 0;
-      const ramadanForced = localStorage.getItem('force-ramadan-mode') === 'true';
+      const ramadanActive = getRamadanStatus().isRamadanActive;
 
       if (hasPrayerTimes) {
         await Promise.allSettled([
           this.schedulePrayerNotifications(stored),
           this.scheduleTahajjudNotifications(stored),
-          this.scheduleRamadanNotifications(stored, ramadanForced),
+          this.scheduleRamadanNotifications(stored, ramadanActive),
         ]);
       }
       await Promise.allSettled([
@@ -1099,9 +1105,11 @@ class NotificationService {
     const suhoorEnabled = localStorage.getItem('ramadan_suhoor_alert') !== 'false';
     const iftarDuaEnabled = localStorage.getItem('ramadan_iftar_dua_alert') !== 'false';
     const taraweehEnabled = localStorage.getItem('ramadan_taraweeh_alert') !== 'false';
+    const selfCareEnabled = localStorage.getItem('ramadan_selfcare_alert') !== 'false';
 
     // Cancel prior Ramadan alarms first if disabled or inactive
     if (!isRamadanActive || !alarmsEnabled) {
+      localStorage.setItem('sanctuary_scheduled_ramadan', JSON.stringify([]));
       if ('serviceWorker' in navigator) {
         try {
           const registration = await navigator.serviceWorker.ready;
@@ -1129,6 +1137,7 @@ class NotificationService {
     const fajrParsed = parseHourMinute(prayerTimes['Fajr'] || '05:15') || [5, 15];
     const maghribParsed = parseHourMinute(prayerTimes['Maghrib'] || '18:30') || [18, 30];
     const ishaParsed = parseHourMinute(prayerTimes['Isha'] || '19:50') || [19, 50];
+    const baseRamadanDay = getRamadanStatus().ramadanDay || 1;
 
     const webRamadanList: any[] = [];
     const nativeRamadanList: any[] = [];
@@ -1146,6 +1155,9 @@ class NotificationService {
 
       const ishaAt = new Date(base);
       ishaAt.setHours(ishaParsed[0], ishaParsed[1], 0, 0);
+
+      const dayIdx = ((baseRamadanDay - 1 + dayOffset) % 30) + 1;
+      const care = getRamadanSelfCareGuidance(dayIdx, 'fasting');
 
       const addAlert = (at: Date, slug: string, title: string, body: string) => {
         if (at.getTime() <= Date.now()) return;
@@ -1178,13 +1190,33 @@ class NotificationService {
           suhoorAt,
           'suhoor',
           '🌙 Blessed Suhoor Window Open',
-          'Take Suhoor, hydrate well, and make Niyyah for today\'s fast. "Eat Suhoor, for in Suhoor there is blessing." (Bukhari)'
+          'Wake gently, drink steady sips of water, nourish yourself calmly, and make your fasting Niyyah.'
         );
         addAlert(
           imsakAt,
           'imsak',
           '⏳ 10 Minutes Until Fajr (Imsak)',
-          'Complete your final sips of water, make your fasting intention, and prepare for Fajr prayer.'
+          'Complete your final sips of water unhurriedly, renew kindness in your heart, and prepare for Fajr.'
+        );
+      }
+
+      if (selfCareEnabled) {
+        const morningCareAt = new Date(base);
+        morningCareAt.setHours(9, 30, 0, 0);
+        addAlert(
+          morningCareAt,
+          'morning-care',
+          `🌿 Ramadan Day ${dayIdx} · ${care.headline}`,
+          `${care.heartAndAdab} Be gentle with your pace today.`
+        );
+
+        const middayRestAt = new Date(base);
+        middayRestAt.setHours(13, 45, 0, 0);
+        addAlert(
+          middayRestAt,
+          'midday-rest',
+          '🤍 Midday Ramadan Self-Care Pause',
+          `${care.bodyCare} Pause, breathe calmly, and carry no guilt when you need quiet rest.`
         );
       }
 
@@ -1194,13 +1226,13 @@ class NotificationService {
           goldenAt,
           'golden-iftar',
           '✨ Golden Iftar Du\'a Window (15 Min Left)',
-          'The fasting person\'s supplication before sunset is answered. Raise your hands in sincere Du\'a.'
+          'Soften your heart, let go of any stress from today, and ask Allah gently—the fasting servant\'s Du\'a is answered.'
         );
         addAlert(
           maghribAt,
           'iftar',
-          '🌅 Iftar Mubarak — Maghrib Has Entered',
-          'Break your fast with odd dates and water: "Dhahaba adh-dhama\'u wabtallatil-\'urooqu wa thabatal-ajru in sha\' Allah."'
+          '🌅 Iftar Mubarak — Break Fast Gently',
+          'Begin slowly with water and dates: "Dhahaba adh-dhama\'u wabtallatil-\'urooqu wa thabatal-ajru in sha\' Allah." Nourish kindly without rushing.'
         );
       }
 
@@ -1209,8 +1241,8 @@ class NotificationService {
         addAlert(
           taraweehAt,
           'taraweeh',
-          '🕌 Taraweeh & Qiyam al-Layl',
-          'Stand in night prayer with faith and hope for reward so past sins are forgiven.'
+          '🕌 Taraweeh Calm & Night Restoration',
+          'Stand in Taraweeh with serenity, hydrate steadily afterwards, and protect early rest for a gentle Suhoor.'
         );
       }
     }
@@ -1253,7 +1285,7 @@ class NotificationService {
     }
   }
 
-  async triggerRamadanWelcomeIfDue(status: RamadanStatus) {
+  async triggerRamadanWelcomeIfDue(status: RamadanStatus, immediatePreviewNotice = false) {
     try {
       if (status.isActualRamadan) {
         const key = `sanctuary_ramadan_welcome_${status.currentHijriYear}`;
@@ -1261,11 +1293,18 @@ class NotificationService {
           localStorage.setItem(key, 'shown');
           await this.notify(
             `🌙 Ramadan Mubarak ${status.currentHijriYear} AH`,
-            `Day ${status.ramadanDay} of 30 · Ramadan Mode is now automatically active with live Suhoor, Iftar, Khatam, and Night Vigil tools.`,
+            `Day ${status.ramadanDay} of 30 · Whole-app Ramadan Mode is active from your Sanctuary Clock to Suhoor, Iftar, Self-Care, and Night reminders.`,
             'prayer',
             '/#/ramadan'
           );
         }
+      } else if (status.isRamadanActive && immediatePreviewNotice) {
+        await this.notify(
+          `🌙 Ramadan Mode Active · Day ${status.ramadanDay} of 30`,
+          'Your Sanctuary Clock, self-care guidance, Suhoor/Iftar windows, and whole-day reminders are now tuned to Ramadan.',
+          'prayer',
+          '/#/ramadan'
+        );
       } else if (status.isEidAlFitr) {
         const key = `sanctuary_eid_fitr_welcome_${status.currentHijriYear}`;
         if (!localStorage.getItem(key)) {

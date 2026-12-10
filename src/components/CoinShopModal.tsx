@@ -50,10 +50,10 @@ export const updateStoredCoins = (newAmount: number, user?: any) => {
   localStorage.setItem('sanctuary_coins', newAmount.toString());
   window.dispatchEvent(new CustomEvent('sanctuary_coins_updated', { detail: { coins: newAmount } }));
   
-  const targetUser = user || auth.currentUser;
-  if (targetUser?.uid && !targetUser.uid.startsWith('local_') && !targetUser.uid.startsWith('rest_')) {
+  const targetUser = auth.currentUser || user;
+  if (auth.currentUser && targetUser?.uid && !targetUser.uid.startsWith('local_') && !targetUser.uid.startsWith('rest_')) {
     try {
-      const userRef = doc(db, 'users', targetUser.uid);
+      const userRef = doc(db, 'users', auth.currentUser.uid);
       updateDoc(userRef, { coins: newAmount }).catch(err => {
         console.warn("Firestore coin sync warning:", err);
       });
@@ -163,9 +163,11 @@ export default function CoinShopModal({
       
       window.dispatchEvent(new CustomEvent('sanctuary_hasanat_updated', { detail: { hasanat: nextHasanat } }));
       
-      const targetUser = currentUser || auth.currentUser;
-      if (targetUser?.uid && !targetUser.uid.startsWith('local_')) {
-        const userRef = doc(db, 'users', targetUser.uid);
+      if (auth.currentUser && currentUser?.uid !== undefined && !currentUser.uid.startsWith('local_') && !currentUser.uid.startsWith('rest_')) {
+        const userRef = doc(db, 'users', auth.currentUser.uid);
+        await updateDoc(userRef, { hasanat: increment(grantAmount) }).catch(err => console.warn(err));
+      } else if (auth.currentUser && !currentUser) {
+        const userRef = doc(db, 'users', auth.currentUser.uid);
         await updateDoc(userRef, { hasanat: increment(grantAmount) }).catch(err => console.warn(err));
       }
 
@@ -205,9 +207,9 @@ export default function CoinShopModal({
       const nextCoins = addStoredCoins(totalCoins, currentUser);
       setCoinsBalance(nextCoins);
 
-      const targetUser = currentUser || auth.currentUser;
-      if (targetUser?.uid && !targetUser.uid.startsWith('local_')) {
-        const userRef = doc(db, 'users', targetUser.uid);
+      const fbUid = auth.currentUser?.uid;
+      if (fbUid && (!currentUser?.uid || (!currentUser.uid.startsWith('local_') && !currentUser.uid.startsWith('rest_')))) {
+        const userRef = doc(db, 'users', fbUid);
         await updateDoc(userRef, {
           coins: increment(totalCoins),
           hasanat: increment(-pkg.hasanatCost)
@@ -261,9 +263,9 @@ export default function CoinShopModal({
       const nextCoins = addStoredCoins(totalCoins, currentUser);
       setCoinsBalance(nextCoins);
 
-      const targetUser = currentUser || auth.currentUser;
-      if (targetUser?.uid && !targetUser.uid.startsWith('local_')) {
-        const userRef = doc(db, 'users', targetUser.uid);
+      const fbUid = auth.currentUser?.uid;
+      if (fbUid && (!currentUser?.uid || (!currentUser.uid.startsWith('local_') && !currentUser.uid.startsWith('rest_')))) {
+        const userRef = doc(db, 'users', fbUid);
         await updateDoc(userRef, {
           coins: increment(totalCoins),
           hasanat: increment(-amount)
@@ -308,9 +310,9 @@ export default function CoinShopModal({
 
       window.dispatchEvent(new CustomEvent('sanctuary_hasanat_updated', { detail: { hasanat: nextHasanat } }));
 
-      const targetUser = currentUser || auth.currentUser;
-      if (targetUser?.uid && !targetUser.uid.startsWith('local_')) {
-        const userRef = doc(db, 'users', targetUser.uid);
+      const fbUid = auth.currentUser?.uid;
+      if (fbUid && (!currentUser?.uid || (!currentUser.uid.startsWith('local_') && !currentUser.uid.startsWith('rest_')))) {
+        const userRef = doc(db, 'users', fbUid);
         await updateDoc(userRef, {
           coins: increment(-pkg.coinCost),
           hasanat: increment(totalHasanatGained)
@@ -338,9 +340,9 @@ export default function CoinShopModal({
       const nextCoins = addStoredCoins(totalCoins, currentUser);
       setCoinsBalance(nextCoins);
 
-      const targetUser = currentUser || auth.currentUser;
-      if (targetUser?.uid && !targetUser.uid.startsWith('local_')) {
-        const userRef = doc(db, 'users', targetUser.uid);
+      const fbUid = auth.currentUser?.uid;
+      if (fbUid && (!currentUser?.uid || (!currentUser.uid.startsWith('local_') && !currentUser.uid.startsWith('rest_')))) {
+        const userRef = doc(db, 'users', fbUid);
         await updateDoc(userRef, {
           coins: increment(totalCoins)
         }).catch(err => console.warn("Firestore coin purchase:", err));

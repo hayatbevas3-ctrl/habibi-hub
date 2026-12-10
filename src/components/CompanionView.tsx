@@ -54,7 +54,7 @@ import {
   getDocs,
   db
 } from '../lib/sanctuaryStore.ts';
-import { auth } from '../lib/sanctuaryAuth.ts';
+import { auth, onAuthStateChanged } from '../lib/sanctuaryAuth.ts';
 import { handleFirestoreError, OperationType } from '../lib/utils.ts';
 import { apiFetch } from '../lib/api';
 import { telemetryService } from '../services/telemetryService.ts';
@@ -359,31 +359,51 @@ export default function CompanionView({
   useEffect(() => {
     if (!currentUser) return;
 
-    if (currentUser.uid.startsWith('local_') || currentUser.uid.startsWith('rest_')) {
-      const key = `sanctuary_ai_convs_${currentUser.uid}`;
-      const loadLocal = () => {
+    const loadLocalConvs = () => {
+      try {
+        const key = `sanctuary_ai_convs_${currentUser.uid}`;
         const raw = localStorage.getItem(key);
         setConversations(raw ? JSON.parse(raw) : []);
-      };
-      loadLocal();
-      window.addEventListener('storage', loadLocal);
-      return () => window.removeEventListener('storage', loadLocal);
-    } else {
+      } catch {
+        setConversations([]);
+      }
+    };
+
+    if (currentUser.uid.startsWith('local_') || currentUser.uid.startsWith('rest_')) {
+      loadLocalConvs();
+      window.addEventListener('storage', loadLocalConvs);
+      return () => window.removeEventListener('storage', loadLocalConvs);
+    }
+
+    let unsubFirestore: (() => void) | null = null;
+    const unsubAuth = onAuthStateChanged(auth, (fbUser) => {
+      if (unsubFirestore) {
+        unsubFirestore();
+        unsubFirestore = null;
+      }
+      if (!fbUser) {
+        loadLocalConvs();
+        return;
+      }
       const q = query(
         collection(db, 'ai_conversations'),
-        where('userId', '==', currentUser.uid),
+        where('userId', '==', fbUser.uid),
         orderBy('updatedAt', 'desc')
       );
 
-      const unsubscribe = onSnapshot(q, (snapshot) => {
-        const list = snapshot.docs.map(doc => ({ id: doc.id, ...doc.data() } as Conversation));
+      unsubFirestore = onSnapshot(q, (snapshot) => {
+        const list = snapshot.docs.map(docSnap => ({ id: docSnap.id, ...docSnap.data() } as Conversation));
         setConversations(list);
       }, (error) => {
-        handleFirestoreError(error, OperationType.LIST, 'ai_conversations');
+        console.warn('Firestore ai_conversations listener fallback:', error);
+        loadLocalConvs();
       });
+    });
 
-      return () => unsubscribe();
-    }
+    return () => {
+      unsubAuth();
+      if (unsubFirestore) unsubFirestore();
+    };
   }, [currentUser]);
 
   // Fetch Messages for active conversation
@@ -393,29 +413,35 @@ export default function CompanionView({
       return;
     }
 
-    if (currentUser && (currentUser.uid.startsWith('local_') || currentUser.uid.startsWith('rest_'))) {
-      const loadLocalMsgs = () => {
+    const loadLocalMsgs = () => {
+      try {
         const key = `sanctuary_ai_msgs_${activeConvId}`;
         const raw = localStorage.getItem(key);
         setMessages(raw ? JSON.parse(raw) : []);
-      };
+      } catch {
+        setMessages([]);
+      }
+    };
+
+    if (!currentUser || !auth.currentUser || currentUser.uid.startsWith('local_') || currentUser.uid.startsWith('rest_') || activeConvId.startsWith('local_conv_')) {
       loadLocalMsgs();
       return;
-    } else {
-      const q = query(
-        collection(db, `ai_conversations/${activeConvId}/messages`),
-        orderBy('timestamp', 'asc')
-      );
-
-      const unsubscribe = onSnapshot(q, (snapshot) => {
-        const list = snapshot.docs.map(doc => ({ id: doc.id, ...doc.data() } as Message));
-        setMessages(list);
-      }, (error) => {
-        handleFirestoreError(error, OperationType.LIST, `ai_conversations/${activeConvId}/messages`);
-      });
-
-      return () => unsubscribe();
     }
+
+    const q = query(
+      collection(db, `ai_conversations/${activeConvId}/messages`),
+      orderBy('timestamp', 'asc')
+    );
+
+    const unsubscribe = onSnapshot(q, (snapshot) => {
+      const list = snapshot.docs.map(docSnap => ({ id: docSnap.id, ...docSnap.data() } as Message));
+      setMessages(list);
+    }, (error) => {
+      console.warn(`Firestore messages listener fallback (${activeConvId}):`, error);
+      loadLocalMsgs();
+    });
+
+    return () => unsubscribe();
   }, [activeConvId, currentUser]);
 
   // Scroll to bottom on message updates
@@ -433,7 +459,7 @@ export default function CompanionView({
     if ((!userText.trim() && currentAttachments.length === 0) || isLoading || !currentUser) return;
 
     setIsLoading(true);
-    const isLocalUser = currentUser.uid.startsWith('local_') || currentUser.uid.startsWith('rest_');
+    const isLocalUser = !auth.currentUser || currentUser.uid.startsWith('local_') || currentUser.uid.startsWith('rest_');
 
     try {
       let currentConvId = activeConvId;
@@ -509,9 +535,12 @@ export default function CompanionView({
         const msgRef = collection(db, `ai_conversations/${currentConvId}/messages`);
         await addDoc(msgRef, {
           role: 'user',
+          sender: 'user',
+          text: (userText || '[Shared attachment]').slice(0, 12000),
           content: userText,
           attachments: currentAttachments,
-          timestamp: serverTimestamp()
+          timestamp: serverTimestamp(),
+          createdAt: serverTimestamp()
         });
       }
 
@@ -581,9 +610,16 @@ export default function CompanionView({
         const msgRef = collection(db, `ai_conversations/${currentConvId}/messages`);
         await addDoc(msgRef, {
           role: 'model',
+          sender: 'assistant',
+          text: assistantText.slice(0, 12000),
           content: assistantText,
-          timestamp: serverTimestamp()
+          timestamp: serverTimestamp(),
+          createdAt: serverTimestamp()
         });
+        await updateDoc(doc(db, 'ai_conversations', currentConvId), {
+          lastMessage: assistantText.slice(0, 1000),
+          updatedAt: serverTimestamp()
+        }).catch(() => {});
       }
 
       addHasanat(25);

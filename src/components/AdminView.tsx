@@ -654,33 +654,43 @@ export default function AdminView({ currentUser, addHasanat }: AdminViewProps) {
     }
     setAdminListings(initialListings);
 
-    // 2. Live Firestore Listener for listings
-    const q = query(collection(db, 'listings'), orderBy('createdAt', 'desc'));
-    const unsub = onSnapshot(q, (snapshot) => {
-      let currentDeleted = new Set<string>();
-      try {
-        const storedDel = localStorage.getItem(deletedKey);
-        if (storedDel) currentDeleted = new Set(JSON.parse(storedDel));
-      } catch (e) {}
-
-      if (!snapshot.empty) {
-        const docs = snapshot.docs
-          .map(docSnap => ({
-            id: docSnap.id,
-            ...docSnap.data()
-          }))
-          .filter((d: any) => !currentDeleted.has(d.id)) as Listing[];
-        
-        // Merge with local items
-        const starterIds = new Set(STARTER_MARKET_LISTINGS.map(s => s.id));
-        const combined = [...docs, ...initialListings.filter(l => !docs.some(d => d.id === l.id) && !currentDeleted.has(l.id))];
-        setAdminListings(combined);
+    // 2. Live Firestore Listener for listings (gated on auth readiness)
+    let unsubFirestore: (() => void) | null = null;
+    const unsubAuth = onAuthStateChanged(auth, (fbUser) => {
+      if (unsubFirestore) {
+        unsubFirestore();
+        unsubFirestore = null;
       }
-    }, (err) => {
-      console.warn("Admin listings listener fallback to local:", err);
+      if (!fbUser) return;
+
+      const q = query(collection(db, 'listings'), orderBy('createdAt', 'desc'), limit(100));
+      unsubFirestore = onSnapshot(q, (snapshot) => {
+        let currentDeleted = new Set<string>();
+        try {
+          const storedDel = localStorage.getItem(deletedKey);
+          if (storedDel) currentDeleted = new Set(JSON.parse(storedDel));
+        } catch (e) {}
+
+        if (!snapshot.empty) {
+          const docs = snapshot.docs
+            .map(docSnap => ({
+              id: docSnap.id,
+              ...docSnap.data()
+            }))
+            .filter((d: any) => !currentDeleted.has(d.id)) as Listing[];
+
+          const combined = [...docs, ...initialListings.filter(l => !docs.some(d => d.id === l.id) && !currentDeleted.has(l.id))];
+          setAdminListings(combined);
+        }
+      }, (err) => {
+        console.warn("Admin listings listener fallback to local:", err);
+      });
     });
 
-    return () => unsub();
+    return () => {
+      unsubAuth();
+      if (unsubFirestore) unsubFirestore();
+    };
   }, []);
 
   // Admin delete listing action
@@ -1836,18 +1846,31 @@ export default function AdminView({ currentUser, addHasanat }: AdminViewProps) {
 
     try {
       const userRef = doc(db, 'users', selectedUser.uid);
-      const updatedFields = {
+      const updatedPublicFields = {
         displayName: editFormData.displayName || selectedUser.displayName,
-        email: editFormData.email || selectedUser.email,
         role: editFormData.role || selectedUser.role,
         hasanat: Number(editFormData.hasanat ?? selectedUser.hasanat),
         streak: Number(editFormData.streak ?? selectedUser.streak),
         rank: editFormData.rank || selectedUser.rank,
-        adminNotes: editFormData.adminNotes || selectedUser.adminNotes,
+        adminNotes: editFormData.adminNotes || selectedUser.adminNotes || '',
         updatedAt: serverTimestamp()
       };
 
-      await updateDoc(userRef, updatedFields);
+      await updateDoc(userRef, updatedPublicFields);
+
+      const nextEmail = editFormData.email || selectedUser.email;
+      if (nextEmail) {
+        await setDoc(doc(db, 'users', selectedUser.uid, 'private', 'info'), {
+          uid: selectedUser.uid,
+          email: nextEmail,
+          updatedAt: serverTimestamp()
+        }, { merge: true }).catch(() => {});
+      }
+
+      const updatedFields = {
+        ...updatedPublicFields,
+        ...(nextEmail ? { email: nextEmail } : {})
+      };
 
       window.dispatchEvent(new CustomEvent('sanctuary_user_updated', {
         detail: { uid: selectedUser.uid, ...updatedFields }

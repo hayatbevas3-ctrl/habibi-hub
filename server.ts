@@ -34,6 +34,7 @@ async function startServer() {
   // ==================== RELATIONAL SQL DATABASE & AUTH API (1M+ USER ARCHITECTURE) ====================
 
   const ADMIN_EMAILS = new Set([
+    "hayatbevas3@gmail.com",
     "ssalilukia9@gmail.com",
     "admin@sanctuary.app",
     "hamloria@sanctuary.app",
@@ -2534,7 +2535,10 @@ Your output MUST be a valid JSON array of these objects. Do not include markdown
       }
 
       const stadiaKey = (process.env.MAPS_API_KEY || process.env.STADIA_MAPS_API_KEY || process.env.VITE_STADIA_MAPS_API_KEY || "").trim();
-      const keyQuery = stadiaKey ? `?api_key=${encodeURIComponent(stadiaKey)}` : "";
+      if (!stadiaKey) {
+        return res.status(502).json({ error: "Stadia Maps API key not configured" });
+      }
+      const keyQuery = `?api_key=${encodeURIComponent(stadiaKey)}`;
       const upstreamUrl = `https://tiles.stadiamaps.com/tiles/${style}/${z}/${x}/${tileFile}${keyQuery}`;
 
       const upstreamRes = await fetch(upstreamUrl, {
@@ -2550,6 +2554,100 @@ Your output MUST be a valid JSON array of these objects. Do not include markdown
       return res.send(buf);
     } catch (err: any) {
       return res.status(502).json({ error: "Stadia tile proxy failed", details: err?.message });
+    }
+  });
+
+  const ALLOWED_MAP_TILE_STYLES = new Set(["roadmap", "dark", "terrain", "satellite"]);
+  const mapTileCache = new Map<string, { buffer: Buffer; contentType: string }>();
+
+  app.get("/api/proxy/map-tiles/:style/:z/:x/:yFile", async (req, res) => {
+    try {
+      const { style, z, x, yFile } = req.params;
+      const y = String(yFile || "").replace(/\.(png|jpg|jpeg)$/i, "");
+      if (
+        !ALLOWED_MAP_TILE_STYLES.has(style) ||
+        !/^\d{1,2}$/.test(z) ||
+        !/^\d{1,7}$/.test(x) ||
+        !/^\d{1,7}$/.test(y)
+      ) {
+        return res.status(400).json({ error: "Invalid tile parameters" });
+      }
+
+      const cacheKey = `${style}:${z}:${x}:${y}`;
+      const cached = mapTileCache.get(cacheKey);
+      if (cached) {
+        res.setHeader("Content-Type", cached.contentType);
+        res.setHeader("Cache-Control", "public, max-age=86400");
+        res.setHeader("Access-Control-Allow-Origin", "*");
+        return res.send(cached.buffer);
+      }
+
+      const candidates =
+        style === "satellite"
+          ? [
+              `https://server.arcgisonline.com/ArcGIS/rest/services/World_Imagery/MapServer/tile/${z}/${y}/${x}`,
+              `https://services.arcgisonline.com/ArcGIS/rest/services/World_Street_Map/MapServer/tile/${z}/${y}/${x}`,
+            ]
+          : style === "terrain"
+          ? [
+              `https://services.arcgisonline.com/ArcGIS/rest/services/World_Topo_Map/MapServer/tile/${z}/${y}/${x}`,
+              `https://tile.opentopomap.org/${z}/${x}/${y}.png`,
+            ]
+          : [
+              `https://services.arcgisonline.com/ArcGIS/rest/services/World_Street_Map/MapServer/tile/${z}/${y}/${x}`,
+              `https://tile.openstreetmap.org/${z}/${x}/${y}.png`,
+            ];
+
+      const isValidRasterTile = (buf: Buffer): boolean => {
+        if (buf.length < 250) return false;
+        const isPng =
+          buf[0] === 0x89 && buf[1] === 0x50 && buf[2] === 0x4e && buf[3] === 0x47;
+        const isJpeg = buf[0] === 0xff && buf[1] === 0xd8 && buf[2] === 0xff;
+        const isWebp =
+          buf.subarray(0, 4).toString("ascii") === "RIFF" &&
+          buf.subarray(8, 12).toString("ascii") === "WEBP";
+        return isPng || isJpeg || isWebp;
+      };
+
+      for (const upstreamUrl of candidates) {
+        try {
+          const controller = new AbortController();
+          const timer = setTimeout(() => controller.abort(), 5500);
+          const upstreamRes = await fetch(upstreamUrl, {
+            signal: controller.signal,
+            headers: {
+              "User-Agent": "HabibiSanctuary/2.0 (+https://habibisanctuary.com)",
+              Accept: "image/avif,image/webp,image/png,image/jpeg,image/*;q=0.8",
+            },
+          });
+          clearTimeout(timer);
+          if (!upstreamRes.ok) continue;
+
+          const ct = (upstreamRes.headers.get("content-type") || "image/png").toLowerCase();
+          if (!ct.startsWith("image/")) continue;
+
+          const buf = Buffer.from(await upstreamRes.arrayBuffer());
+          // Reject empty, placeholder watermark, or malformed non-raster error blobs
+          if (!isValidRasterTile(buf)) continue;
+
+          if (mapTileCache.size >= 400) {
+            const firstKey = mapTileCache.keys().next().value;
+            if (firstKey) mapTileCache.delete(firstKey);
+          }
+          mapTileCache.set(cacheKey, { buffer: buf, contentType: ct });
+
+          res.setHeader("Content-Type", ct);
+          res.setHeader("Cache-Control", "public, max-age=86400");
+          res.setHeader("Access-Control-Allow-Origin", "*");
+          return res.send(buf);
+        } catch {
+          // Try next tile mirror
+        }
+      }
+
+      return res.status(502).end();
+    } catch (err: any) {
+      return res.status(502).json({ error: "Map tile proxy failed", details: err?.message });
     }
   });
 

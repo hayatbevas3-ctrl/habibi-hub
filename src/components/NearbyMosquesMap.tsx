@@ -374,8 +374,10 @@ export default function NearbyMosquesMap() {
       const mosquesFirst = combined.filter((item) => item.category === 'mosque');
       const primaryItem = mosquesFirst[0] || combined[0] || null;
       const smartZoom = computeSmartZoomForMosques(combined, 14);
-      setZoomLevel(smartZoom);
-      setFlyNonce((n) => n + 1);
+      if (smartZoom !== 14) {
+        setZoomLevel(smartZoom);
+        setFlyNonce((n) => n + 1);
+      }
 
       setLocalLandmarks(combined);
       if (primaryItem) {
@@ -1124,7 +1126,7 @@ export default function NearbyMosquesMap() {
       <div className="grid grid-cols-1 lg:grid-cols-12 gap-6">
         <div
           data-maplibre-wrapper="true"
-          className="lg:col-span-7 h-[420px] md:h-[540px] rounded-2xl overflow-hidden border border-white/10 relative bg-slate-900"
+          className="lg:col-span-7 h-[420px] md:h-[540px] rounded-2xl overflow-hidden border border-white/10 relative isolate z-0 bg-slate-900"
         >
           <OpenStreetMapView
             center={mapCenter}
@@ -1149,7 +1151,7 @@ export default function NearbyMosquesMap() {
           />
 
           {/* Top-Left Map Type Switcher */}
-          <div data-keep-dark="true" data-maplibre-overlay="true" className="absolute top-3 left-3 z-[800] flex items-center gap-1 p-1 rounded-xl bg-slate-950/85 backdrop-blur-md border border-white/15 shadow-lg">
+          <div data-keep-dark="true" data-maplibre-overlay="true" className="absolute top-3 left-3 z-20 flex items-center gap-1 p-1 rounded-xl bg-slate-950/85 backdrop-blur-md border border-white/15 shadow-lg">
             {(['roadmap', 'terrain', 'satellite'] as const).map((mode) => (
               <button
                 key={mode}
@@ -1165,7 +1167,7 @@ export default function NearbyMosquesMap() {
           </div>
 
           {showAreaSearchBtn && (
-            <div data-keep-dark="true" data-maplibre-overlay="true" className="absolute top-14 left-1/2 -translate-x-1/2 z-[800]">
+            <div data-keep-dark="true" data-maplibre-overlay="true" className="absolute top-14 left-1/2 -translate-x-1/2 z-20">
               <button
                 type="button"
                 onClick={() => void handleScanMapArea(scanRadiusKm)}
@@ -1179,7 +1181,7 @@ export default function NearbyMosquesMap() {
           )}
 
           {/* Top-Right Status Badge */}
-          <div data-keep-dark="true" data-maplibre-overlay="true" className="absolute top-3 right-3 z-[800] bg-slate-950/85 backdrop-blur-md border border-white/10 px-3 py-1.5 rounded-xl flex items-center gap-2 shadow-lg pointer-events-none">
+          <div data-keep-dark="true" data-maplibre-overlay="true" className="absolute top-3 right-3 z-20 bg-slate-950/85 backdrop-blur-md border border-white/10 px-3 py-1.5 rounded-xl flex items-center gap-2 shadow-lg pointer-events-none">
             <Sparkles size={12} className="text-brand-primary" />
             <span className="text-[10px] font-bold text-white uppercase tracking-wider tabular-nums">
               {filteredLandmarks.length} {selectedCategory === 'mosque' ? 'Mosques' : 'Landmarks'}
@@ -1187,7 +1189,7 @@ export default function NearbyMosquesMap() {
           </div>
 
           {/* Bottom-Right Touch Zoom Controls */}
-          <div data-keep-dark="true" data-maplibre-overlay="true" className="absolute bottom-7 right-3 z-[800] flex flex-col gap-1.5">
+          <div data-keep-dark="true" data-maplibre-overlay="true" className="absolute bottom-10 right-3 z-20 flex flex-col gap-1.5">
             <button
               type="button"
               aria-label="Zoom in"

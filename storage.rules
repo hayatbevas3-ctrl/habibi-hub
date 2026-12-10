@@ -1,9 +1,9 @@
 rules_version = '2';
 service firebase.storage {
   match /b/{bucket}/o {
-    // Islamic Wisdom Teachings bucket - Public read, write restricted strictly to authenticated Admins
+    // Islamic Wisdom Teachings bucket - Authenticated read, write restricted strictly to Admins
     match /islamic_teachings/{allPaths=**} {
-      allow read: if true;
+      allow read: if request.auth != null;
       allow write: if request.auth != null && (
         request.auth.token.email == 'ssalilukia9@gmail.com' ||
         request.auth.token.email == 'admin@habibisanctuary.com' ||
@@ -13,7 +13,7 @@ service firebase.storage {
 
     // Default media assets
     match /{allPaths=**} {
-      allow read: if true;
+      allow read: if request.auth != null;
       allow write: if request.auth != null;
     }
   }

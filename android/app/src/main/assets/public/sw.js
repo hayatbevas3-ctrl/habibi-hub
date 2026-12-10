@@ -1,7 +1,5 @@
-/* eslint-disable no-restricted-globals */
-
 // Cache Name for offline audio and prayer assets
-const CACHE_NAME = 'sanctuary-athan-v4';
+const CACHE_NAME = 'sanctuary-athan-v5';
 const APP_ICON = '/habibi-logo.png';
 const APP_BADGE = '/habibi-logo.png';
 const ADHAN_ASSETS = [

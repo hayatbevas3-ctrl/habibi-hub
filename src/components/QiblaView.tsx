@@ -75,6 +75,7 @@ export default function QiblaView({
   incrementDua?: () => void;
 } = {}) {
   const leafletMapRef = useRef<OsmMapController | null>(null);
+  const locationRef = useRef<{ lat: number; lng: number } | null>(null);
 
   const [heading, setHeading] = useState(0);
   const [qiblaDirection, setQiblaDirection] = useState(0);
@@ -221,7 +222,8 @@ export default function QiblaView({
 
   const detectGpsLocation = useCallback(async () => {
     const cached = getSavedGpsLocation();
-    if (cached && !location) {
+    if (cached && !locationRef.current) {
+      locationRef.current = { lat: cached.lat, lng: cached.lng };
       setLocation({ lat: cached.lat, lng: cached.lng });
       setQiblaDirection(calculateQibla(cached.lat, cached.lng));
       setMapCenter({ lat: cached.lat, lng: cached.lng });
@@ -236,6 +238,7 @@ export default function QiblaView({
 
     if (resolved) {
       setError(null);
+      locationRef.current = { lat: resolved.lat, lng: resolved.lng };
       setLocation({ lat: resolved.lat, lng: resolved.lng });
       setQiblaDirection(calculateQibla(resolved.lat, resolved.lng));
       setMapCenter({ lat: resolved.lat, lng: resolved.lng });
@@ -246,13 +249,14 @@ export default function QiblaView({
     }
 
     setError('Location unavailable. Displaying Qibla & verified landmarks around Masjid Al-Haram, Makkah.');
+    locationRef.current = KAABA_COORDS;
     setLocation(KAABA_COORDS);
     setQiblaDirection(0);
     setMapCenter(KAABA_COORDS);
     setMapZoom(15);
     setFlyNonce((n) => n + 1);
     fetchNearbyEssentialServices(KAABA_COORDS.lat, KAABA_COORDS.lng);
-  }, [fetchNearbyEssentialServices, location]);
+  }, [fetchNearbyEssentialServices]);
 
   useEffect(() => {
     void detectGpsLocation();
@@ -435,9 +439,52 @@ export default function QiblaView({
     ) {
       return [];
     }
+
+    // Spherical linear interpolation (Great Circle arc) so the gold Qibla beam reflects true azimuth across continents
+    const toRad = (deg: number) => (deg * Math.PI) / 180;
+    const toDeg = (rad: number) => (rad * 180) / Math.PI;
+    const lat1 = toRad(originPoint.lat);
+    const lng1 = toRad(originPoint.lng);
+    const lat2 = toRad(KAABA_COORDS.lat);
+    const lng2 = toRad(KAABA_COORDS.lng);
+    const v1 = [
+      Math.cos(lat1) * Math.cos(lng1),
+      Math.cos(lat1) * Math.sin(lng1),
+      Math.sin(lat1),
+    ];
+    const v2 = [
+      Math.cos(lat2) * Math.cos(lng2),
+      Math.cos(lat2) * Math.sin(lng2),
+      Math.sin(lat2),
+    ];
+    const dot = Math.max(-1, Math.min(1, v1[0] * v2[0] + v1[1] * v2[1] + v1[2] * v2[2]));
+    const omega = Math.acos(dot);
+    const sinOmega = Math.sin(omega);
+    const steps = 48;
+    const arcPoints: Array<{ lat: number; lng: number }> = [];
+    for (let i = 0; i <= steps; i++) {
+      const t = i / steps;
+      if (sinOmega < 1e-6) {
+        arcPoints.push({
+          lat: originPoint.lat + (KAABA_COORDS.lat - originPoint.lat) * t,
+          lng: originPoint.lng + (KAABA_COORDS.lng - originPoint.lng) * t,
+        });
+      } else {
+        const w1 = Math.sin((1 - t) * omega) / sinOmega;
+        const w2 = Math.sin(t * omega) / sinOmega;
+        const x = w1 * v1[0] + w2 * v2[0];
+        const y = w1 * v1[1] + w2 * v2[1];
+        const z = w1 * v1[2] + w2 * v2[2];
+        arcPoints.push({
+          lat: toDeg(Math.atan2(z, Math.sqrt(x * x + y * y))),
+          lng: toDeg(Math.atan2(y, x)),
+        });
+      }
+    }
+
     return [
       {
-        points: [originPoint, KAABA_COORDS],
+        points: arcPoints,
         color: '#d4af37',
         weight: 3,
         opacity: 0.9,
@@ -722,9 +769,44 @@ export default function QiblaView({
             )}
           </div>
 
+          {/* Category Filter Chips cleanly placed ABOVE map canvas for unobstructed viewing */}
+          <div className="flex items-center gap-1.5 overflow-x-auto scrollbar-hide px-1 py-0.5">
+            <button
+              type="button"
+              onClick={() => setSelectedServiceCat('all')}
+              className={`min-h-[36px] px-3 py-1 rounded-xl text-xs font-bold border transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
+                selectedServiceCat === 'all'
+                  ? 'bg-brand-primary text-on-primary border-brand-primary'
+                  : 'bg-white/5 text-slate-300 border-white/10 hover:bg-white/10'
+              }`}
+            >
+              All ({categoryCounts.all || 0})
+            </button>
+            {CORE_LANDMARK_CATEGORIES.map((cat) => {
+              const meta = LANDMARK_CATEGORY_META[cat];
+              const active = selectedServiceCat === cat;
+              return (
+                <button
+                  key={cat}
+                  type="button"
+                  onClick={() => setSelectedServiceCat(cat)}
+                  className={`min-h-[36px] px-2.5 py-1 rounded-xl text-xs font-semibold border flex items-center gap-1.5 transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
+                    active
+                      ? 'bg-brand-primary text-on-primary border-brand-primary'
+                      : 'bg-white/5 text-slate-300 border-white/10 hover:bg-white/10'
+                  }`}
+                >
+                  <span>{meta.emoji}</span>
+                  <span>{meta.shortLabel}</span>
+                  <span className="opacity-75 tabular-nums">({categoryCounts[cat] || 0})</span>
+                </button>
+              );
+            })}
+          </div>
+
           <div
             data-maplibre-wrapper="true"
-            className="relative isolate z-0 h-[430px] sm:h-[500px] rounded-3xl overflow-hidden border border-brand-border shadow-2xl bg-slate-100 dark:bg-slate-900"
+            className="relative isolate z-0 h-[400px] sm:h-[490px] rounded-3xl overflow-hidden border border-brand-border shadow-2xl bg-slate-100 dark:bg-slate-900"
           >
             <OpenStreetMapView
               center={mapCenter}
@@ -741,50 +823,19 @@ export default function QiblaView({
               onMapClick={() => setActivePopupId(null)}
             />
 
-            {/* Top Filter Icons Strip */}
-            <div data-keep-dark="true" data-maplibre-overlay="true" className="absolute top-3 left-3 right-3 z-20 flex items-center justify-between gap-2 pointer-events-none">
-              <div className="flex items-center gap-1.5 overflow-x-auto scrollbar-hide p-1.5 rounded-2xl bg-slate-950/85 backdrop-blur-md border border-white/15 shadow-xl pointer-events-auto max-w-full">
-                <button
-                  type="button"
-                  onClick={() => setSelectedServiceCat('all')}
-                  className={`min-h-[36px] px-3 py-1 rounded-xl text-xs font-bold transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
-                    selectedServiceCat === 'all'
-                      ? 'bg-brand-primary text-on-primary'
-                      : 'text-slate-200 hover:bg-white/10'
-                  }`}
-                >
-                  All ({categoryCounts.all || 0})
-                </button>
-                {CORE_LANDMARK_CATEGORIES.map((cat) => {
-                  const meta = LANDMARK_CATEGORY_META[cat];
-                  const active = selectedServiceCat === cat;
-                  return (
-                    <button
-                      key={cat}
-                      type="button"
-                      onClick={() => setSelectedServiceCat(cat)}
-                      className={`min-h-[36px] px-2.5 py-1 rounded-xl text-xs font-semibold flex items-center gap-1.5 transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
-                        active ? 'bg-brand-primary text-on-primary' : 'text-slate-200 hover:bg-white/10'
-                      }`}
-                    >
-                      <span>{meta.emoji}</span>
-                      <span>{meta.shortLabel}</span>
-                      <span className="opacity-75 tabular-nums">({categoryCounts[cat] || 0})</span>
-                    </button>
-                  );
-                })}
-              </div>
-            </div>
-
-            {/* Bottom-Right Map Controls */}
-            <div data-keep-dark="true" data-maplibre-overlay="true" className="absolute bottom-7 right-3 z-20 flex flex-col gap-1.5">
+            {/* Top-Right Compact Map Style Toggle */}
+            <div data-keep-dark="true" data-maplibre-overlay="true" className="absolute top-3 right-3 z-20">
               <button
                 type="button"
                 onClick={() => setMapStyle((s) => (s === 'roadmap' ? 'satellite' : 'roadmap'))}
-                className="min-h-[40px] px-3 rounded-xl bg-slate-950/90 border border-white/15 text-[11px] font-bold text-white shadow-lg cursor-pointer"
+                className="min-h-[36px] px-3 rounded-xl bg-slate-950/90 backdrop-blur-md border border-white/15 text-[11px] font-bold text-white shadow-lg cursor-pointer"
               >
                 {mapStyle === 'roadmap' ? 'Satellite' : 'Street Map'}
               </button>
+            </div>
+
+            {/* Bottom-Right Compact Zoom & Locate Group */}
+            <div data-keep-dark="true" data-maplibre-overlay="true" className="absolute bottom-8 right-2.5 z-20 flex flex-col gap-1.5">
               <button
                 type="button"
                 aria-label="Zoom in"
@@ -792,9 +843,9 @@ export default function QiblaView({
                   const m = leafletMapRef.current;
                   if (m) m.setZoom((m.getZoom() ?? mapZoom) + 1);
                 }}
-                className="w-10 h-10 self-end rounded-xl bg-slate-950/90 border border-white/15 text-white flex items-center justify-center shadow-lg cursor-pointer"
+                className="w-9 h-9 rounded-xl bg-slate-950/90 border border-white/15 text-white flex items-center justify-center shadow-lg cursor-pointer"
               >
-                <Plus size={16} />
+                <Plus size={15} />
               </button>
               <button
                 type="button"
@@ -803,23 +854,23 @@ export default function QiblaView({
                   const m = leafletMapRef.current;
                   if (m) m.setZoom(Math.max(2, (m.getZoom() ?? mapZoom) - 1));
                 }}
-                className="w-10 h-10 self-end rounded-xl bg-slate-950/90 border border-white/15 text-white flex items-center justify-center shadow-lg cursor-pointer"
+                className="w-9 h-9 rounded-xl bg-slate-950/90 border border-white/15 text-white flex items-center justify-center shadow-lg cursor-pointer"
               >
-                <Minus size={16} />
+                <Minus size={15} />
               </button>
               <button
                 type="button"
                 aria-label="Locate my position"
                 onClick={() => void detectGpsLocation()}
-                className="w-10 h-10 self-end rounded-xl bg-brand-primary text-on-primary flex items-center justify-center shadow-lg cursor-pointer"
+                className="w-9 h-9 rounded-xl bg-brand-primary text-on-primary flex items-center justify-center shadow-lg cursor-pointer"
               >
-                {loadingServices ? <RefreshCw size={15} className="animate-spin" /> : <Locate size={16} />}
+                {loadingServices ? <RefreshCw size={14} className="animate-spin" /> : <Locate size={15} />}
               </button>
             </div>
 
             {/* Selected Service Floating Card */}
             {selectedService && (
-              <div data-keep-dark="true" data-maplibre-overlay="true" className="absolute bottom-7 left-3 right-16 sm:right-auto sm:w-80 z-20 p-4 rounded-2xl bg-slate-950/92 backdrop-blur-xl border border-brand-primary/40 shadow-2xl space-y-2.5">
+              <div data-keep-dark="true" data-maplibre-overlay="true" className="absolute bottom-8 left-3 right-14 sm:right-auto sm:w-80 z-20 p-4 rounded-2xl bg-slate-950/92 backdrop-blur-xl border border-brand-primary/40 shadow-2xl space-y-2.5">
                 <div className="flex items-start justify-between gap-2">
                   <div className="min-w-0">
                     <p className="text-[11px] font-bold text-brand-primary flex items-center gap-1">

@@ -58,7 +58,7 @@ import {
   ClipboardCheck,
   ArrowUpDown
 } from 'lucide-react';
-import { auth } from '../lib/sanctuaryAuth.ts';
+import { auth, onAuthStateChanged } from '../lib/sanctuaryAuth.ts';
 import {
   db,
   collection, 
@@ -914,55 +914,67 @@ export default function MarketView({
       if (found) setActiveProduct(found);
     }
 
-    if (!activeUser?.uid) {
+    if (!activeUser?.uid || activeUser.uid.startsWith('local_') || activeUser.uid.startsWith('rest_')) {
       return;
     }
 
-    const q = query(collection(db, 'listings'), limit(100));
-
-    const unsubscribe = onSnapshot(q, (snapshot) => {
-      // Reload deleted IDs
-      let currentDeleted = new Set<string>();
-      try {
-        const storedDel = localStorage.getItem(deletedKey);
-        if (storedDel) currentDeleted = new Set(JSON.parse(storedDel));
-      } catch (e) {}
-
-      if (!snapshot.empty) {
-        const docs = snapshot.docs
-          .map(docSnap => ({
-            id: docSnap.id,
-            ...docSnap.data()
-          }))
-          .filter((d: any) => !currentDeleted.has(d.id)) as Listing[];
-        
-        // Sort by newest first
-        docs.sort((a: any, b: any) => {
-          const timeA = a.createdAt?.seconds ? a.createdAt.seconds * 1000 : new Date(a.createdAt || 0).getTime();
-          const timeB = b.createdAt?.seconds ? b.createdAt.seconds * 1000 : new Date(b.createdAt || 0).getTime();
-          return timeB - timeA;
-        });
-
-        // Merge starter items if not present and not deleted
-        const firestoreIds = new Set(docs.map(d => d.id));
-        const merged = [
-          ...docs,
-          ...(STARTER_MARKET_LISTINGS as Listing[]).filter(s => !firestoreIds.has(s.id) && !currentDeleted.has(s.id))
-        ];
-        setListings(merged);
-        localStorage.setItem(localKey, JSON.stringify(merged));
-        if (productId) {
-          const found = merged.find(p => p.id === productId);
-          if (found) setActiveProduct(found);
-        }
+    let unsubFirestore: (() => void) | null = null;
+    const unsubAuth = onAuthStateChanged(auth, (fbUser) => {
+      if (unsubFirestore) {
+        unsubFirestore();
+        unsubFirestore = null;
       }
-    }, (error) => {
-      // Non-fatal fallback
-      console.warn("Using local marketplace listings fallback:", error);
+      if (!fbUser) return;
+
+      const q = query(collection(db, 'listings'), limit(100));
+
+      unsubFirestore = onSnapshot(q, (snapshot) => {
+        // Reload deleted IDs
+        let currentDeleted = new Set<string>();
+        try {
+          const storedDel = localStorage.getItem(deletedKey);
+          if (storedDel) currentDeleted = new Set(JSON.parse(storedDel));
+        } catch (e) {}
+
+        if (!snapshot.empty) {
+          const docs = snapshot.docs
+            .map(docSnap => ({
+              id: docSnap.id,
+              ...docSnap.data()
+            }))
+            .filter((d: any) => !currentDeleted.has(d.id)) as Listing[];
+          
+          // Sort by newest first
+          docs.sort((a: any, b: any) => {
+            const timeA = a.createdAt?.seconds ? a.createdAt.seconds * 1000 : new Date(a.createdAt || 0).getTime();
+            const timeB = b.createdAt?.seconds ? b.createdAt.seconds * 1000 : new Date(b.createdAt || 0).getTime();
+            return timeB - timeA;
+          });
+
+          // Merge starter items if not present and not deleted
+          const firestoreIds = new Set(docs.map(d => d.id));
+          const merged = [
+            ...docs,
+            ...(STARTER_MARKET_LISTINGS as Listing[]).filter(s => !firestoreIds.has(s.id) && !currentDeleted.has(s.id))
+          ];
+          setListings(merged);
+          localStorage.setItem(localKey, JSON.stringify(merged));
+          if (productId) {
+            const found = merged.find(p => p.id === productId);
+            if (found) setActiveProduct(found);
+          }
+        }
+      }, (error) => {
+        // Non-fatal fallback
+        console.warn("Using local marketplace listings fallback:", error);
+      });
     });
 
-    return () => unsubscribe();
-  }, [productId, activeUser]);
+    return () => {
+      unsubAuth();
+      if (unsubFirestore) unsubFirestore();
+    };
+  }, [productId, activeUser?.uid]);
 
   const recordedListingViewsRef = useRef<Set<string>>(
     (() => {
@@ -1087,7 +1099,7 @@ export default function MarketView({
         reviews: []
       };
 
-      if (activeUser?.uid) {
+      if (auth.currentUser && activeUser?.uid && !activeUser.uid.startsWith('local_') && !activeUser.uid.startsWith('rest_')) {
         await addDoc(collection(db, 'listings'), payload);
       }
       

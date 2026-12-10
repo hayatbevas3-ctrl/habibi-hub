@@ -172,10 +172,10 @@
   }
 
   body {
-    @apply bg-brand-depth text-app-text font-sans antialiased transition-colors duration-300;
+    @apply bg-brand-depth text-app-text font-sans antialiased;
     -webkit-font-smoothing: antialiased;
     -moz-osx-font-smoothing: grayscale;
-    text-rendering: optimizeLegibility;
+    text-rendering: optimizeSpeed;
     font-feature-settings: "cv02", "cv03", "cv04", "cv11";
   }
 
@@ -371,54 +371,44 @@ html.light :is(
 }
 
 /* Hover text in Light Mode: strictly Polar Night */
-html.light .hover\:text-white:hover:not([data-keep-dark="true"]):not([data-keep-dark="true"] *):not(.bg-brand-primary):not(.bg-brand-primary *):not([class*="bg-emerald-"]):not([class*="bg-amber-"]):not([class*="bg-orange-"]):not([class*="bg-rose-"]):not([class*="bg-red-"]):not([class*="bg-purple-"]):not([class*="bg-indigo-"]):not([class*="bg-blue-"]):not([class*="bg-sky-"]):not([class*="bg-cyan-"]):not([class*="bg-slate-9"]):not(.bg-black:not(.fixed)) {
+html.light :where(.hover\:text-white:hover):not([data-keep-dark="true"]):not([data-keep-dark="true"] *) {
   color: #0f172a;
 }
 
-/* Polar Night ink on Frost White canvases; Frost White ink on dark Polar Night or solid Aurora Green CTAs */
-html.light .text-white:not([data-keep-dark="true"]):not([data-keep-dark="true"] *):not(.bg-brand-primary):not(.bg-brand-primary *):not([class*="bg-emerald-"]):not([class*="bg-emerald-"] *):not([class*="bg-teal-"]):not([class*="bg-teal-"] *):not([class*="bg-green-"]):not([class*="bg-green-"] *):not([class*="bg-amber-4"]):not([class*="bg-amber-5"]):not([class*="bg-amber-6"]):not([class*="bg-amber-4"] *):not([class*="bg-amber-5"] *):not([class*="bg-amber-6"] *):not([class*="bg-orange-5"]):not([class*="bg-orange-6"]):not([class*="bg-orange-5"] *):not([class*="bg-orange-6"] *):not([class*="bg-red-"]):not([class*="bg-red-"] *):not([class*="bg-rose-"]):not([class*="bg-rose-"] *):not([class*="bg-purple-5"]):not([class*="bg-purple-6"]):not([class*="bg-purple-5"] *):not([class*="bg-purple-6"] *):not([class*="bg-indigo-"]):not([class*="bg-indigo-"] *):not([class*="bg-blue-5"]):not([class*="bg-blue-6"]):not([class*="bg-blue-5"] *):not([class*="bg-blue-6"] *):not([class*="bg-sky-5"]):not([class*="bg-sky-6"]):not([class*="bg-sky-5"] *):not([class*="bg-sky-6"] *):not([class*="bg-cyan-5"]):not([class*="bg-cyan-6"]):not([class*="bg-cyan-5"] *):not([class*="bg-cyan-6"] *):not([class*="bg-slate-9"]):not([class*="bg-slate-9"] *):not(.bg-black):not(.bg-black:not(.fixed) *):not(.bg-black\/90:not(.fixed) *):not(.bg-black\/80:not(.fixed) *):not(.bg-black\/75:not(.fixed) *):not(.bg-black\/70:not(.fixed) *):not([class*="from-emerald-6"]):not([class*="from-emerald-6"] *):not([class*="from-amber-4"]):not([class*="from-amber-4"] *):not([class*="from-amber-5"]):not([class*="from-amber-5"] *):not([class*="from-blue-6"]):not([class*="from-blue-6"] *):not([class*="from-indigo-6"]):not([class*="from-indigo-6"] *):not([class*="from-purple-6"]):not([class*="from-purple-6"] *):not([class*="from-rose-6"]):not([class*="from-rose-6"] *) {
-  color: #0f172a;
-}
-
-html.light :is(.text-white\/95, .text-white\/90, .text-white\/85):not([data-keep-dark="true"]):not([data-keep-dark="true"] *):not(.bg-brand-primary):not(.bg-brand-primary *):not([class*="bg-emerald-"] *):not([class*="bg-slate-9"] *) {
-  color: #0f172a;
-}
-html.light :is(.text-white\/80, .text-white\/75, .text-white\/70, .text-white\/60):not([data-keep-dark="true"]):not([data-keep-dark="true"] *):not(.bg-brand-primary):not(.bg-brand-primary *) {
-  color: #1e293b;
-}
-html.light :is(.text-white\/50, .text-white\/40, .text-white\/30):not([data-keep-dark="true"]):not([data-keep-dark="true"] *):not(.bg-brand-primary):not(.bg-brand-primary *) {
-  color: #334155;
-}
-html.light :is(.text-white\/25, .text-white\/20, .text-white\/10):not([data-keep-dark="true"]):not([data-keep-dark="true"] *) {
-  color: rgba(15, 23, 42, 0.55);
-}
-
-html.light :is(
+/* Polar Night ink on Frost White canvases (fast low-specificity base, overridden cleanly on dark/Aurora surfaces) */
+html.light :where(
+  .text-white, .text-white\/95, .text-white\/90, .text-white\/85,
   .text-slate-100, .text-slate-200, .text-slate-200\/90,
   .text-gray-100, .text-gray-200, .text-zinc-100, .text-zinc-200, .text-neutral-100, .text-neutral-200, .text-stone-100, .text-stone-200
 ):not([data-keep-dark="true"]):not([data-keep-dark="true"] *) {
   color: #0f172a;
 }
 
-html.light :is(
+html.light :where(
+  .text-white\/80, .text-white\/75, .text-white\/70, .text-white\/60,
   .text-slate-300, .text-slate-300\/80, .text-slate-300\/90, .text-slate-400, .text-slate-400\/80,
   .text-gray-300, .text-gray-400, .text-zinc-300, .text-zinc-400, .text-neutral-300, .text-neutral-400, .text-stone-300, .text-stone-400
 ):not([data-keep-dark="true"]):not([data-keep-dark="true"] *) {
   color: #1e293b;
 }
 
-html.light :is(
+html.light :where(
+  .text-white\/50, .text-white\/40, .text-white\/30,
   .text-slate-500, .text-gray-500, .text-zinc-500, .text-neutral-500, .text-stone-500
 ):not([data-keep-dark="true"]):not([data-keep-dark="true"] *) {
   color: #334155;
 }
 
-html.light .text-brand-accent:not([data-keep-dark="true"]):not([data-keep-dark="true"] *) {
+html.light :where(.text-white\/25, .text-white\/20, .text-white\/10):not([data-keep-dark="true"]):not([data-keep-dark="true"] *) {
+  color: rgba(15, 23, 42, 0.55);
+}
+
+html.light :where(.text-brand-accent):not([data-keep-dark="true"]):not([data-keep-dark="true"] *) {
   color: #047857;
 }
 
 /* Strict 3-Color Mapping for All Accent Text Utilities in Light Mode */
-html.light :is(
+html.light :where(
   .text-emerald-50, .text-emerald-100, .text-emerald-200, .text-emerald-200\/70, .text-emerald-200\/90,
   .text-emerald-300, .text-emerald-300\/80, .text-emerald-300\/90,
   .text-emerald-400, .text-emerald-400\/80, .text-emerald-400\/90, .text-emerald-500, .text-emerald-600,
@@ -428,14 +418,14 @@ html.light :is(
   .text-amber-50, .text-amber-100, .text-amber-100\/90, .text-amber-200, .text-amber-200\/70, .text-amber-200\/80, .text-amber-200\/90, .text-amber-200\/95,
   .text-amber-300, .text-amber-300\/70, .text-amber-300\/80, .text-amber-300\/90, .text-amber-400, .text-amber-400\/70, .text-amber-400\/80, .text-amber-400\/90, .text-amber-500, .text-amber-600,
   .text-yellow-50, .text-yellow-100, .text-yellow-200, .text-yellow-300, .text-yellow-400, .text-yellow-500
-):not([data-keep-dark="true"]):not([data-keep-dark="true"] *):not(.bg-brand-primary *):not([class*="bg-emerald-6"] *):not([class*="bg-emerald-5"] *):not([class*="bg-slate-9"] *):not([class*="from-amber-4"] *):not([class*="from-amber-5"] *) {
+):not([data-keep-dark="true"]):not([data-keep-dark="true"] *) {
   color: #047857;
 }
-html.light :is(.text-amber-400\/40, .text-emerald-400\/50, .text-emerald-400\/60, .text-emerald-500\/40):not([data-keep-dark="true"]):not([data-keep-dark="true"] *) {
+html.light :where(.text-amber-400\/40, .text-emerald-400\/50, .text-emerald-400\/60, .text-emerald-500\/40):not([data-keep-dark="true"]):not([data-keep-dark="true"] *) {
   color: rgba(4, 120, 87, 0.72);
 }
 
-html.light :is(
+html.light :where(
   .text-orange-50, .text-orange-100, .text-orange-200, .text-orange-300, .text-orange-400, .text-orange-500, .text-orange-600,
   .text-blue-50, .text-blue-100, .text-blue-200, .text-blue-300, .text-blue-400, .text-blue-500, .text-blue-600, .text-blue-700,
   .text-sky-50, .text-sky-100, .text-sky-200, .text-sky-300, .text-sky-300\/90, .text-sky-400, .text-sky-500, .text-sky-600,
@@ -448,51 +438,58 @@ html.light :is(
   .text-rose-300, .text-rose-300\/80, .text-rose-300\/90, .text-rose-400, .text-rose-500, .text-rose-600,
   .text-red-50, .text-red-100, .text-red-200, .text-red-200\/90, .text-red-300,
   .text-red-400, .text-red-400\/70, .text-red-400\/80, .text-red-400\/90, .text-red-500, .text-red-600, .text-red-700
-):not([data-keep-dark="true"]):not([data-keep-dark="true"] *):not([class*="bg-emerald-6"] *):not([class*="bg-slate-9"] *):not(.bg-brand-primary *) {
+):not([data-keep-dark="true"]):not([data-keep-dark="true"] *) {
   color: #0f172a;
 }
 
 /* Convert dark obsidian/slate cards, gradient panels & modals cleanly into crisp Frost White elevated cards */
 html.light :is(
-  [class*="bg-[#02" i], [class*="bg-[#03" i], [class*="bg-[#04" i], [class*="bg-[#05" i],
-  [class*="bg-[#06" i], [class*="bg-[#07" i], [class*="bg-[#08" i], [class*="bg-[#09" i],
-  [class*="bg-[#0a" i], [class*="bg-[#0b" i], [class*="bg-[#0c" i], [class*="bg-[#0d" i],
-  [class*="bg-[#0e" i], [class*="bg-[#0f" i], [class*="bg-[#10" i], [class*="bg-[#11" i],
-  [class*="bg-[#12" i], [class*="bg-[#13" i], [class*="bg-[#14" i], [class*="bg-[#16" i],
-  [class*="bg-[#18" i], [class*="bg-[#19" i], [class*="bg-[#1b" i], [class*="bg-[#23" i],
-  [class*="bg-[#24" i],
-  [class*="from-[#02" i], [class*="from-[#03" i], [class*="from-[#05" i], [class*="from-[#07" i],
-  [class*="from-[#08" i], [class*="from-[#09" i], [class*="from-[#0a" i], [class*="from-[#0b" i],
-  [class*="from-[#0e" i], [class*="from-[#0f" i], [class*="from-[#11" i], [class*="from-[#16" i],
-  [class*="from-[#18" i], [class*="from-[#19" i], [class*="from-[#23" i],
-  [class*="via-[#03" i], [class*="via-[#05" i], [class*="via-[#06" i], [class*="via-[#07" i],
-  [class*="via-[#08" i], [class*="via-[#09" i], [class*="via-[#0a" i], [class*="via-[#0b" i],
-  [class*="via-[#0d" i], [class*="via-[#0e" i], [class*="via-[#0f" i], [class*="via-[#10" i],
-  [class*="via-[#18" i],
-  [class*="from-brand-sidebar/"],
-  [class*="via-brand-sidebar/"],
-  [class*="bg-brand-sidebar/"],
-  [class*="from-emerald-950"],
-  [class*="from-amber-9"],
-  [class*="from-purple-950"],
-  [class*="from-rose-950"],
-  [class*="from-red-950"],
-  [class*="from-orange-950"],
-  [class*="from-slate-9"],
-  [class*="bg-emerald-950"],
-  [class*="bg-emerald-900"],
-  [class*="bg-indigo-950"],
-  [class*="bg-red-950"],
-  [class*="bg-rose-950"],
-  [class*="bg-slate-9"],
-  [class*="bg-zinc-9"],
-  [class*="bg-neutral-9"],
-  [class*="bg-stone-9"]
+  [class*="bg-[#0" i], [class*="bg-[#1" i], [class*="bg-[#23" i], [class*="bg-[#24" i],
+  [class*="from-[#0" i], [class*="from-[#1" i], [class*="from-[#23" i],
+  [class*="via-[#0" i], [class*="via-[#1" i],
+  [class*="from-brand-sidebar/"], [class*="via-brand-sidebar/"], [class*="bg-brand-sidebar/"],
+  [class*="from-emerald-950"], [class*="from-amber-9"], [class*="from-purple-950"],
+  [class*="from-rose-950"], [class*="from-red-950"], [class*="from-orange-950"],
+  [class*="from-slate-9"], [class*="bg-emerald-950"], [class*="bg-emerald-900"],
+  [class*="bg-indigo-950"], [class*="bg-red-950"], [class*="bg-rose-950"],
+  [class*="bg-slate-9"], [class*="bg-zinc-9"], [class*="bg-neutral-9"], [class*="bg-stone-9"]
 ):not([data-keep-dark="true"]):not([data-keep-dark="true"] *):not(.bg-brand-primary) {
   background-color: #ffffff;
   background-image: linear-gradient(180deg, #ffffff 0%, #f1f5f9 100%);
   border-color: rgba(15, 23, 42, 0.14);
   box-shadow: 0 10px 26px -14px rgba(15, 23, 42, 0.14);
+}
+
+/* Frost White ink restoration on solid Aurora Green CTAs, brand primary buttons & dark modal overlays */
+html.light :is(
+  .bg-brand-primary, .bg-black:not(.fixed), .bg-black\/90, .bg-black\/80, .bg-black\/75, .bg-black\/70,
+  .bg-emerald-400, .bg-emerald-500, .bg-emerald-600, .bg-emerald-700,
+  .bg-teal-500, .bg-teal-600, .bg-green-500, .bg-green-600,
+  .bg-amber-400, .bg-amber-500, .bg-amber-600,
+  .bg-orange-500, .bg-orange-600,
+  .bg-blue-500, .bg-blue-600, .bg-sky-500, .bg-sky-600, .bg-cyan-500, .bg-cyan-600,
+  .bg-indigo-500, .bg-indigo-600, .bg-purple-500, .bg-purple-600,
+  .bg-rose-500, .bg-rose-600, .bg-red-500, .bg-red-600,
+  .from-emerald-500, .from-emerald-600, .from-amber-400, .from-amber-500,
+  .from-blue-600, .from-indigo-600, .from-purple-600, .from-rose-600
+):where(.text-white, .text-white\/95, .text-white\/90, .text-white\/85, .text-brand-depth, .hover\:text-white:hover),
+html.light :is(
+  .bg-brand-primary, .bg-black:not(.fixed), .bg-black\/90, .bg-black\/80, .bg-black\/75, .bg-black\/70,
+  .bg-emerald-400, .bg-emerald-500, .bg-emerald-600, .bg-emerald-700,
+  .bg-teal-500, .bg-teal-600, .bg-green-500, .bg-green-600,
+  .bg-amber-400, .bg-amber-500, .bg-amber-600,
+  .bg-orange-500, .bg-orange-600,
+  .bg-blue-500, .bg-blue-600, .bg-sky-500, .bg-sky-600, .bg-cyan-500, .bg-cyan-600,
+  .bg-indigo-500, .bg-indigo-600, .bg-purple-500, .bg-purple-600,
+  .bg-rose-500, .bg-rose-600, .bg-red-500, .bg-red-600,
+  .from-emerald-500, .from-emerald-600, .from-amber-400, .from-amber-500,
+  .from-blue-600, .from-indigo-600, .from-purple-600, .from-rose-600
+) :where(
+  .text-white, .text-white\/95, .text-white\/90, .text-white\/85, .text-white\/80,
+  .text-brand-depth, svg.text-brand-depth, .text-amber-300, .text-amber-400,
+  .text-emerald-300, .text-emerald-400, .hover\:text-white:hover
+) {
+  color: #f8fafc;
 }
 
 /* Keep Polar Night + Frost White on hero/media overlays only where explicitly marked */
@@ -566,18 +563,8 @@ html.light .group:hover .group-hover\:bg-amber-400.group-hover\:text-brand-depth
   color: #f8fafc;
 }
 html.light :is(
-  [class*="bg-amber-4"], [class*="bg-amber-5"],
-  [class*="bg-yellow-4"], [class*="bg-yellow-5"],
-  [class*="bg-emerald-4"], [class*="bg-emerald-5"],
-  [class*="from-amber-4"], [class*="from-amber-5"],
-  [class*="from-orange-4"]
-).text-brand-depth,
-html.light :is(
-  [class*="bg-amber-4"], [class*="bg-amber-5"],
-  [class*="bg-yellow-4"], [class*="bg-yellow-5"],
-  [class*="bg-emerald-4"], [class*="bg-emerald-5"],
-  [class*="from-amber-4"], [class*="from-amber-5"],
-  [class*="from-orange-4"]
+  .bg-amber-400, .bg-amber-500, .bg-yellow-400, .bg-yellow-500,
+  .bg-emerald-400, .bg-emerald-500, .from-amber-400, .from-amber-500, .from-orange-400
 ) :is(.text-brand-depth, svg.text-brand-depth, span) {
   color: #f8fafc;
 }
@@ -627,27 +614,15 @@ html.light .islamic-pattern {
   background-image: url("data:image/svg+xml,%3Csvg width='120' height='120' viewBox='0 0 120 120' xmlns='http://www.w3.org/2000/svg'%3E%3Cpath d='M60 0l11.756 36.18L108.124 36.18l-29.416 22.364 11.22 34.72L60 72.356 29.536 93.264l11.22-34.72L11.876 36.18h36.368L60 0z' fill='%23047857' fill-opacity='0.028' fill-rule='evenodd'/%3E%3C/svg%3E");
 }
 
-/* Native Android APK/AAB & Mobile GPU optimization: prevent expensive stacked backdrop-blur frame drops on scroll */
-html.native-app .backdrop-blur-3xl,
-html.native-app .backdrop-blur-2xl,
-html.native-app .backdrop-blur-xl {
-  -webkit-backdrop-filter: blur(4px) !important;
-  backdrop-filter: blur(4px) !important;
-}
-html.native-app .backdrop-blur-md {
-  -webkit-backdrop-filter: blur(3px) !important;
-  backdrop-filter: blur(3px) !important;
+/* Native Android APK/AAB & Mobile GPU optimization: eliminate expensive backdrop-blur frame drops on scroll */
+html.native-app :is(.backdrop-blur-3xl, .backdrop-blur-2xl, .backdrop-blur-xl, .backdrop-blur-lg, .backdrop-blur-md, .backdrop-blur-sm) {
+  -webkit-backdrop-filter: none !important;
+  backdrop-filter: none !important;
 }
 @media (max-width: 1024px), (hover: none) {
-  .backdrop-blur-3xl,
-  .backdrop-blur-2xl,
-  .backdrop-blur-xl {
-    -webkit-backdrop-filter: blur(4px) !important;
-    backdrop-filter: blur(4px) !important;
-  }
-  .backdrop-blur-md {
-    -webkit-backdrop-filter: blur(3px) !important;
-    backdrop-filter: blur(3px) !important;
+  :is(.backdrop-blur-3xl, .backdrop-blur-2xl, .backdrop-blur-xl, .backdrop-blur-lg, .backdrop-blur-md, .backdrop-blur-sm) {
+    -webkit-backdrop-filter: none !important;
+    backdrop-filter: none !important;
   }
 }
 
@@ -974,5 +949,29 @@ html.light .code-box-error-3d {
     transform: none;
   }
 }
+
+/* ============================================================================
+ * WHOLE-APP RAMADAN ATMOSPHERE (Dark Lunar Gold/Emerald & Light 3-Color Harmony)
+ * ============================================================================ */
+html.dark[data-ramadan="true"] {
+  --color-brand-border: rgba(245, 196, 81, 0.28);
+}
+
+html.dark[data-ramadan="true"] .islamic-pattern {
+  background-image:
+    radial-gradient(circle at 18% 12%, rgba(251, 191, 36, 0.09), transparent 48%),
+    radial-gradient(circle at 84% 18%, rgba(16, 185, 129, 0.08), transparent 46%);
+}
+
+html.light[data-ramadan="true"] .ramadan-console-shell {
+  border-color: rgba(4, 120, 87, 0.32) !important;
+  box-shadow: 0 16px 40px -16px rgba(4, 120, 87, 0.22) !important;
+}
+
+html.dark[data-ramadan="true"] .ramadan-console-shell {
+  border-color: rgba(251, 191, 36, 0.34) !important;
+  box-shadow: 0 22px 56px -20px rgba(251, 191, 36, 0.22) !important;
+}
+
 
 

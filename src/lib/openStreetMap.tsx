@@ -5,6 +5,7 @@ import maplibreWorkerCode from 'virtual:maplibre-worker-es2020';
 import { Capacitor } from '@capacitor/core';
 import { LayerType, MapLibre, MarkerIconAnchor } from '@capawesome/capacitor-maplibre';
 import { NativeAudioBridge } from '../services/nativeAudioService.ts';
+import { getApiBaseUrl } from './api.ts';
 
 if (typeof window !== 'undefined' && maplibreWorkerCode) {
   const workerBlob = new Blob([maplibreWorkerCode], { type: 'text/javascript' });
@@ -60,20 +61,18 @@ export interface OsmMapController {
   off: (event: 'popupopen', handler: (e: OsmPopupOpenEvent) => void) => void;
 }
 
-const MAPLIBRE_TILE_SOURCES: Record<
+const NATIVE_TILE_SOURCES: Record<
   OsmMapStyle,
   { tiles: string[]; attribution: string; maxzoom: number }
 > = {
   roadmap: {
-    tiles: ['https://tile.openstreetmap.org/{z}/{x}/{y}.png'],
-    attribution:
-      '&copy; <a href="https://www.openstreetmap.org/copyright" target="_blank" rel="noreferrer">OpenStreetMap</a> contributors · MapLibre',
+    tiles: ['https://services.arcgisonline.com/ArcGIS/rest/services/World_Street_Map/MapServer/tile/{z}/{y}/{x}'],
+    attribution: 'Tiles &copy; Esri, OpenStreetMap contributors · MapLibre',
     maxzoom: 19,
   },
   dark: {
-    tiles: ['https://tile.openstreetmap.org/{z}/{x}/{y}.png'],
-    attribution:
-      '&copy; <a href="https://www.openstreetmap.org/copyright" target="_blank" rel="noreferrer">OpenStreetMap</a> contributors · MapLibre',
+    tiles: ['https://services.arcgisonline.com/ArcGIS/rest/services/World_Street_Map/MapServer/tile/{z}/{y}/{x}'],
+    attribution: 'Tiles &copy; Esri, OpenStreetMap contributors · MapLibre',
     maxzoom: 19,
   },
   terrain: {
@@ -90,8 +89,25 @@ const MAPLIBRE_TILE_SOURCES: Record<
   },
 };
 
-function createMapLibreStyle(style: OsmMapStyle): maplibregl.StyleSpecification {
-  const spec = MAPLIBRE_TILE_SOURCES[style] || MAPLIBRE_TILE_SOURCES.roadmap;
+function resolveTileOrigin(): string {
+  const apiBase = getApiBaseUrl();
+  if (apiBase && apiBase.startsWith('http')) return apiBase;
+  if (typeof window !== 'undefined' && window.location.origin.startsWith('http')) {
+    return window.location.origin;
+  }
+  return '';
+}
+
+function createMapLibreStyle(
+  style: OsmMapStyle,
+  useNativeCap = false
+): maplibregl.StyleSpecification {
+  const nativeSpec = NATIVE_TILE_SOURCES[style] || NATIVE_TILE_SOURCES.roadmap;
+  const origin = !useNativeCap ? resolveTileOrigin() : '';
+  const tiles =
+    !useNativeCap && origin
+      ? [`${origin}/api/proxy/map-tiles/${style}/{z}/{x}/{y}.png?v=3`]
+      : nativeSpec.tiles;
   const darkPaint =
     style === 'dark'
       ? {
@@ -107,10 +123,10 @@ function createMapLibreStyle(style: OsmMapStyle): maplibregl.StyleSpecification 
     sources: {
       'sanctuary-basemap': {
         type: 'raster',
-        tiles: spec.tiles,
+        tiles,
         tileSize: 256,
-        maxzoom: spec.maxzoom,
-        attribution: spec.attribution,
+        maxzoom: nativeSpec.maxzoom,
+        attribution: nativeSpec.attribution,
       },
     },
     layers: [
@@ -717,7 +733,7 @@ export function OpenStreetMapView({
 
     const bootNative = async () => {
       try {
-        const styleSpec = createMapLibreStyle(tileStyle);
+        const styleSpec = createMapLibreStyle(tileStyle, true);
         await MapLibre.createMap({
           mapId: nativeMapId,
           elementId: mapElementId,
@@ -836,7 +852,7 @@ export function OpenStreetMapView({
       try {
         await MapLibre.setStyle({
           mapId: nativeMapId,
-          json: JSON.stringify(createMapLibreStyle(tileStyle)),
+          json: JSON.stringify(createMapLibreStyle(tileStyle, true)),
         });
         if (active) {
           await syncNativeMarkersAndShapes();
@@ -904,6 +920,7 @@ export function OpenStreetMapView({
     map.addControl(new maplibregl.AttributionControl({ compact: true }), 'bottom-right');
 
     const applyShapes = () => {
+      map.resize();
       const fc = buildShapesFeatureCollection(polylinesRef.current, circlesRef.current);
       if (map.isStyleLoaded()) {
         attachWebShapeLayers(map, fc);
@@ -923,17 +940,31 @@ export function OpenStreetMapView({
       onMapClickRef.current?.();
     });
 
+    map.on('error', (ev: any) => {
+      const msg = String(ev?.error?.message || ev?.message || '');
+      if (
+        msg.includes('Failed to fetch') ||
+        msg.includes('AJAXError') ||
+        msg.includes('signal is aborted')
+      ) {
+        return;
+      }
+      console.warn('MapLibre non-fatal warning:', ev?.error || ev);
+    });
+
     webMapRef.current = map;
 
     const controller: OsmMapController = {
       getZoom: () => map.getZoom(),
       setZoom: (nextZoom: number) => map.easeTo({ zoom: nextZoom, duration: 250 }),
-      flyTo: (target, nextZoom) =>
+      flyTo: (target, nextZoom) => {
+        if (!Number.isFinite(target?.lat) || !Number.isFinite(target?.lng)) return;
         map.flyTo({
           center: [target.lng, target.lat],
           zoom: nextZoom ?? map.getZoom(),
           duration: 650,
-        }),
+        });
+      },
       invalidateSize: () => map.resize(),
       on: (event, handler) => {
         if (event === 'popupopen') popupOpenListenersRef.current.add(handler);
@@ -946,6 +977,10 @@ export function OpenStreetMapView({
 
     const rafId = requestAnimationFrame(() => map.resize());
     const transitionTimer = setTimeout(() => map.resize(), 350);
+    const settleTimer = setTimeout(() => map.resize(), 900);
+    const onOrientationResize = () => map.resize();
+    window.addEventListener('orientationchange', onOrientationResize);
+    window.addEventListener('resize', onOrientationResize);
 
     let ro: ResizeObserver | null = null;
     if (typeof ResizeObserver !== 'undefined') {
@@ -956,6 +991,9 @@ export function OpenStreetMapView({
     return () => {
       cancelAnimationFrame(rafId);
       clearTimeout(transitionTimer);
+      clearTimeout(settleTimer);
+      window.removeEventListener('orientationchange', onOrientationResize);
+      window.removeEventListener('resize', onOrientationResize);
       ro?.disconnect();
       activeWebPopupRef.current?.remove();
       activeWebPopupRef.current = null;
@@ -979,6 +1017,7 @@ export function OpenStreetMapView({
     if (useNativeCapPlugin) return;
     const map = webMapRef.current;
     if (!map || flyNonce <= 0) return;
+    if (!Number.isFinite(center?.lat) || !Number.isFinite(center?.lng)) return;
     map.flyTo({
       center: [center.lng, center.lat],
       zoom,

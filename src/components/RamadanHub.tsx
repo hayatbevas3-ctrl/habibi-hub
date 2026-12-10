@@ -452,6 +452,9 @@ export default function RamadanHub({
   const [taraweehAlertEnabled, setTaraweehAlertEnabled] = useState<boolean>(() => {
     return localStorage.getItem('ramadan_taraweeh_alert') !== 'false';
   });
+  const [selfCareAlertEnabled, setSelfCareAlertEnabled] = useState<boolean>(() => {
+    return localStorage.getItem('ramadan_selfcare_alert') !== 'false';
+  });
   const [reminderToast, setReminderToast] = useState<string | null>(null);
 
   // Taraweeh Rakat Counter (8 or 20 mode)
@@ -608,6 +611,7 @@ export default function RamadanHub({
     if (dir === 'next' && ramadanDay < 30) nextDay = ramadanDay + 1;
     setRamadanDay(nextDay);
     localStorage.setItem('ramadan-current-day', String(nextDay));
+    window.dispatchEvent(new CustomEvent('ramadan_mode_updated'));
   };
 
   const fastingProgress = useMemo(() => {
@@ -2333,12 +2337,23 @@ export default function RamadanHub({
               },
               {
                 label: `Taraweeh & Qiyam Call (20m post-${fastingProgress.ishaStr})`,
-                desc: 'Evening reminder after Isha for Taraweeh & Witr',
+                desc: 'Evening reminder after Isha for Taraweeh, Witr, and restful sleep',
                 value: taraweehAlertEnabled,
                 toggle: () => {
                   const next = !taraweehAlertEnabled;
                   setTaraweehAlertEnabled(next);
                   localStorage.setItem('ramadan_taraweeh_alert', String(next));
+                  syncRamadanAlarmSchedule();
+                }
+              },
+              {
+                label: 'Whole-Day Ramadan Self-Care & Adab Alerts',
+                desc: '9:30 AM gentle pacing & 1:45 PM mindful pause, rest without guilt, and soft speech reminders',
+                value: selfCareAlertEnabled,
+                toggle: () => {
+                  const next = !selfCareAlertEnabled;
+                  setSelfCareAlertEnabled(next);
+                  localStorage.setItem('ramadan_selfcare_alert', String(next));
                   syncRamadanAlarmSchedule();
                 }
               },

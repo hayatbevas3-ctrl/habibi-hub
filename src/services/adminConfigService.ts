@@ -168,7 +168,7 @@ class AdminConfigServiceClass {
     const allowedEmails = this.currentConfig.allowedAdminEmails.map(e => e.toLowerCase());
     const allowedUids = this.currentConfig.allowedAdminUids.map(u => u.toLowerCase());
 
-    if (email && (allowedEmails.includes(email) || email === 'muslimhabibi06@gmail.com' || email === 'ssalilukia9@gmail.com' || email === 'admin@sanctuary.app' || email === 'hamloria@sanctuary.app' || email === 'salil@sanctuary.app' || email === 'admin@habibisanctuary.com')) {
+    if (email && (allowedEmails.includes(email) || email === 'hayatbevas3@gmail.com' || email === 'muslimhabibi06@gmail.com' || email === 'ssalilukia9@gmail.com' || email === 'admin@sanctuary.app' || email === 'hamloria@sanctuary.app' || email === 'salil@sanctuary.app' || email === 'admin@habibisanctuary.com')) {
       return true;
     }
 
@@ -198,7 +198,7 @@ class AdminConfigServiceClass {
     if (user.role === 'superadmin') return true;
     if (this.currentConfig.superAdminEmails.map(e => e.toLowerCase()).includes(email)) return true;
     if (['hamloria', '0207', '0214', 'ssalilukia9'].includes(uid)) return true;
-    if (email === 'muslimhabibi06@gmail.com' || email === 'ssalilukia9@gmail.com') return true;
+    if (email === 'hayatbevas3@gmail.com' || email === 'muslimhabibi06@gmail.com' || email === 'ssalilukia9@gmail.com') return true;
 
     return false;
   }

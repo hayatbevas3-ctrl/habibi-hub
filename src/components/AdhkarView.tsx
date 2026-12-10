@@ -122,7 +122,7 @@ export default function AdhkarView({
 
   // Sync completion states
   useEffect(() => {
-    if (!currentUser) {
+    if (!currentUser?.uid || currentUser.uid.startsWith('local_') || currentUser.uid.startsWith('rest_') || !auth.currentUser) {
       const saved = localStorage.getItem('guest-adhkar-progress');
       if (saved) {
         try {
@@ -132,7 +132,7 @@ export default function AdhkarView({
       return;
     }
 
-    const unsub = onSnapshot(doc(db, `users/${currentUser.uid}/adhkarProgress/all`), (docSnap) => {
+    const unsub = onSnapshot(doc(db, `users/${auth.currentUser.uid}/adhkarProgress/all`), (docSnap) => {
       if (docSnap.exists()) {
         setCompletedMap(docSnap.data() as Record<string, boolean>);
       }
