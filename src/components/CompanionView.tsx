@@ -36,7 +36,9 @@ import {
   Headphones,
   Sliders,
   Copy,
-  Check
+  Check,
+  Globe,
+  ExternalLink
 } from 'lucide-react';
 import ReactMarkdown from 'react-markdown';
 import remarkGfm from 'remark-gfm';
@@ -59,37 +61,124 @@ import { handleFirestoreError, OperationType } from '../lib/utils.ts';
 import { apiFetch } from '../lib/api';
 import { telemetryService } from '../services/telemetryService.ts';
 import { VoiceService } from '../services/voiceService.ts';
-import {
-  generateOfflineIslamicResponse,
-  isOfflineNetworkError,
-  isEndpointUnavailableResponse,
-  type ResponseLengthMode
-} from '../services/offlineIslamicKnowledge.ts';
 import GratitudeJournal from './GratitudeJournal.tsx';
 
-const ALIYAH_SYSTEM_INSTRUCTION = `You are "Aliyah", Habibi Sanctuary's knowledgeable, compassionate, and trustworthy Islamic AI Companion.
-Your mission is to guide users with authentic Islamic wisdom (Hikmah) grounded in the Holy Quran and authentic Sunnah, whether they ask directly about Islam or share everyday challenges, emotions, family questions, work, or personal goals.
+type AliyahLengthMode = 'short' | 'balanced' | 'long';
+
+interface GroundingSource {
+  title: string;
+  url: string;
+  domain: string;
+}
+
+interface MessageGroundMeta {
+  sources?: GroundingSource[];
+  searchQueries?: string[];
+  webSearchUsed?: boolean;
+  lengthMode?: AliyahLengthMode;
+}
+
+const toSafeHttpUrl = (raw?: string): string | null => {
+  if (!raw || typeof raw !== 'string') return null;
+  try {
+    const parsed = new URL(raw.trim());
+    if (parsed.protocol === 'https:' || parsed.protocol === 'http:') {
+      return parsed.toString();
+    }
+  } catch {
+    return null;
+  }
+  return null;
+};
+
+const toSafeMarkdownHref = (raw?: string): string | undefined => {
+  if (!raw || typeof raw !== 'string') return undefined;
+  try {
+    const parsed = new URL(raw.trim());
+    if (parsed.protocol === 'https:' || parsed.protocol === 'http:' || parsed.protocol === 'mailto:') {
+      return parsed.toString();
+    }
+  } catch {
+    return undefined;
+  }
+  return undefined;
+};
+
+const sanitizeSources = (raw: unknown): GroundingSource[] => {
+  if (!Array.isArray(raw)) return [];
+  const seen = new Set<string>();
+  const out: GroundingSource[] = [];
+  for (const item of raw) {
+    if (!item || typeof item !== 'object') continue;
+    const rec = item as Record<string, unknown>;
+    const safeUrl = toSafeHttpUrl(typeof rec.url === 'string' ? rec.url : '');
+    if (!safeUrl || seen.has(safeUrl)) continue;
+    seen.add(safeUrl);
+    let domain = typeof rec.domain === 'string' && rec.domain.trim() ? rec.domain.trim() : '';
+    if (!domain) {
+      try {
+        domain = new URL(safeUrl).hostname.replace(/^www\./, '');
+      } catch {
+        domain = 'source';
+      }
+    }
+    const title =
+      typeof rec.title === 'string' && rec.title.trim()
+        ? rec.title.trim().slice(0, 110)
+        : domain;
+    out.push({ title, url: safeUrl, domain });
+    if (out.length >= 8) break;
+  }
+  return out;
+};
+
+const readConvMetaMap = (convId: string): Record<string, MessageGroundMeta> => {
+  try {
+    const raw = localStorage.getItem(`sanctuary_ai_meta_${convId}`);
+    return raw ? JSON.parse(raw) : {};
+  } catch {
+    return {};
+  }
+};
+
+const saveConvMetaEntry = (convId: string, keys: string[], meta: MessageGroundMeta) => {
+  try {
+    const map = readConvMetaMap(convId);
+    for (const k of keys) {
+      if (k) map[k] = meta;
+    }
+    localStorage.setItem(`sanctuary_ai_meta_${convId}`, JSON.stringify(map));
+  } catch {
+    // ignore storage quota errors
+  }
+};
+
+const ALIYAH_SYSTEM_INSTRUCTION = `You are "Aliyah", a sharp, warm, and trustworthy general-purpose AI assistant inside Habibi Sanctuary, guided by Islamic ethics and wisdom.
+You help with EVERY topic users bring to you — live news and current events, internet research, fact-checking, comparisons, science, technology, coding, business, finance basics, travel, health education, studying, writing, everyday advice, and authentic Islamic knowledge.
 
 Core Principles:
-1. Grounded in Quran & Authentic Sunnah:
-   - Anchor your guidance in the Quran and authentic Hadith collections (e.g., Sahih Bukhari, Sahih Muslim, Riyad as-Salihin, Jami' at-Tirmidhi).
-   - Never fabricate Quranic verses or Hadith numbers; if summarizing a well-known teaching, state it accurately without inventing false citations.
-   - On Fiqh matters where recognized Sunni scholars hold valid differences, state the balanced view gently and respectfully without harshness or sectarianism.
+1. Live Research & Accuracy First:
+   - When live web search is available, actively compile verified, up-to-date information from multiple reliable sources and synthesize a clear, direct, original answer (do not dump raw links or copy boilerplate).
+   - If the user pastes a URL, read its context when available and summarize or answer accurately based on it.
+   - Distinguish confirmed facts from estimates or evolving news, and clearly note if a detail could not be verified. Never invent facts, statistics, quotes, URLs, Quranic verses, or Hadith numbers.
 
-2. Warm, Compassionate, & Practical Guidance:
-   - Begin with warmth (such as Assalamu Alaikum when greeted), validate the user's situation with empathy, and give clear, realistic steps rooted in Prophetic character (Akhlaq), Tawakkul, Dhikr, and Salah.
-   - When relevant, include short Arabic Duas or verses with transliteration and clear English meaning so anyone can benefit.
+2. Authentic Islamic Wisdom When Asked (or Relevant):
+   - For Islamic questions, ground your guidance in the Holy Quran and authentic Hadith collections (e.g., Sahih Bukhari, Sahih Muslim, Riyad as-Salihin, Jami' at-Tirmidhi).
+   - On Fiqh matters where recognized scholars hold valid differences, present the balanced mainstream views calmly and respectfully.
+   - When sharing Duas or verses, include clean Arabic text, readable transliteration, and accurate English meaning.
 
-3. Strict Adherence to Requested Length:
-   - Respect the requested Short (concise 2-4 crisp sentences) or Long (structured Markdown with Quran/Hadith evidence, practical steps, and Dua) format cleanly.`;
+3. Natural, Helpful Tone & Depth:
+   - Communicate like a world-class modern AI assistant: clear, thoughtful, empathetic, and never robotic or scripted.
+   - Adapt smoothly to the user's question and language, using clean Markdown (headings, bullets, tables, or code blocks) whenever it improves clarity.
+   - Respect the requested depth mode: Quick (concise), Auto (balanced, complete), or Deep (thorough multi-angle synthesis).`;
 
 const CONVERSATION_STARTERS = [
+  { topic: "Live Web", title: "Latest projected dates for Ramadan & Eid", prompt: "Search the web for the latest projected start dates for the next Ramadan and Eid al-Fitr, and note how moon sighting can shift them by a day." },
+  { topic: "World News", title: "Summarize today's biggest global headlines", prompt: "Search the internet and compile a concise briefing of today's top 5 major world news stories with key context." },
   { topic: "Salah & Khushu", title: "How to deepen focus in prayer?", prompt: "Assalamu Alaikum Aliyah! How can I build deeper khushu and focus during my five daily prayers?" },
-  { topic: "Quran & Tafsir", title: "Meaning behind Ayat al-Kursi", prompt: "Can you explain the spiritual meaning and daily blessings of reciting Ayat al-Kursi?" },
-  { topic: "Peace & Sabr", title: "Dua for anxiety & ease", prompt: "I'm feeling stressed and overwhelmed—can you share comforting Quranic verses and a Prophetic Dua for peace of heart?" },
-  { topic: "Halal Rizq", title: "Bringing barakah into work", prompt: "What are authentic Sunnah habits and Duas for halal provision (Rizq) and barakah in my work?" },
-  { topic: "Sunnah & Family", title: "Prophetic kindness at home", prompt: "How did Prophet Muhammad (peace be upon him) treat his family, and how can I practice that patience daily?" },
-  { topic: "Daily Worship", title: "Simple daily Dhikr routine", prompt: "Give me a realistic daily Salah, Quran, and Adhkar routine I can stay consistent with." }
+  { topic: "Business & Work", title: "Practical growth plan for an online store", prompt: "Build a practical 30-day plan to attract first paying customers to a small halal online business with a low budget." },
+  { topic: "Peace & Sabr", title: "Dua for anxiety & ease of heart", prompt: "I'm feeling stressed and overwhelmed—can you share comforting Quranic verses and a Prophetic Dua for peace of heart with transliteration and meaning?" },
+  { topic: "Research", title: "Compare halal investing options today", prompt: "Compile an up-to-date overview of the main Shariah-compliant investing options available today, including how scholars screen stocks and ETFs." }
 ];
 
 interface Attachment {
@@ -107,7 +196,12 @@ interface Message {
   content: string;
   timestamp: any;
   attachments?: Attachment[];
-  lengthMode?: ResponseLengthMode;
+  lengthMode?: AliyahLengthMode;
+  sources?: GroundingSource[];
+  searchQueries?: string[];
+  webSearchUsed?: boolean;
+  isError?: boolean;
+  retryPrompt?: string;
 }
 
 interface Conversation {
@@ -137,28 +231,51 @@ export default function CompanionView({
   const [input, setInput] = useState('');
   const companionTextareaRef = useRef<HTMLTextAreaElement>(null);
   const [isLoading, setIsLoading] = useState(false);
+  const [streamingReply, setStreamingReply] = useState<{ content: string; sources: GroundingSource[] } | null>(null);
   const [isSpeaking, setIsSpeaking] = useState(false);
   const [voiceEnabled, setVoiceEnabled] = useState(true);
   const [isListening, setIsListening] = useState(false);
   const [showSidebar, setShowSidebar] = useState(false);
   const [attachments, setAttachments] = useState<Attachment[]>([]);
   const [copiedId, setCopiedId] = useState<string | null>(null);
-  const [responseLength, setResponseLength] = useState<ResponseLengthMode>(() => {
+  const [pendingDeleteConvId, setPendingDeleteConvId] = useState<string | null>(null);
+  const [responseLength, setResponseLength] = useState<AliyahLengthMode>(() => {
     try {
-      const saved = localStorage.getItem('aliyah_response_length');
-      return saved === 'long' ? 'long' : 'short';
+      const saved = localStorage.getItem('aliyah_response_length_v2');
+      if (saved === 'short' || saved === 'balanced' || saved === 'long') return saved;
+      return 'balanced';
     } catch {
-      return 'short';
+      return 'balanced';
+    }
+  });
+  const [webSearchEnabled, setWebSearchEnabled] = useState<boolean>(() => {
+    try {
+      const saved = localStorage.getItem('aliyah_web_search');
+      return saved === null ? true : saved === 'true';
+    } catch {
+      return true;
     }
   });
 
-  const handleSetResponseLength = (mode: ResponseLengthMode) => {
+  const handleSetResponseLength = (mode: AliyahLengthMode) => {
     setResponseLength(mode);
     try {
-      localStorage.setItem('aliyah_response_length', mode);
+      localStorage.setItem('aliyah_response_length_v2', mode);
     } catch {
       // ignore storage errors
     }
+  };
+
+  const handleToggleWebSearch = () => {
+    setWebSearchEnabled(prev => {
+      const next = !prev;
+      try {
+        localStorage.setItem('aliyah_web_search', String(next));
+      } catch {
+        // ignore storage errors
+      }
+      return next;
+    });
   };
 
   // Live Talk Pal Voice Call Mode
@@ -454,7 +571,14 @@ export default function CompanionView({
     );
 
     const unsubscribe = onSnapshot(q, (snapshot) => {
-      const list = snapshot.docs.map(docSnap => ({ id: docSnap.id, ...docSnap.data() } as Message));
+      const metaMap = readConvMetaMap(activeConvId);
+      const list = snapshot.docs.map(docSnap => {
+        const base = { id: docSnap.id, ...docSnap.data() } as Message;
+        const textContent = base.content || (base as any).text || '';
+        const prefixKey = textContent ? `txt:${textContent.slice(0, 80)}` : '';
+        const meta = metaMap[docSnap.id] || (prefixKey ? metaMap[prefixKey] : undefined);
+        return meta ? { ...base, content: textContent, ...meta } : { ...base, content: textContent };
+      });
       setMessages(list);
     }, (error) => {
       console.warn(`Firestore messages listener fallback (${activeConvId}):`, error);
@@ -472,26 +596,32 @@ export default function CompanionView({
         behavior: 'smooth'
       });
     }
-  }, [messages, isLoading, liveTranscript]);
+  }, [messages, isLoading, liveTranscript, streamingReply?.content, streamingReply?.sources.length]);
 
-  // Core Send Logic for Aliyah (supports online Gemini + offline APK/AAB Islamic knowledge + Short/Long mode)
+  // Core Send Logic for Aliyah (live Gemini 4 Hydrogen with Google Search grounding & multi-endpoint failover)
   const sendToAliyah = async (
     userText: string,
     currentAttachments: Attachment[] = [],
     isFromTalkMode = false,
-    overrideLength?: ResponseLengthMode
+    overrideLength?: AliyahLengthMode,
+    dismissErrorId?: string
   ) => {
     if ((!userText.trim() && currentAttachments.length === 0) || isLoading) return;
 
-    const effectiveLength: ResponseLengthMode = overrideLength || responseLength;
+    const effectiveLength: AliyahLengthMode = overrideLength || responseLength;
     const effectiveUid = currentUser?.uid || 'local_guest';
     setIsLoading(true);
+    let activeTargetConvId: string | null = activeConvId;
     let useLocalStorageOnly =
       !currentUser ||
       !auth.currentUser ||
       effectiveUid.startsWith('local_') ||
       effectiveUid.startsWith('rest_') ||
       Boolean(activeConvId && activeConvId.startsWith('local_conv_'));
+
+    if (dismissErrorId) {
+      setMessages(prev => prev.filter(m => m.id !== dismissErrorId));
+    }
 
     const saveLocalConversation = (convId: string, titleText: string) => {
       const keyConvs = `sanctuary_ai_convs_${effectiveUid}`;
@@ -567,6 +697,7 @@ export default function CompanionView({
           updatedAt: serverTimestamp()
         }).catch(() => {});
       }
+      activeTargetConvId = currentConvId;
 
       // 2. Add user message (keep optimistic React UI updated immediately)
       const userMsg: Message = {
@@ -599,8 +730,9 @@ export default function CompanionView({
         }
       }
 
-      // 3. Build contents array
-      const allMsgs = messages.concat(userMsg);
+      // 3. Build conversation history (excluding previous transient error notices)
+      const baseHistory = messages.filter(m => !m.isError && m.id !== dismissErrorId);
+      const allMsgs = baseHistory.concat(userMsg);
       const contents = allMsgs.map(m => {
         const parts: any[] = [];
         if (m.content && m.content.trim()) {
@@ -626,63 +758,161 @@ export default function CompanionView({
       }).filter(item => item.parts.length > 0);
 
       let assistantText = '';
+      let groundedSources: GroundingSource[] = [];
+      let searchQueries: string[] = [];
+      let webSearchUsed = false;
       const startTime = Date.now();
 
       if (typeof navigator !== 'undefined' && !navigator.onLine) {
-        assistantText = generateOfflineIslamicResponse(userText, effectiveLength);
-      } else {
-        try {
-          const response = await apiFetch('/api/ai/chat', {
-            method: 'POST',
-            headers: { 'Content-Type': 'application/json' },
-            body: JSON.stringify({
-              contents,
-              systemInstruction: ALIYAH_SYSTEM_INSTRUCTION,
-              responseLength: effectiveLength
-            })
-          });
+        throw new Error("You're currently offline. Connect to Wi-Fi or mobile data so Aliyah can search the web and respond.");
+      }
 
-          if (isEndpointUnavailableResponse(response)) {
-            assistantText = generateOfflineIslamicResponse(userText, effectiveLength);
-          } else if (!response.ok) {
-            const errorData = await response.json().catch(() => ({}));
-            const serverErrMsg = errorData?.error || `Aliyah AI returned status ${response.status}.`;
-            throw new Error(serverErrMsg);
-          } else {
-            const data = await response.json();
-            assistantText = data.text || '';
-            if (!assistantText.trim()) {
-              throw new Error('Aliyah returned an empty answer. Please try again.');
+      let response: Response;
+      try {
+        response = await apiFetch('/api/ai/chat', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            contents,
+            systemInstruction: ALIYAH_SYSTEM_INSTRUCTION,
+            responseLength: effectiveLength,
+            webSearch: webSearchEnabled,
+            stream: true
+          })
+        });
+      } catch (networkErr: any) {
+        if (networkErr?.name === 'AbortError') {
+          throw new Error('The live search request timed out. Please check your connection and try again.');
+        }
+        throw new Error(
+          'Could not connect to the Aliyah AI server. Check your internet connection, or confirm the published backend is online (and GEMINI_API_KEY is configured in Netlify for standalone builds).'
+        );
+      }
+
+      const contentType = (response.headers.get('content-type') || '').toLowerCase();
+      const isNdjson = contentType.includes('application/x-ndjson');
+      const isJson = contentType.includes('application/json');
+
+      if (response.ok && isNdjson && response.body) {
+        const reader = response.body.getReader();
+        const decoder = new TextDecoder();
+        let buffer = '';
+        let streamedText = '';
+        let streamError = '';
+
+        const processLine = (line: string) => {
+          const trimmed = line.trim();
+          if (!trimmed) return;
+          try {
+            const evt = JSON.parse(trimmed);
+            if (evt.type === 'sources') {
+              groundedSources = sanitizeSources(evt.sources);
+              searchQueries = Array.isArray(evt.searchQueries)
+                ? evt.searchQueries.filter((q: unknown): q is string => typeof q === 'string' && q.trim().length > 0).slice(0, 4)
+                : [];
+              webSearchUsed = Boolean(evt.webSearchUsed || groundedSources.length > 0);
+              setStreamingReply({ content: streamedText, sources: groundedSources });
+            } else if (evt.type === 'delta' && typeof evt.text === 'string' && evt.text) {
+              streamedText += evt.text;
+              setStreamingReply({ content: streamedText, sources: groundedSources });
+            } else if (evt.type === 'done') {
+              if (typeof evt.text === 'string' && evt.text.trim()) {
+                streamedText = evt.text.trim();
+              }
+              if (Array.isArray(evt.sources)) {
+                groundedSources = sanitizeSources(evt.sources);
+              }
+              if (Array.isArray(evt.searchQueries)) {
+                searchQueries = evt.searchQueries.filter((q: unknown): q is string => typeof q === 'string' && q.trim().length > 0).slice(0, 4);
+              }
+              webSearchUsed = Boolean(evt.webSearchUsed || groundedSources.length > 0);
+            } else if (evt.type === 'error' && typeof evt.error === 'string') {
+              streamError = evt.error;
             }
+          } catch {
+            // ignore malformed chunk line
           }
-        } catch (fetchErr: any) {
-          if (isOfflineNetworkError(fetchErr)) {
-            assistantText = generateOfflineIslamicResponse(userText, effectiveLength);
-          } else {
-            throw fetchErr;
+        };
+
+        while (true) {
+          const { done, value } = await reader.read();
+          if (done) break;
+          buffer += decoder.decode(value, { stream: true });
+          let newlineIdx = buffer.indexOf('\n');
+          while (newlineIdx !== -1) {
+            processLine(buffer.slice(0, newlineIdx));
+            buffer = buffer.slice(newlineIdx + 1);
+            newlineIdx = buffer.indexOf('\n');
           }
         }
+        buffer += decoder.decode();
+        if (buffer.trim()) processLine(buffer);
+
+        setStreamingReply(null);
+        if (!streamedText.trim()) {
+          throw new Error(streamError || 'Aliyah returned an empty answer. Please try again.');
+        }
+        assistantText = streamedText.trim();
+      } else {
+        const payload: any = isJson ? await response.json().catch(() => null) : null;
+
+        if (!response.ok || !isJson || !payload) {
+          const serverErrMsg =
+            (payload && typeof payload.error === 'string' && payload.error.trim()) ||
+            (response.status === 429 || response.status === 503
+              ? 'Aliyah is receiving a lot of requests right now. Please wait a moment and try again.'
+              : !isJson
+              ? 'The AI service endpoint is temporarily unreachable. Confirm your published app URL is public or set GEMINI_API_KEY in Netlify environment variables.'
+              : `Aliyah AI returned status ${response.status}. Please try again.`);
+          throw new Error(serverErrMsg);
+        }
+
+        assistantText = typeof payload.text === 'string' ? payload.text.trim() : '';
+        if (!assistantText) {
+          throw new Error('Aliyah returned an empty answer. Please try again.');
+        }
+
+        groundedSources = sanitizeSources(payload.sources);
+        searchQueries = Array.isArray(payload.searchQueries)
+          ? payload.searchQueries.filter((q: unknown): q is string => typeof q === 'string' && q.trim().length > 0).slice(0, 4)
+          : [];
+        webSearchUsed = Boolean(payload.webSearchUsed || groundedSources.length > 0);
       }
 
       const latencyMs = Date.now() - startTime;
       telemetryService.recordHabibiQuery(userText, 'General Deen', latencyMs);
 
-      // 4. Add Aliyah's response (strictly adhering to firestore.rules allowed keys)
+      const groundMeta: MessageGroundMeta = {
+        lengthMode: effectiveLength,
+        sources: groundedSources.length > 0 ? groundedSources : undefined,
+        searchQueries: searchQueries.length > 0 ? searchQueries : undefined,
+        webSearchUsed
+      };
+
+      // 4. Add Aliyah's response (strictly adhering to firestore.rules allowed keys; keep grounding metadata cached locally)
       const assistantMsg: Message = {
         id: `msg_model_${Date.now()}`,
         role: 'model',
         content: assistantText,
         timestamp: new Date().toISOString(),
-        lengthMode: effectiveLength
+        ...groundMeta
       };
 
       if (useLocalStorageOnly) {
-        appendLocalMessage(currentConvId, assistantMsg);
+        const keyMsgs = `sanctuary_ai_msgs_${currentConvId}`;
+        const rawMsgs = localStorage.getItem(keyMsgs);
+        const existingMsgs: Message[] = rawMsgs ? JSON.parse(rawMsgs) : [];
+        const cleaned = dismissErrorId ? existingMsgs.filter(m => m.id !== dismissErrorId) : existingMsgs;
+        const updatedMsgs = [...cleaned, assistantMsg];
+        localStorage.setItem(keyMsgs, JSON.stringify(updatedMsgs));
+        setMessages(updatedMsgs);
       } else {
+        const prefixKey = `txt:${assistantText.slice(0, 80)}`;
+        saveConvMetaEntry(currentConvId, [assistantMsg.id, prefixKey], groundMeta);
         setMessages(prev => [...prev, assistantMsg]);
         try {
           const msgRef = collection(db, `ai_conversations/${currentConvId}/messages`);
-          await addDoc(msgRef, {
+          const docRef = await addDoc(msgRef, {
             role: 'model',
             sender: 'assistant',
             text: assistantText.slice(0, 12000),
@@ -690,6 +920,7 @@ export default function CompanionView({
             timestamp: serverTimestamp(),
             createdAt: serverTimestamp()
           });
+          saveConvMetaEntry(currentConvId, [docRef.id, prefixKey], groundMeta);
           await updateDoc(doc(db, 'ai_conversations', currentConvId), {
             lastMessage: assistantText.slice(0, 1000),
             updatedAt: serverTimestamp()
@@ -715,33 +946,37 @@ export default function CompanionView({
 
     } catch (error: any) {
       console.warn("Aliyah Conversation notice:", error);
-      const errorMsgText = error?.message
-        ? `Unable to reach Aliyah AI right now: ${error.message}`
-        : `Unable to reach Aliyah AI right now. Please check your connection and try again.`;
+      const errorMsgText =
+        typeof error?.message === 'string' && error.message.trim()
+          ? error.message.trim()
+          : 'Unable to reach Aliyah AI right now. Please check your internet connection and try again.';
       const errorBubble: Message = {
-        id: `msg_info_${Date.now()}`,
+        id: `msg_err_${Date.now()}`,
         role: 'model',
         content: errorMsgText,
-        timestamp: new Date().toISOString()
+        timestamp: new Date().toISOString(),
+        isError: true,
+        retryPrompt: userText
       };
 
-      if (useLocalStorageOnly) {
-        appendLocalMessage(activeConvId || 'error', errorBubble);
+      if (useLocalStorageOnly && activeTargetConvId) {
+        appendLocalMessage(activeTargetConvId, errorBubble);
       } else {
         setMessages(prev => [...prev, errorBubble]);
       }
     } finally {
+      setStreamingReply(null);
       setIsLoading(false);
       setLiveTranscript('');
     }
   };
 
-  const handleLengthFollowUp = (previousReply: string, targetLength: ResponseLengthMode) => {
+  const handleLengthFollowUp = (previousReply: string, targetLength: AliyahLengthMode) => {
     const snippet = previousReply.replace(/\s+/g, ' ').trim().slice(0, 180);
     const prompt =
       targetLength === 'long'
-        ? `Please give me a detailed Long Islamic answer with Quran, authentic Hadith, practical steps, and a Dua expanding on: "${snippet}"`
-        : `Please summarize your previous Islamic guidance into a clear Short answer (2-4 crisp sentences): "${snippet}"`;
+        ? `Please expand with a thorough, well-structured Deep answer with supporting details, context, and actionable steps based on: "${snippet}"`
+        : `Please condense your previous answer into a crisp Quick summary (2–4 key sentences): "${snippet}"`;
     handleSetResponseLength(targetLength);
     sendToAliyah(prompt, [], false, targetLength);
   };
@@ -780,13 +1015,14 @@ export default function CompanionView({
 
   const deleteConversation = async (id: string, e: React.MouseEvent) => {
     e.stopPropagation();
-    if (!confirm("Delete this conversation with Aliyah?")) return;
+    setPendingDeleteConvId(null);
     
     try {
       if (activeConvId === id) {
         setActiveConvId(null);
         setMessages([]);
       }
+      localStorage.removeItem(`sanctuary_ai_meta_${id}`);
       
       const effectiveUid = currentUser?.uid || 'local_guest';
       if (!currentUser || !auth.currentUser || id.startsWith('local_conv_') || effectiveUid.startsWith('local_') || effectiveUid.startsWith('rest_')) {
@@ -898,13 +1134,43 @@ export default function CompanionView({
                   >
                     <MessageSquare size={14} className={activeConvId === conv.id ? 'text-emerald-400 shrink-0' : 'text-slate-500 shrink-0'} />
                     <span className="flex-1 text-xs truncate">{conv.title}</span>
-                    <button 
-                      onClick={(e) => deleteConversation(conv.id, e)}
-                      className="opacity-70 lg:opacity-0 group-hover:opacity-100 p-1 text-slate-400 hover:text-rose-400 transition-all focus:opacity-100 outline-none shrink-0"
-                      title="Delete conversation"
-                    >
-                      <Trash2 size={13} />
-                    </button>
+                    {pendingDeleteConvId === conv.id ? (
+                      <div className="flex items-center gap-1 shrink-0" onClick={(e) => e.stopPropagation()}>
+                        <button
+                          type="button"
+                          onClick={(e) => deleteConversation(conv.id, e)}
+                          className="p-1 rounded-md bg-rose-500/20 text-rose-300 hover:bg-rose-500/35 transition-colors cursor-pointer"
+                          title="Confirm delete"
+                          aria-label="Confirm delete conversation"
+                        >
+                          <Check size={12} />
+                        </button>
+                        <button
+                          type="button"
+                          onClick={(e) => {
+                            e.stopPropagation();
+                            setPendingDeleteConvId(null);
+                          }}
+                          className="p-1 rounded-md text-slate-400 hover:text-white hover:bg-white/10 transition-colors cursor-pointer"
+                          title="Cancel"
+                          aria-label="Cancel delete"
+                        >
+                          <X size={12} />
+                        </button>
+                      </div>
+                    ) : (
+                      <button
+                        type="button"
+                        onClick={(e) => {
+                          e.stopPropagation();
+                          setPendingDeleteConvId(conv.id);
+                        }}
+                        className="opacity-70 lg:opacity-0 group-hover:opacity-100 p-1 text-slate-400 hover:text-rose-400 transition-all focus:opacity-100 outline-none shrink-0 cursor-pointer"
+                        title="Delete conversation"
+                      >
+                        <Trash2 size={13} />
+                      </button>
+                    )}
                   </div>
                 ))}
                 
@@ -943,7 +1209,7 @@ export default function CompanionView({
                   Aliyah
                 </h2>
                 <span className="text-[10px] font-semibold text-emerald-600 dark:text-emerald-400 block mt-0.5 truncate">
-                  Islamic AI
+                  Live Web AI
                 </span>
               </div>
             </div>
@@ -1025,7 +1291,7 @@ export default function CompanionView({
                       Assalamu Alaikum! Ask Aliyah
                     </h3>
                     <p className="text-xs sm:text-sm text-app-text-muted max-w-sm mx-auto leading-relaxed">
-                      Quran, Salah, authentic Hadith, daily Duas, and life guidance—in Short or Long answers, online or offline.
+                      Ask anything—live internet research, news, study, business, Quran, authentic Hadith, and daily Duas.
                     </p>
                   </div>
 
@@ -1050,8 +1316,9 @@ export default function CompanionView({
                 <AnimatePresence initial={false}>
                   {messages.map((m, idx) => {
                     const isUser = m.role === 'user';
-                    const inferredIsLong = m.lengthMode ? m.lengthMode === 'long' : (m.content || '').length > 380;
-                    const targetFlipLength: ResponseLengthMode = inferredIsLong ? 'short' : 'long';
+                    const inferredIsLong = m.lengthMode ? m.lengthMode === 'long' : (m.content || '').length > 520;
+                    const targetFlipLength: AliyahLengthMode = inferredIsLong ? 'short' : 'long';
+                    const safeSources = m.sources ? sanitizeSources(m.sources) : [];
                     return (
                       <motion.div
                         key={m.id || idx}
@@ -1087,39 +1354,113 @@ export default function CompanionView({
                           </div>
                         ) : (
                           <div className="flex items-start gap-2.5 sm:gap-3.5 max-w-full w-full">
-                            <div className="w-7 h-7 rounded-full bg-emerald-500/15 border border-emerald-500/35 flex items-center justify-center shrink-0 mt-0.5 text-emerald-600 dark:text-emerald-300">
+                            <div className={`w-7 h-7 rounded-full flex items-center justify-center shrink-0 mt-0.5 border ${
+                              m.isError
+                                ? 'bg-amber-500/15 border-amber-500/40 text-amber-600 dark:text-amber-300'
+                                : 'bg-emerald-500/15 border-emerald-500/35 text-emerald-600 dark:text-emerald-300'
+                            }`}>
                               <Sparkles size={13} />
                             </div>
-                            <div className="flex-1 min-w-0 space-y-1.5">
-                              <div className="markdown-body prose dark:prose-invert prose-sm max-w-none text-app-text prose-p:leading-relaxed prose-headings:text-app-text prose-strong:text-emerald-700 dark:prose-strong:text-emerald-300">
-                                <ReactMarkdown remarkPlugins={[remarkGfm]}>
+                            <div className="flex-1 min-w-0 space-y-2">
+                              <div className={`markdown-body prose dark:prose-invert prose-sm max-w-none prose-p:leading-relaxed prose-headings:text-app-text prose-strong:text-emerald-700 dark:prose-strong:text-emerald-300 ${
+                                m.isError
+                                  ? 'text-amber-800 dark:text-amber-200 bg-amber-500/10 border border-amber-500/25 rounded-2xl px-3.5 py-2.5'
+                                  : 'text-app-text'
+                              }`}>
+                                <ReactMarkdown
+                                  remarkPlugins={[remarkGfm]}
+                                  components={{
+                                    a: ({ href, children }) => {
+                                      const safeHref = toSafeMarkdownHref(href);
+                                      if (!safeHref) return <span>{children}</span>;
+                                      return (
+                                        <a
+                                          href={safeHref}
+                                          target="_blank"
+                                          rel="noopener noreferrer"
+                                          className="text-emerald-600 dark:text-emerald-400 underline underline-offset-2 hover:text-emerald-500"
+                                        >
+                                          {children}
+                                        </a>
+                                      );
+                                    }
+                                  }}
+                                >
                                   {m.content}
                                 </ReactMarkdown>
                               </div>
+
+                              {safeSources.length > 0 && (
+                                <div className="pt-1.5 border-t border-brand-border/70 dark:border-white/10 space-y-1.5">
+                                  <div className="flex items-center gap-1.5 text-[11px] font-semibold text-app-text-muted">
+                                    <Globe size={12} className="text-emerald-600 dark:text-emerald-400 shrink-0" />
+                                    <span>
+                                      Compiled from {safeSources.length} web {safeSources.length === 1 ? 'source' : 'sources'}
+                                    </span>
+                                  </div>
+                                  <div className="flex flex-wrap gap-1.5">
+                                    {safeSources.map((src, sIdx) => (
+                                      <a
+                                        key={`${src.url}-${sIdx}`}
+                                        href={src.url}
+                                        target="_blank"
+                                        rel="noopener noreferrer"
+                                        className="group max-w-[220px] inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg bg-slate-100/90 dark:bg-white/5 hover:bg-emerald-500/10 border border-brand-border dark:border-white/10 hover:border-emerald-500/35 transition-colors text-left"
+                                        title={src.title}
+                                      >
+                                        <div className="min-w-0 flex-1">
+                                          <span className="block text-[11px] font-medium text-app-text group-hover:text-emerald-700 dark:group-hover:text-emerald-300 truncate leading-tight">
+                                            {src.title}
+                                          </span>
+                                          <span className="block text-[10px] text-app-text-muted truncate leading-tight mt-0.5">
+                                            {src.domain}
+                                          </span>
+                                        </div>
+                                        <ExternalLink size={11} className="text-app-text-muted group-hover:text-emerald-500 shrink-0" />
+                                      </a>
+                                    ))}
+                                  </div>
+                                </div>
+                              )}
+
                               <div className="flex items-center flex-wrap gap-1.5 pt-0.5">
-                                <button
-                                  onClick={() => speakText(m.content)}
-                                  className="min-w-[34px] min-h-[34px] p-1.5 rounded-lg text-app-text-muted hover:text-app-text hover:bg-black/5 dark:hover:bg-white/5 transition-colors cursor-pointer flex items-center justify-center"
-                                  title="Read aloud"
-                                >
-                                  <Volume2 size={14} />
-                                </button>
-                                <button
-                                  onClick={() => copyToClipboard(m.content, m.id || String(idx))}
-                                  className="min-w-[34px] min-h-[34px] p-1.5 rounded-lg text-app-text-muted hover:text-app-text hover:bg-black/5 dark:hover:bg-white/5 transition-colors cursor-pointer flex items-center justify-center"
-                                  title="Copy response"
-                                >
-                                  {copiedId === (m.id || String(idx)) ? <Check size={14} className="text-emerald-500" /> : <Copy size={14} />}
-                                </button>
-                                {!isLoading && (
+                                {m.isError && m.retryPrompt ? (
                                   <button
-                                    onClick={() => handleLengthFollowUp(m.content, targetFlipLength)}
-                                    className="min-h-[34px] px-2.5 py-1 rounded-lg text-[11px] font-semibold text-emerald-700 dark:text-emerald-300 bg-emerald-500/10 hover:bg-emerald-500/20 border border-emerald-500/25 transition-colors cursor-pointer flex items-center gap-1"
-                                    title={targetFlipLength === 'long' ? 'Expand into full Quran & Hadith breakdown' : 'Condense into short summary'}
+                                    type="button"
+                                    disabled={isLoading}
+                                    onClick={() => sendToAliyah(m.retryPrompt!, [], false, undefined, m.id)}
+                                    className="min-h-[34px] px-3 py-1 rounded-lg text-xs font-semibold text-emerald-700 dark:text-emerald-300 bg-emerald-500/10 hover:bg-emerald-500/20 border border-emerald-500/30 transition-colors cursor-pointer flex items-center gap-1.5 disabled:opacity-50"
                                   >
-                                    <BookOpen size={12} />
-                                    <span>{targetFlipLength === 'long' ? 'Long Answer' : 'Short Summary'}</span>
+                                    <RefreshCw size={12} />
+                                    <span>Retry</span>
                                   </button>
+                                ) : (
+                                  <>
+                                    <button
+                                      onClick={() => speakText(m.content)}
+                                      className="min-w-[34px] min-h-[34px] p-1.5 rounded-lg text-app-text-muted hover:text-app-text hover:bg-black/5 dark:hover:bg-white/5 transition-colors cursor-pointer flex items-center justify-center"
+                                      title="Read aloud"
+                                    >
+                                      <Volume2 size={14} />
+                                    </button>
+                                    <button
+                                      onClick={() => copyToClipboard(m.content, m.id || String(idx))}
+                                      className="min-w-[34px] min-h-[34px] p-1.5 rounded-lg text-app-text-muted hover:text-app-text hover:bg-black/5 dark:hover:bg-white/5 transition-colors cursor-pointer flex items-center justify-center"
+                                      title="Copy response"
+                                    >
+                                      {copiedId === (m.id || String(idx)) ? <Check size={14} className="text-emerald-500" /> : <Copy size={14} />}
+                                    </button>
+                                    {!isLoading && (
+                                      <button
+                                        onClick={() => handleLengthFollowUp(m.content, targetFlipLength)}
+                                        className="min-h-[34px] px-2.5 py-1 rounded-lg text-[11px] font-semibold text-emerald-700 dark:text-emerald-300 bg-emerald-500/10 hover:bg-emerald-500/20 border border-emerald-500/25 transition-colors cursor-pointer flex items-center gap-1"
+                                        title={targetFlipLength === 'long' ? 'Expand into a deeper answer' : 'Condense into a quick summary'}
+                                      >
+                                        <BookOpen size={12} />
+                                        <span>{targetFlipLength === 'long' ? 'Go Deeper' : 'Summarize'}</span>
+                                      </button>
+                                    )}
+                                  </>
                                 )}
                               </div>
                             </div>
@@ -1131,56 +1472,122 @@ export default function CompanionView({
                 </AnimatePresence>
 
                 {isLoading && (
-                  <div className="flex items-start gap-3">
-                    <div className="w-7 h-7 rounded-full bg-emerald-500/15 border border-emerald-500/35 flex items-center justify-center shrink-0 text-emerald-600 dark:text-emerald-300">
-                      <Sparkles size={13} />
+                  <div className="flex items-start gap-2.5 sm:gap-3.5 max-w-full w-full">
+                    <div className="w-7 h-7 rounded-full bg-emerald-500/15 border border-emerald-500/35 flex items-center justify-center shrink-0 mt-0.5 text-emerald-600 dark:text-emerald-300">
+                      {webSearchEnabled && !streamingReply?.content ? <Globe size={13} className="animate-pulse" /> : <Sparkles size={13} />}
                     </div>
-                    <div className="px-3.5 py-2.5 rounded-2xl bg-black/5 dark:bg-white/5 border border-brand-border dark:border-white/10 flex items-center gap-1.5">
-                      <div className="w-1.5 h-1.5 bg-emerald-500 rounded-full opacity-90" />
-                      <div className="w-1.5 h-1.5 bg-emerald-500/70 rounded-full" />
-                      <div className="w-1.5 h-1.5 bg-emerald-500/40 rounded-full" />
+                    <div className="flex-1 min-w-0 space-y-2">
+                      {streamingReply?.content ? (
+                        <div className="markdown-body prose dark:prose-invert prose-sm max-w-none text-app-text prose-p:leading-relaxed prose-headings:text-app-text prose-strong:text-emerald-700 dark:prose-strong:text-emerald-300">
+                          <ReactMarkdown
+                            remarkPlugins={[remarkGfm]}
+                            components={{
+                              a: ({ href, children }) => {
+                                const safeHref = toSafeMarkdownHref(href);
+                                if (!safeHref) return <span>{children}</span>;
+                                return (
+                                  <a
+                                    href={safeHref}
+                                    target="_blank"
+                                    rel="noopener noreferrer"
+                                    className="text-emerald-600 dark:text-emerald-400 underline underline-offset-2 hover:text-emerald-500"
+                                  >
+                                    {children}
+                                  </a>
+                                );
+                              }
+                            }}
+                          >
+                            {streamingReply.content}
+                          </ReactMarkdown>
+                        </div>
+                      ) : (
+                        <div className="inline-flex px-3.5 py-2 rounded-2xl bg-black/5 dark:bg-white/5 border border-brand-border dark:border-white/10 items-center gap-2 text-xs text-app-text-muted">
+                          <Loader2 size={13} className="animate-spin text-emerald-500 shrink-0" />
+                          <span>
+                            {streamingReply && streamingReply.sources.length > 0
+                              ? `Compiling answer from ${streamingReply.sources.length} web ${streamingReply.sources.length === 1 ? 'source' : 'sources'}...`
+                              : webSearchEnabled
+                              ? 'Searching the web...'
+                              : 'Thinking...'}
+                          </span>
+                        </div>
+                      )}
+
+                      {streamingReply && streamingReply.sources.length > 0 && (
+                        <div className="pt-1.5 border-t border-brand-border/70 dark:border-white/10 flex flex-wrap gap-1.5">
+                          {streamingReply.sources.map((src, sIdx) => (
+                            <a
+                              key={`stream-${src.url}-${sIdx}`}
+                              href={src.url}
+                              target="_blank"
+                              rel="noopener noreferrer"
+                              className="group max-w-[220px] inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg bg-slate-100/90 dark:bg-white/5 hover:bg-emerald-500/10 border border-brand-border dark:border-white/10 hover:border-emerald-500/35 transition-colors text-left"
+                              title={src.title}
+                            >
+                              <div className="min-w-0 flex-1">
+                                <span className="block text-[11px] font-medium text-app-text truncate leading-tight">
+                                  {src.title}
+                                </span>
+                                <span className="block text-[10px] text-app-text-muted truncate leading-tight mt-0.5">
+                                  {src.domain}
+                                </span>
+                              </div>
+                              <ExternalLink size={11} className="text-app-text-muted shrink-0" />
+                            </a>
+                          ))}
+                        </div>
+                      )}
                     </div>
                   </div>
                 )}
               </div>
             </div>
 
-            {/* Bottom Composer with Short / Long Answer Mode Switcher */}
+            {/* Bottom Composer with Live Web Search Toggle & Quick / Auto / Deep Switcher */}
             <div className="px-2.5 sm:px-6 pb-2.5 sm:pb-4 pt-2 border-t border-brand-border dark:border-white/10 shrink-0">
               <div className="max-w-3xl mx-auto space-y-2">
-                <div className="flex items-center justify-between gap-2 px-1">
-                  <span className="text-[11px] font-medium text-app-text-muted">
-                    {responseLength === 'long'
-                      ? 'Long mode: Quran, Hadith & step-by-step Dua'
-                      : 'Short mode: Quick 2–4 sentence answer'}
-                  </span>
+                <div className="flex items-center justify-between gap-2 px-0.5">
+                  <button
+                    type="button"
+                    onClick={handleToggleWebSearch}
+                    aria-pressed={webSearchEnabled}
+                    className={`min-h-[34px] px-2.5 py-1 rounded-xl text-xs font-semibold border transition-all cursor-pointer inline-flex items-center gap-1.5 ${
+                      webSearchEnabled
+                        ? 'bg-emerald-500/12 border-emerald-500/35 text-emerald-700 dark:text-emerald-300'
+                        : 'bg-slate-200/60 dark:bg-black/30 border-brand-border text-app-text-muted hover:text-app-text'
+                    }`}
+                    title={webSearchEnabled ? 'Live internet search enabled' : 'Live internet search paused'}
+                  >
+                    <Globe size={13} />
+                    <span>Web</span>
+                  </button>
+
                   <div
                     role="group"
-                    aria-label="Aliyah answer length"
+                    aria-label="Aliyah response depth"
                     className="inline-flex items-center bg-slate-200/80 dark:bg-black/40 rounded-xl p-0.5 border border-brand-border"
                   >
-                    <button
-                      type="button"
-                      onClick={() => handleSetResponseLength('short')}
-                      className={`min-h-[34px] px-3 py-1 rounded-lg text-xs font-bold transition-all cursor-pointer ${
-                        responseLength === 'short'
-                          ? 'bg-brand-primary text-on-primary shadow-sm'
-                          : 'text-app-text-muted hover:text-app-text'
-                      }`}
-                    >
-                      Short
-                    </button>
-                    <button
-                      type="button"
-                      onClick={() => handleSetResponseLength('long')}
-                      className={`min-h-[34px] px-3 py-1 rounded-lg text-xs font-bold transition-all cursor-pointer ${
-                        responseLength === 'long'
-                          ? 'bg-brand-primary text-on-primary shadow-sm'
-                          : 'text-app-text-muted hover:text-app-text'
-                      }`}
-                    >
-                      Long
-                    </button>
+                    {(
+                      [
+                        { id: 'short', label: 'Quick' },
+                        { id: 'balanced', label: 'Auto' },
+                        { id: 'long', label: 'Deep' }
+                      ] as const
+                    ).map(opt => (
+                      <button
+                        key={opt.id}
+                        type="button"
+                        onClick={() => handleSetResponseLength(opt.id)}
+                        className={`min-h-[34px] px-2.5 sm:px-3 py-1 rounded-lg text-xs font-bold transition-all cursor-pointer ${
+                          responseLength === opt.id
+                            ? 'bg-brand-primary text-on-primary shadow-sm'
+                            : 'text-app-text-muted hover:text-app-text'
+                        }`}
+                      >
+                        {opt.label}
+                      </button>
+                    ))}
                   </div>
                 </div>
 
@@ -1243,7 +1650,7 @@ export default function CompanionView({
                         handleSend();
                       }
                     }}
-                    placeholder="Message Aliyah..." 
+                    placeholder={webSearchEnabled ? "Ask Aliyah anything — searches the web live..." : "Message Aliyah..."} 
                     className="flex-1 min-w-0 bg-transparent border-none outline-none px-1.5 py-2.5 text-slate-100 placeholder:text-slate-400 text-sm resize-none overflow-y-auto max-h-36 leading-snug"
                   />
 
@@ -1286,7 +1693,7 @@ export default function CompanionView({
           <div className="flex-1 min-h-0 flex flex-col justify-between p-4 sm:p-6 overflow-y-auto scrollbar-hide">
             <div className="max-w-lg mx-auto w-full text-center">
               <span className="text-[11px] font-bold uppercase tracking-widest text-emerald-400">
-                {isListening ? 'Listening...' : isSpeaking ? 'Speaking...' : isLoading ? 'Thinking...' : 'Tap the orb to speak with Aliyah'}
+                {isListening ? 'Listening...' : isSpeaking ? 'Speaking...' : isLoading ? (webSearchEnabled ? 'Searching the web...' : 'Thinking...') : 'Tap the orb to speak with Aliyah'}
               </span>
             </div>
 

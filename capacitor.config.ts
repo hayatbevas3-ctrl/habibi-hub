@@ -30,6 +30,8 @@ const config: CapacitorConfig = {
       'ais-dev-76pavphwwrsnvxct7fkfit-271069005357.europe-west3.run.app',
       '*.run.app',
       'habibi-hub.netlify.app',
+      'muslimhabibi.com',
+      'www.muslimhabibi.com',
       '*.netlify.app',
       'accounts.google.com',
       '*.firebaseapp.com',

@@ -179,15 +179,61 @@ export const apiFetch = async (path: string, options: RequestInit = {}): Promise
     }
   }
 
-  // 3. Server-Side AI Endpoints (works from localhost, web, and compiled APK/AAB via production backend)
+  // 3. Server-Side AI Endpoints (works across Cloud Run, Netlify, muslimhabibi.com, and compiled Android APK/AAB)
   if (path === '/api/ai/chat' || path.startsWith('/api/ai/chat')) {
     const baseUrl = getApiBaseUrl();
     const prodBaseUrl = getProductionApiBaseUrl();
-    const primaryUrl = `${baseUrl}${path}`;
+    const hostname = typeof window !== 'undefined' ? (window.location.hostname || '').toLowerCase() : '';
+    const isNativeShell =
+      typeof window !== 'undefined' &&
+      (Boolean((window as any).Capacitor?.isNativePlatform?.()) ||
+        Boolean((window as any).AndroidAudioBridge) ||
+        window.location.href.startsWith('capacitor://') ||
+        (hostname === 'localhost' && !window.location.port) ||
+        (hostname === '127.0.0.1' && !window.location.port));
+    const isStaticHost = isStaticHostingOrigin(hostname);
+
+    const candidateUrls: string[] = [];
+    const pushUnique = (u: string) => {
+      if (u && !candidateUrls.includes(u)) candidateUrls.push(u);
+    };
+
+    if (isStaticHost && typeof window !== 'undefined') {
+      // Prefer same-origin Netlify Function first on Netlify / custom domain, then hosted Cloud Run API
+      pushUnique(`${window.location.origin}/.netlify/functions/chat`);
+      pushUnique(`${prodBaseUrl}${path}`);
+    } else if (isNativeShell) {
+      // In compiled APK/AAB, try hosted backend first, then public Netlify / muslimhabibi.com serverless AI endpoints
+      pushUnique(`${prodBaseUrl}${path}`);
+      pushUnique('https://muslimhabibi.com/.netlify/functions/chat');
+      pushUnique('https://habibi-hub.netlify.app/.netlify/functions/chat');
+    } else {
+      pushUnique(`${baseUrl}${path}`);
+      if (prodBaseUrl && !`${baseUrl}${path}`.startsWith(prodBaseUrl)) {
+        pushUnique(`${prodBaseUrl}${path}`);
+      }
+    }
+
+    const LAST_OK_KEY = 'aliyah_last_ok_endpoint';
+    try {
+      const cachedRaw = typeof sessionStorage !== 'undefined' ? sessionStorage.getItem(LAST_OK_KEY) : null;
+      if (cachedRaw) {
+        const cached = JSON.parse(cachedRaw);
+        if (cached?.url && typeof cached.ts === 'number' && Date.now() - cached.ts < 5 * 60_000) {
+          const idx = candidateUrls.indexOf(cached.url);
+          if (idx > 0) {
+            candidateUrls.splice(idx, 1);
+            candidateUrls.unshift(cached.url);
+          }
+        }
+      }
+    } catch {
+      // ignore storage errors
+    }
 
     const fetchWithTimeout = async (targetUrl: string): Promise<Response> => {
       const controller = new AbortController();
-      const timeoutId = setTimeout(() => controller.abort(), 25000);
+      const timeoutId = setTimeout(() => controller.abort(), 45000);
       const upstreamSignal = options.signal;
       const onUpstreamAbort = () => controller.abort();
       if (upstreamSignal) {
@@ -210,26 +256,40 @@ export const apiFetch = async (path: string, options: RequestInit = {}): Promise
       }
     };
 
-    try {
-      const serverRes = await fetchWithTimeout(primaryUrl);
-      const contentType = serverRes.headers.get('content-type') || '';
+    let lastResponse: Response | null = null;
+    let lastError: unknown = null;
 
-      // If hosted on a static origin where relative /api/* returned SPA HTML or 404/405, retry Cloud Run backend
-      if (
-        (serverRes.status === 404 || serverRes.status === 405 || contentType.includes('text/html')) &&
-        prodBaseUrl &&
-        !primaryUrl.startsWith(prodBaseUrl)
-      ) {
-        return await fetchWithTimeout(`${prodBaseUrl}${path}`);
-      }
+    for (const targetUrl of candidateUrls) {
+      try {
+        const serverRes = await fetchWithTimeout(targetUrl);
+        const contentType = (serverRes.headers.get('content-type') || '').toLowerCase();
+        const isJson = contentType.includes('application/json');
+        const isNdjson = contentType.includes('application/x-ndjson');
 
-      return serverRes;
-    } catch (primaryErr) {
-      if (prodBaseUrl && !primaryUrl.startsWith(prodBaseUrl)) {
-        return await fetchWithTimeout(`${prodBaseUrl}${path}`);
+        // Return immediately on successful JSON / NDJSON stream reply or definitive user/quota status
+        if ((isNdjson && serverRes.ok) || (isJson && (serverRes.ok || serverRes.status === 400 || serverRes.status === 429))) {
+          if (serverRes.ok) {
+            try {
+              sessionStorage?.setItem(LAST_OK_KEY, JSON.stringify({ url: targetUrl, ts: Date.now() }));
+            } catch {
+              // ignore storage errors
+            }
+          }
+          return serverRes;
+        }
+
+        // Keep track of response in case all candidates fail (e.g. auth wall HTML, 404, 500, 502, 503)
+        lastResponse = serverRes;
+      } catch (err) {
+        lastError = err;
+        if (options.signal?.aborted) {
+          throw err;
+        }
       }
-      throw primaryErr;
     }
+
+    if (lastResponse) return lastResponse;
+    throw lastError || new Error('Could not reach Aliyah AI servers.');
   }
 
   // 4. Default API / auth / push fetch with automatic production backend fallback

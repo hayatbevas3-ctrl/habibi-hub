@@ -173,6 +173,8 @@ export interface FirdausCharityDonation {
   paymentMethod: DonationPaymentMethod;
   transactionRef?: string;
   note?: string;
+  adminNote?: string;
+  reviewedBy?: string;
   status: DonationStatus;
   createdAt?: any;
   updatedAt?: any;

@@ -85,7 +85,6 @@ export default defineConfig(() => {
             'vendor-icons': ['lucide-react'],
             'vendor-maps': ['maplibre-gl', '@capawesome/capacitor-maplibre'],
             'vendor-charts': ['d3'],
-            'vendor-genai': ['@google/genai'],
             'vendor-capacitor': ['@capacitor/core', '@capacitor/local-notifications'],
           },
         },
