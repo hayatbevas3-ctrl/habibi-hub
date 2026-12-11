@@ -56,6 +56,15 @@ export default function NotificationsView() {
     exactAlarmsGranted: true,
     batteryOptimizationIgnored: true
   });
+  const [dailyToggles, setDailyToggles] = useState<{ khatam: boolean; premium: boolean; noortalk: boolean }>(() =>
+    notificationService.getCategoryReminderSettings()
+  );
+
+  const handleToggleDailyCategory = async (category: 'khatam' | 'premium' | 'noortalk') => {
+    const nextValue = !dailyToggles[category];
+    setDailyToggles((prev) => ({ ...prev, [category]: nextValue }));
+    await notificationService.setCategoryReminderEnabled(category, nextValue);
+  };
 
   const refreshNativeReadiness = async () => {
     const status = await notificationService.getNativeBackgroundReadiness();
@@ -97,7 +106,9 @@ export default function NotificationsView() {
   }, []);
 
   const isPremiumNotification = (n: AppNotification) =>
+    n.type === 'premium' ||
     n.actionUrl === '/premium' ||
+    n.actionUrl === '/#/premium' ||
     (n.type === 'system' &&
       /premium|subscription|trial|soon getting done|half|pass/i.test(`${n.title} ${n.body}`));
 
@@ -299,6 +310,47 @@ export default function NotificationsView() {
           </div>
         </div>
       )}
+
+      {/* Daily Background & Lock-Screen Alert Controls for Khatam, Premium & NoorTalk */}
+      <div className="rounded-2xl bg-white/[0.04] border border-white/10 p-3.5 sm:p-4 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+        <div className="min-w-0">
+          <h3 className="text-xs sm:text-sm font-bold text-white">Daily Lock-Screen Reminders</h3>
+          <p className="text-[11px] text-slate-400">
+            Scheduled alongside Prayer, Adhkar, Tahajjud, and Ramadan alerts
+          </p>
+        </div>
+        <div className="flex flex-wrap items-center gap-2">
+          {(
+            [
+              { id: 'khatam', label: 'Khatam', icon: Play },
+              { id: 'premium', label: 'Premium', icon: Crown },
+              { id: 'noortalk', label: 'NoorTalk', icon: Users }
+            ] as const
+          ).map(({ id, label, icon: Icon }) => {
+            const active = dailyToggles[id];
+            return (
+              <button
+                key={id}
+                type="button"
+                role="switch"
+                aria-checked={active}
+                onClick={() => void handleToggleDailyCategory(id)}
+                className={`min-h-[38px] px-3 py-1.5 rounded-xl text-xs font-semibold border transition-all flex items-center gap-1.5 cursor-pointer ${
+                  active
+                    ? 'bg-brand-primary/15 border-brand-primary/45 text-brand-primary'
+                    : 'bg-white/5 border-white/10 text-slate-400 hover:text-white'
+                }`}
+              >
+                <Icon size={13} />
+                <span>{label}</span>
+                <span className={`text-[10px] font-bold uppercase ${active ? 'text-emerald-300' : 'text-slate-500'}`}>
+                  {active ? 'On' : 'Off'}
+                </span>
+              </button>
+            );
+          })}
+        </div>
+      </div>
 
       {/* Search & Category Tabs */}
       <div className="space-y-3">

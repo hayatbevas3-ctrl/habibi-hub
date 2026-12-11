@@ -1098,7 +1098,7 @@ export default function HajjMap({
           />
 
           {/* Top-Left Map Style Switcher */}
-          <div data-keep-dark="true" data-maplibre-overlay="true" className="absolute top-3 left-3 z-20 flex items-center gap-1 p-1 rounded-xl bg-slate-950/85 backdrop-blur-md border border-white/15 shadow-lg">
+          <div data-keep-dark="true" data-maplibre-overlay="true" className="absolute top-3 left-3 z-20 flex items-center gap-1 p-1 rounded-xl bg-slate-950/92 border border-white/15 shadow-lg">
             {(
               [
                 { id: 'roadmap', label: 'Street' },
@@ -1110,7 +1110,7 @@ export default function HajjMap({
                 key={style.id}
                 type="button"
                 onClick={() => setTileStyle(style.id)}
-                className={`min-h-[34px] px-2.5 py-1 rounded-lg text-[11px] font-bold transition-colors cursor-pointer ${
+                className={`min-h-[34px] px-2.5 py-1 rounded-lg text-[11px] font-bold transition-colors cursor-pointer active:scale-95 ${
                   tileStyle === style.id ? 'bg-brand-primary text-on-primary' : 'text-slate-200 hover:bg-white/10'
                 }`}
               >
@@ -1120,7 +1120,7 @@ export default function HajjMap({
           </div>
 
           {/* Top-Right Status Count */}
-          <div data-keep-dark="true" data-maplibre-overlay="true" className="absolute top-3 right-3 z-20 bg-slate-950/85 backdrop-blur-md border border-white/15 px-3 py-1.5 rounded-xl shadow-lg pointer-events-none">
+          <div data-keep-dark="true" data-maplibre-overlay="true" className="absolute top-3 right-3 z-20 bg-slate-950/92 border border-white/15 px-3 py-1.5 rounded-xl shadow-lg pointer-events-none">
             <p className="text-[11px] font-semibold text-white tabular-nums">
               {showSacredMarkers ? `${filteredSites.length} Sites` : ''}
               {showSacredMarkers && showPlaceMarkers ? ' · ' : ''}
@@ -1129,7 +1129,7 @@ export default function HajjMap({
           </div>
 
           {/* Bottom-Left Floating Interactive Service Icons Overlay */}
-          <div data-keep-dark="true" data-maplibre-overlay="true" className="absolute bottom-10 left-3 right-16 z-20 flex items-center gap-1.5 overflow-x-auto scrollbar-hide p-1.5 rounded-2xl bg-slate-950/88 backdrop-blur-md border border-white/15 shadow-xl">
+          <div data-keep-dark="true" data-maplibre-overlay="true" className="absolute bottom-10 left-3 right-16 z-20 flex items-center gap-1.5 overflow-x-auto scrollbar-hide p-1.5 rounded-2xl bg-slate-950/92 border border-white/15 shadow-xl">
             <button
               type="button"
               onClick={() => {
@@ -1181,7 +1181,7 @@ export default function HajjMap({
                 const m = leafletMapRef.current;
                 if (m) m.setZoom((m.getZoom() ?? zoomLevel) + 1);
               }}
-              className="w-11 h-11 rounded-xl bg-slate-950/90 hover:bg-slate-900 border border-white/15 text-white flex items-center justify-center shadow-lg cursor-pointer"
+              className="w-11 h-11 rounded-xl bg-slate-950/92 hover:bg-slate-900 border border-white/15 text-white flex items-center justify-center shadow-lg cursor-pointer active:scale-95 transition-transform duration-75"
             >
               <Plus size={18} />
             </button>
@@ -1192,7 +1192,7 @@ export default function HajjMap({
                 const m = leafletMapRef.current;
                 if (m) m.setZoom(Math.max(3, (m.getZoom() ?? zoomLevel) - 1));
               }}
-              className="w-11 h-11 rounded-xl bg-slate-950/90 hover:bg-slate-900 border border-white/15 text-white flex items-center justify-center shadow-lg cursor-pointer"
+              className="w-11 h-11 rounded-xl bg-slate-950/92 hover:bg-slate-900 border border-white/15 text-white flex items-center justify-center shadow-lg cursor-pointer active:scale-95 transition-transform duration-75"
             >
               <Minus size={18} />
             </button>
@@ -1222,7 +1222,7 @@ export default function HajjMap({
                   cityFilter === 'global' && !activeCountryCenter ? 2 : 14
                 )
               }
-              className="w-11 h-11 rounded-xl bg-brand-primary text-on-primary flex items-center justify-center shadow-lg cursor-pointer"
+              className="w-11 h-11 rounded-xl bg-brand-primary text-on-primary flex items-center justify-center shadow-lg cursor-pointer active:scale-95 transition-transform duration-75"
             >
               <Compass size={18} />
             </button>

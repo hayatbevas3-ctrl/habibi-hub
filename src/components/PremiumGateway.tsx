@@ -1,4 +1,4 @@
-import React, { useState, useRef } from 'react';
+import React, { useState, useRef, useEffect } from 'react';
 import { motion, AnimatePresence } from 'motion/react';
 import {
   Crown,
@@ -24,7 +24,14 @@ import { gatePassService } from '../services/gatePassService.ts';
 import { trialService } from '../services/trialService.ts';
 import { NativeAudioBridge } from '../services/nativeAudioService.ts';
 import CardPaymentGatewayModal from './CardPaymentGatewayModal';
-import { PAYMENT_LINKS, redirectToPayTrust } from '../config/paymentLinks';
+import { PAYMENT_LINKS, redirectToPayTrust, startGooglePlayCheckout } from '../config/paymentLinks';
+import {
+  PLAY_SUBSCRIPTION_SKUS,
+  PlayProductInfo,
+  fetchPlayProducts,
+  shouldUseGooglePlayBilling,
+  restorePlayPurchases,
+} from '../services/googlePlayBillingService';
 
 export interface PremiumActivationDetails {
   planId: 'standard' | 'vip';
@@ -47,8 +54,37 @@ export default function PremiumGateway({
   currentUser,
   lockedFeatureName,
 }: PremiumGatewayProps) {
-  const [selectedPlan, setSelectedPlan] = useState<'standard' | 'vip'>('vip');
+  const [selectedPlan, setSelectedPlan] = useState<'weekly' | 'standard' | 'vip'>('vip');
   const [showCardModal, setShowCardModal] = useState<boolean>(false);
+  const usePlayBilling = shouldUseGooglePlayBilling();
+  const [playPrices, setPlayPrices] = useState<Record<string, PlayProductInfo>>({});
+  const [restoringPlay, setRestoringPlay] = useState(false);
+  const [restoreMessage, setRestoreMessage] = useState<string | null>(null);
+
+  useEffect(() => {
+    if (!usePlayBilling) return;
+    let active = true;
+    void fetchPlayProducts().then((map) => {
+      if (active) setPlayPrices(map);
+    });
+    return () => {
+      active = false;
+    };
+  }, [usePlayBilling]);
+
+  const weeklyPriceLabel =
+    (usePlayBilling && playPrices[PLAY_SUBSCRIPTION_SKUS.weekly]?.formattedPrice) || '$1.00';
+  const standardPriceLabel =
+    (usePlayBilling && playPrices[PLAY_SUBSCRIPTION_SKUS.standard]?.formattedPrice) || '$3.00';
+  const vipPriceLabel =
+    (usePlayBilling && playPrices[PLAY_SUBSCRIPTION_SKUS.vip]?.formattedPrice) || '$21.00';
+  const activePlayPrice = usePlayBilling
+    ? selectedPlan === 'vip'
+      ? vipPriceLabel
+      : selectedPlan === 'weekly'
+        ? weeklyPriceLabel
+        : standardPriceLabel
+    : undefined;
 
   const subStatus = trialService.getStatus(currentUser);
   const isSubscriptionExpired = !subStatus.isPremium && subStatus.subscriptionExpired;
@@ -126,7 +162,12 @@ export default function PremiumGateway({
     }
   };
 
-  const activeConfig = selectedPlan === 'standard' ? PAYMENT_LINKS.standard : PAYMENT_LINKS.vip;
+  const activeConfig =
+    selectedPlan === 'weekly'
+      ? PAYMENT_LINKS.weekly
+      : selectedPlan === 'standard'
+        ? PAYMENT_LINKS.standard
+        : PAYMENT_LINKS.vip;
 
   const lockedFeatures = [
     {
@@ -271,7 +312,9 @@ export default function PremiumGateway({
           <div className="p-3.5 rounded-2xl bg-amber-500/10 border border-amber-500/20 flex items-center gap-3">
             <ShieldCheck size={20} className="text-amber-400 shrink-0" />
             <p className="text-[10px] text-amber-200/90 leading-relaxed font-medium">
-              Automatic Instant Activation: once your PayTrust checkout is confirmed and redirected back, your chosen $3.00 or $21.00 plan unlocks across all devices automatically.
+              {usePlayBilling
+                ? 'Automatic Instant Activation: pay with Google Play / Google Pay or PayTrust ($3.00 or $21.00) and your pass unlocks across all devices automatically.'
+                : 'Automatic Instant Activation: once your PayTrust checkout is confirmed and redirected back, your chosen $3.00 or $21.00 plan unlocks across all devices automatically.'}
             </p>
           </div>
         </div>
@@ -379,7 +422,7 @@ export default function PremiumGateway({
                   </p>
                 </div>
                 <div className="text-right">
-                  <span className="text-base font-black text-amber-400 font-mono">$21.00</span>
+                  <span className="text-base font-black text-amber-400 font-mono">{vipPriceLabel}</span>
                   <span className="text-[8px] text-amber-300 block font-bold">/ 365 days</span>
                 </div>
               </div>
@@ -401,8 +444,30 @@ export default function PremiumGateway({
                   </p>
                 </div>
                 <div className="text-right">
-                  <span className="text-base font-black text-white font-mono">$3.00</span>
+                  <span className="text-base font-black text-white font-mono">{standardPriceLabel}</span>
                   <span className="text-[8px] text-slate-400 block font-medium">/ 30 days</span>
+                </div>
+              </div>
+
+              <div
+                onClick={() => setSelectedPlan('weekly')}
+                className={`card-3d p-3.5 rounded-2xl border-2 transition-all cursor-pointer flex items-center justify-between ${
+                  selectedPlan === 'weekly'
+                    ? 'border-sky-400 bg-sky-500/10 shadow-xl'
+                    : 'border-white/10 bg-white/5 hover:border-white/20'
+                }`}
+              >
+                <div className="space-y-0.5">
+                  <span className="text-xs font-black text-white uppercase tracking-wider">
+                    Weekly Sanctuary Pass (7 Days)
+                  </span>
+                  <p className="text-[10px] text-slate-400">
+                    +250 Hasanat Bonus • Flexible 7-Day Full Access via Google Play
+                  </p>
+                </div>
+                <div className="text-right">
+                  <span className="text-base font-black text-sky-300 font-mono">{weeklyPriceLabel}</span>
+                  <span className="text-[8px] text-slate-400 block font-medium">/ 7 days</span>
                 </div>
               </div>
             </div>
@@ -415,13 +480,21 @@ export default function PremiumGateway({
                   <span>Official Payment Gateway</span>
                 </span>
                 <span className="text-[9px] font-bold uppercase tracking-wider text-amber-400 bg-amber-500/10 border border-amber-500/20 px-2 py-0.5 rounded-full">
-                  PayTrust Verified
+                  {usePlayBilling ? 'Play & PayTrust' : 'PayTrust Verified'}
                 </span>
               </div>
 
               <button
                 type="button"
-                onClick={() => setShowCardModal(true)}
+                onClick={() => {
+                  if (usePlayBilling) {
+                    void startGooglePlayCheckout(selectedPlan, currentUser);
+                  } else if (selectedPlan === 'weekly') {
+                    void redirectToPayTrust(selectedPlan, currentUser);
+                  } else {
+                    setShowCardModal(true);
+                  }
+                }}
                 className="w-full p-3 bg-black/40 hover:bg-black/60 border border-amber-500/30 hover:border-amber-400 rounded-xl flex items-center justify-between cursor-pointer transition-all group text-left"
               >
                 <div className="flex items-center gap-3">
@@ -430,10 +503,16 @@ export default function PremiumGateway({
                   </div>
                   <div>
                     <p className="text-xs font-black text-white group-hover:text-amber-300 transition-colors">
-                      Pay {activeConfig.price} USD via PayTrust
+                      {usePlayBilling
+                        ? `Pay ${activePlayPrice || activeConfig.price} via Google Play`
+                        : selectedPlan === 'weekly'
+                          ? `Weekly Pass (${weeklyPriceLabel}) • Android App (Google Play)`
+                          : `Pay ${activeConfig.price} USD via PayTrust`}
                     </p>
                     <p className="text-[10px] text-slate-400 font-mono">
-                      {activeConfig.title} • 256-Bit SSL
+                      {usePlayBilling
+                        ? `${activeConfig.title} • Google Pay, Cards & Local Currency`
+                        : `${activeConfig.title} • 256-Bit SSL`}
                     </p>
                   </div>
                 </div>
@@ -442,11 +521,39 @@ export default function PremiumGateway({
                 </span>
               </button>
 
+              {usePlayBilling && selectedPlan !== 'weekly' && (
+                <button
+                  type="button"
+                  onClick={() => setShowCardModal(true)}
+                  className="w-full p-3 bg-black/30 hover:bg-black/50 border border-white/15 hover:border-amber-400/50 rounded-xl flex items-center justify-between cursor-pointer transition-all group text-left"
+                >
+                  <div className="flex items-center gap-3">
+                    <div className="w-9 h-9 rounded-lg bg-white/10 group-hover:bg-amber-400/20 border border-white/15 flex items-center justify-center text-amber-300 transition-all">
+                      <ExternalLink size={16} />
+                    </div>
+                    <div>
+                      <p className="text-xs font-black text-white group-hover:text-amber-300 transition-colors">
+                        Pay {activeConfig.price} USD via PayTrust
+                      </p>
+                      <p className="text-[10px] text-slate-400 font-mono">
+                        {activeConfig.title} • Direct Link
+                      </p>
+                    </div>
+                  </div>
+                  <span className="px-2 py-0.5 bg-white/10 text-amber-200 font-mono text-[9px] font-bold rounded">
+                    PAYTRUST
+                  </span>
+                </button>
+              )}
+
               <div className="flex items-center justify-between text-[10px] text-slate-400 pt-1 border-t border-white/5">
                 <span className="flex items-center gap-1">
-                  <ShieldCheck size={12} className="text-emerald-400" /> 256-Bit SSL Encrypted Checkout
+                  <ShieldCheck size={12} className="text-emerald-400" />
+                  {usePlayBilling ? 'Google Play & PayTrust Secured' : '256-Bit SSL Encrypted Checkout'}
                 </span>
-                <span className="text-emerald-400 font-medium">Auto-Connects on Redirect</span>
+                <span className="text-emerald-400 font-medium">
+                  {usePlayBilling ? 'Auto-Activates on Confirmation' : 'Auto-Connects on Redirect'}
+                </span>
               </div>
             </div>
           </div>
@@ -454,15 +561,64 @@ export default function PremiumGateway({
           <div className="space-y-2 pt-1">
             <button
               type="button"
-              onClick={() => { void redirectToPayTrust(selectedPlan, currentUser); }}
+              onClick={() => {
+                void (usePlayBilling
+                  ? startGooglePlayCheckout(selectedPlan, currentUser)
+                  : redirectToPayTrust(selectedPlan, currentUser));
+              }}
               className="btn-3d btn-3d-aurora sheen-3d w-full py-3.5 rounded-2xl bg-gradient-to-r from-amber-400 via-amber-300 to-orange-500 hover:brightness-110 text-brand-depth font-black text-xs uppercase tracking-widest shadow-xl shadow-amber-500/25 transition-all flex items-center justify-center gap-2 cursor-pointer"
             >
               <ExternalLink size={16} />
               <span>
-                {isLockedRenewalState ? 'Renew via PayTrust' : 'Proceed to PayTrust'} ({activeConfig.price} USD)
+                {usePlayBilling
+                  ? `${isLockedRenewalState ? 'Renew via Google Play' : 'Continue with Google Play'} (${activePlayPrice || activeConfig.price})`
+                  : selectedPlan === 'weekly'
+                    ? `Weekly Pass (${weeklyPriceLabel}) • Android App Only`
+                    : `${isLockedRenewalState ? 'Renew via PayTrust' : 'Proceed to PayTrust'} (${activeConfig.price} USD)`}
               </span>
               <ArrowRight size={16} />
             </button>
+
+            {usePlayBilling && selectedPlan !== 'weekly' && (
+              <button
+                type="button"
+                onClick={() => { void redirectToPayTrust(selectedPlan, currentUser); }}
+                className="w-full py-3 rounded-2xl bg-white/10 hover:bg-white/15 border border-amber-400/35 text-amber-200 font-bold text-xs uppercase tracking-wider transition-all flex items-center justify-center gap-2 cursor-pointer"
+              >
+                <ExternalLink size={14} />
+                <span>
+                  {isLockedRenewalState ? 'Renew via PayTrust' : 'Proceed to PayTrust'} ({activeConfig.price} USD)
+                </span>
+              </button>
+            )}
+
+            {usePlayBilling && (
+              <div className="space-y-1 text-center">
+                <button
+                  type="button"
+                  disabled={restoringPlay}
+                  onClick={async () => {
+                    setRestoringPlay(true);
+                    setRestoreMessage(null);
+                    try {
+                      const res = await restorePlayPurchases();
+                      setRestoreMessage(res.message);
+                      if (res.success && res.kind === 'subscription') {
+                        onActivate();
+                      }
+                    } finally {
+                      setRestoringPlay(false);
+                    }
+                  }}
+                  className="text-[11px] font-bold text-amber-300 hover:text-amber-200 underline underline-offset-4 cursor-pointer disabled:opacity-60"
+                >
+                  {restoringPlay ? 'Checking Google Play...' : 'Restore Purchases'}
+                </button>
+                {restoreMessage && (
+                  <p className="text-[11px] text-amber-200/90">{restoreMessage}</p>
+                )}
+              </div>
+            )}
 
             <p className="text-[9px] text-center text-slate-500 uppercase font-bold tracking-widest">
               Instant Automatic Activation Upon Payment Confirmation • 100% Secure
@@ -473,7 +629,7 @@ export default function PremiumGateway({
 
       {showCardModal && (
         <CardPaymentGatewayModal
-          plan={selectedPlan}
+          plan={selectedPlan === 'weekly' ? 'standard' : selectedPlan}
           currentUser={currentUser}
           onClose={() => setShowCardModal(false)}
         />

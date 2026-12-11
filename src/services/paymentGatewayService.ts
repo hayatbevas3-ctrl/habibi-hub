@@ -25,7 +25,7 @@ export interface PaymentGatewayResponse {
   success: boolean;
   transactionId: string;
   receiptUrl?: string;
-  planGranted: 'standard_monthly' | 'standard_annual' | 'vip_yearly' | 'monthly' | 'vip_monthly' | 'annual' | 'lifetime';
+  planGranted: 'standard_weekly' | 'standard_monthly' | 'standard_annual' | 'vip_yearly' | 'monthly' | 'vip_monthly' | 'annual' | 'lifetime';
   paidAmount: number;
   daysGranted: number;
   hasanatBonus: number;

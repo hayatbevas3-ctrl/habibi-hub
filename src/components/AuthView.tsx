@@ -63,13 +63,10 @@ export default function AuthView({ onSuccess }: AuthViewProps) {
   };
 
   const markOnboardingIfNeeded = (uid?: string) => {
-    if (
-      uid &&
-      localStorage.getItem('sanctuary_tour_completed') !== 'true' &&
-      localStorage.getItem(`sanctuary_tour_completed_${uid}`) !== 'true'
-    ) {
+    if (uid && localStorage.getItem(`sanctuary_tour_completed_${uid}`) !== 'true') {
       localStorage.setItem(`sanctuary_is_new_user_${uid}`, 'true');
       localStorage.setItem(`sanctuary_tour_pending_${uid}`, 'true');
+      window.dispatchEvent(new CustomEvent('sanctuary_tour_ready', { detail: { uid } }));
     }
   };
 
@@ -158,11 +155,15 @@ export default function AuthView({ onSuccess }: AuthViewProps) {
         setSigningDiagnostic({
           sha1: err.sha1 || NativeAudioBridge.getAppSigningSha1() || 'Unavailable',
           sha256: err.sha256 || NativeAudioBridge.getAppSigningSha256() || 'Unavailable',
-          packageName: err.packageName || 'com.base6972dcae305936a313eddb67.app',
+          packageName: err.packageName || 'com.habibisanctuary.app',
         });
       }
 
-      setError(err?.message || 'Unable to sign in with Google right now. Please try again.');
+      setError(
+        err?.code
+          ? mapFirebaseAuthError(err)
+          : (err?.message || 'Unable to sign in with Google right now. Please try again.')
+      );
     } finally {
       setGoogleLoading(false);
     }

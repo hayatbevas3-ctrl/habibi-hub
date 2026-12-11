@@ -17,12 +17,76 @@ import {
   db,
 } from '../lib/sanctuaryStore.ts';
 import { auth, onAuthStateChanged } from '../lib/sanctuaryAuth.ts';
+import { apiFetch } from '../lib/api.ts';
 import { deductStoredCoins } from '../components/CoinShopModal';
 
+export const FIRDAUS_DONATION_PAYTRUST_URL = 'https://paytrust.wrst.app/pay/ASL9AOBWVA';
 export type CampaignCategory = 'water' | 'orphans' | 'food' | 'education' | 'medical' | 'mosque';
 export type CampaignStatus = 'active' | 'completed' | 'paused';
-export type DonationPaymentMethod = 'noor_coins' | 'hasanat_waqf' | 'mobile_money' | 'bank_transfer' | 'pledge';
+export type DonationPaymentMethod =
+  | 'paytrust'
+  | 'mobile_money_mtn'
+  | 'mobile_money_airtel'
+  | 'mobile_money'
+  | 'bank_transfer'
+  | 'noor_coins'
+  | 'hasanat_waqf'
+  | 'pledge'
+  | 'cash';
+export type FirdausSubRole = 'lead_admin' | 'moderator' | 'finance';
 export type DonationStatus = 'pending' | 'verified' | 'rejected';
+export type DonationIntention = 'sadaqah' | 'zakat' | 'jariyah' | 'lillah';
+export type DonationFrequency = 'one_time' | 'monthly';
+export type DonationCurrency = 'USD' | 'UGX' | 'GBP' | 'EUR' | 'KES';
+
+export const FIRDAUS_CURRENCY_META: Record<
+  DonationCurrency,
+  { code: DonationCurrency; symbol: string; label: string; perUsd: number; presets: number[] }
+> = {
+  USD: { code: 'USD', symbol: '$', label: 'US Dollar', perUsd: 1, presets: [10, 25, 50, 100, 250] },
+  UGX: { code: 'UGX', symbol: 'UGX ', label: 'Ugandan Shilling', perUsd: 3700, presets: [20000, 50000, 100000, 250000, 500000] },
+  GBP: { code: 'GBP', symbol: '£', label: 'British Pound', perUsd: 0.79, presets: [10, 20, 50, 100, 200] },
+  EUR: { code: 'EUR', symbol: '€', label: 'Euro', perUsd: 0.92, presets: [10, 25, 50, 100, 250] },
+  KES: { code: 'KES', symbol: 'KES ', label: 'Kenyan Shilling', perUsd: 129, presets: [1000, 2500, 5000, 10000, 25000] },
+};
+
+export interface FirdausGroupAdmin {
+  uid: string;
+  email: string;
+  displayName: string;
+  subRole?: FirdausSubRole;
+  assignedAt: string;
+  assignedBy: string;
+}
+
+export interface FirdausModeratedMember {
+  key: string;
+  uid?: string;
+  email?: string;
+  displayName?: string;
+  reason?: string;
+  by?: string;
+  createdAt: string;
+}
+
+export interface FirdausAuditEntry {
+  id: string;
+  action: string;
+  summary: string;
+  actor: string;
+  role: string;
+  createdAt: string;
+}
+
+export interface FirdausFieldUpdate {
+  id: string;
+  title: string;
+  body: string;
+  location?: string;
+  pinned?: boolean;
+  author?: string;
+  createdAt: string;
+}
 
 export interface FirdausCharityConfig {
   groupTitle: string;
@@ -35,6 +99,19 @@ export interface FirdausCharityConfig {
   contactEmail: string;
   contactPhone: string;
   whatsappLink: string;
+  donationUrl?: string;
+  mtnMomoNumber?: string;
+  mtnMomoName?: string;
+  mtnMerchantCode?: string;
+  airtelMoneyNumber?: string;
+  airtelMoneyName?: string;
+  airtelMerchantCode?: string;
+  bankName?: string;
+  bankAccountName?: string;
+  bankAccountNumber?: string;
+  bankSwiftCode?: string;
+  bankBranch?: string;
+  acceptedCurrencies?: DonationCurrency[];
   paymentInstructions: string;
   donationMethods: string[];
   totalRaisedUsd: number;
@@ -42,6 +119,17 @@ export interface FirdausCharityConfig {
   totalCoinsDonated: number;
   beneficiariesCount: number;
   deletedDefaultIds?: string[];
+  slowModeSeconds?: number;
+  welcomeMessage?: string;
+  groupRules?: string;
+  blockedWords?: string[];
+  allowMediaInChat?: boolean;
+  mutedMembers?: FirdausModeratedMember[];
+  bannedMembers?: FirdausModeratedMember[];
+  mutedUids?: string[];
+  bannedUids?: string[];
+  mutedEmailHashes?: string[];
+  bannedEmailHashes?: string[];
   updatedAt?: any;
   updatedBy?: string;
 }
@@ -51,6 +139,7 @@ export interface FirdausCharityCampaign {
   title: string;
   category: CampaignCategory;
   summary: string;
+  impactNote?: string;
   location: string;
   imageUrl?: string;
   goalUsd: number;
@@ -67,13 +156,22 @@ export interface FirdausCharityCampaign {
 
 export interface FirdausCharityDonation {
   id: string;
+  referenceCode?: string;
   campaignId: string;
   campaignTitle: string;
   donorId: string;
   donorName: string;
+  donorEmail?: string;
+  donorPhone?: string;
+  anonymous?: boolean;
   amountUsd: number;
+  displayAmount?: number;
+  currency?: DonationCurrency;
   coinsAmount: number;
+  intention?: DonationIntention;
+  frequency?: DonationFrequency;
   paymentMethod: DonationPaymentMethod;
+  transactionRef?: string;
   note?: string;
   status: DonationStatus;
   createdAt?: any;
@@ -83,6 +181,7 @@ export interface FirdausCharityDonation {
 const CONFIG_STORAGE_KEY = 'sanctuary_firdaus_config';
 const CAMPAIGNS_STORAGE_KEY = 'sanctuary_firdaus_campaigns';
 const DONATIONS_STORAGE_KEY = 'sanctuary_firdaus_donations';
+const UPDATES_STORAGE_KEY = 'sanctuary_firdaus_updates';
 
 export const DEFAULT_FIRDAUS_CONFIG: FirdausCharityConfig = {
   groupTitle: 'Firdaus Charity Organisation',
@@ -90,21 +189,40 @@ export const DEFAULT_FIRDAUS_CONFIG: FirdausCharityConfig = {
   description:
     'Official Strategic Humanitarian Partner Hub — verified relief initiatives, clean water boreholes, orphan education sponsorship, Ramadan food packs, and masjid construction led in partnership with Habibi Islamic Sanctuary.',
   bannerAnnouncement:
-    'Active Drive: Solar Clean Water Boreholes & Orphan Education — Contribute Noor Coins or submit verified pledges directly from this hub.',
+    'Active Drive: Solar Clean Water Boreholes & Orphan Education — Donate directly via PayTrust, Mobile Money, Bank Transfer, or Noor Coins.',
   isVerified: true,
   isPaused: false,
   chatLocked: false,
   contactEmail: 'muslimhabibi06@gmail.com',
   contactPhone: '+256 700 412 890',
   whatsappLink: 'https://wa.me/256700412890',
+  donationUrl: FIRDAUS_DONATION_PAYTRUST_URL,
+  mtnMomoNumber: '+256 770 412 890',
+  mtnMomoName: 'Firdaus Charity Organisation',
+  mtnMerchantCode: '',
+  airtelMoneyNumber: '+256 700 412 890',
+  airtelMoneyName: 'Firdaus Charity Organisation',
+  airtelMerchantCode: '',
+  bankName: '',
+  bankAccountName: 'Firdaus Charity Organisation',
+  bankAccountNumber: '',
+  bankSwiftCode: '',
+  bankBranch: 'Kampala, Uganda',
+  acceptedCurrencies: ['USD', 'UGX', 'GBP', 'EUR', 'KES'],
   paymentInstructions:
-    'Include your Sanctuary display name and campaign title in the transfer memo so administrators can verify your pledge promptly.',
-  donationMethods: ['Noor Coin Sadaqah', 'Mobile Money (MTN / Airtel)', 'Bank / SWIFT Transfer', 'Direct Pledge'],
+    'Donate securely online via PayTrust (https://paytrust.wrst.app/pay/ASL9AOBWVA) or send via Mobile Money / Bank Transfer using your generated FRD reference so the Firdaus team can verify your Sadaqah promptly.',
+  donationMethods: ['PayTrust Online Donation', 'Noor Coin Sadaqah', 'Mobile Money (MTN / Airtel)', 'Bank / SWIFT Transfer'],
   totalRaisedUsd: 18450,
   totalGoalUsd: 35000,
   totalCoinsDonated: 42500,
   beneficiariesCount: 3200,
   deletedDefaultIds: [],
+  slowModeSeconds: 0,
+  welcomeMessage: 'Assalamu Alaikum! Welcome to the official Firdaus Charity Organisation community group.',
+  groupRules:
+    '1. Keep discussions respectful and focused on charity, Sadaqah, and community welfare.\n2. Never post unverified external fundraising links or solicit personal money transfers.\n3. Share official donation references privately or via the Firdaus Charity Hub.',
+  blockedWords: [],
+  allowMediaInChat: true,
 };
 
 export const DEFAULT_FIRDAUS_CAMPAIGNS: FirdausCharityCampaign[] = [
@@ -181,9 +299,106 @@ const writeLocal = (key: string, value: any) => {
   }
 };
 
+const toMillis = (ts: any): number => {
+  if (!ts) return 0;
+  if (typeof ts === 'number' && Number.isFinite(ts)) return ts;
+  if (typeof ts === 'string') {
+    const parsed = Date.parse(ts);
+    return Number.isFinite(parsed) ? parsed : 0;
+  }
+  if (typeof ts?.toMillis === 'function') {
+    try {
+      return ts.toMillis();
+    } catch {
+      return 0;
+    }
+  }
+  if (typeof ts?.seconds === 'number') {
+    return ts.seconds * 1000;
+  }
+  return 0;
+};
+
+let serverOverrideCache: {
+  loaded: boolean;
+  hasServerChanges: boolean;
+  rawConfig: Partial<FirdausCharityConfig> | null;
+  rawCampaigns: Record<string, FirdausCharityCampaign>;
+} = {
+  loaded: false,
+  hasServerChanges: false,
+  rawConfig: null,
+  rawCampaigns: {},
+};
+
+const mergeConfigWithServer = (
+  baseConfig: FirdausCharityConfig,
+  serverRaw: Partial<FirdausCharityConfig> | null
+): FirdausCharityConfig => {
+  if (!serverRaw) {
+    return {
+      ...baseConfig,
+      donationUrl: baseConfig.donationUrl?.trim() || FIRDAUS_DONATION_PAYTRUST_URL,
+    };
+  }
+  const baseTs = toMillis(baseConfig.updatedAt);
+  const srvTs = toMillis(serverRaw.updatedAt);
+  const unionDeleted = Array.from(
+    new Set([...(baseConfig.deletedDefaultIds || []), ...(serverRaw.deletedDefaultIds || [])])
+  );
+  const combined =
+    srvTs >= baseTs
+      ? { ...baseConfig, ...serverRaw, deletedDefaultIds: unionDeleted }
+      : { ...serverRaw, ...baseConfig, deletedDefaultIds: unionDeleted };
+  return {
+    ...DEFAULT_FIRDAUS_CONFIG,
+    ...combined,
+    donationUrl: combined.donationUrl?.trim() || FIRDAUS_DONATION_PAYTRUST_URL,
+  };
+};
+
+const mergeCampaignMaps = (
+  firestoreMap: Record<string, FirdausCharityCampaign>,
+  serverMap: Record<string, FirdausCharityCampaign>,
+  deletedIds: Set<string>
+): FirdausCharityCampaign[] => {
+  const allIds = new Set<string>([
+    ...DEFAULT_FIRDAUS_CAMPAIGNS.map((s) => s.id),
+    ...Object.keys(firestoreMap),
+    ...Object.keys(serverMap),
+  ]);
+  const seedMap = new Map(DEFAULT_FIRDAUS_CAMPAIGNS.map((s) => [s.id, s]));
+  const result: FirdausCharityCampaign[] = [];
+
+  for (const id of allIds) {
+    if (deletedIds.has(id)) continue;
+    const seed = seedMap.get(id);
+    const fsDoc = firestoreMap[id];
+    const srvDoc = serverMap[id];
+    let chosen: FirdausCharityCampaign | undefined;
+    if (fsDoc && srvDoc) {
+      chosen = toMillis(srvDoc.updatedAt) >= toMillis(fsDoc.updatedAt) ? { ...seed, ...fsDoc, ...srvDoc } : { ...seed, ...srvDoc, ...fsDoc };
+    } else if (srvDoc) {
+      chosen = seed ? { ...seed, ...srvDoc } : srvDoc;
+    } else if (fsDoc) {
+      chosen = seed ? { ...seed, ...fsDoc } : fsDoc;
+    } else if (seed) {
+      chosen = seed;
+    }
+    if (chosen) result.push({ ...chosen, id });
+  }
+
+  result.sort((a, b) => Number(Boolean(b.featured)) - Number(Boolean(a.featured)));
+  return result;
+};
+
 export const firdausCharityService = {
   getCachedConfig(): FirdausCharityConfig {
-    return { ...DEFAULT_FIRDAUS_CONFIG, ...readLocal<Partial<FirdausCharityConfig>>(CONFIG_STORAGE_KEY, {}) };
+    const merged = { ...DEFAULT_FIRDAUS_CONFIG, ...readLocal<Partial<FirdausCharityConfig>>(CONFIG_STORAGE_KEY, {}) };
+    return {
+      ...merged,
+      donationUrl: merged.donationUrl?.trim() || FIRDAUS_DONATION_PAYTRUST_URL,
+    };
   },
 
   getCachedCampaigns(): FirdausCharityCampaign[] {
@@ -194,8 +409,164 @@ export const firdausCharityService = {
     return DEFAULT_FIRDAUS_CAMPAIGNS.filter((c) => !deletedSet.has(c.id));
   },
 
+  getCachedUpdates(): FirdausFieldUpdate[] {
+    return readLocal<FirdausFieldUpdate[]>(UPDATES_STORAGE_KEY, []);
+  },
+
+  applyServerSnapshot(
+    serverConfig?: Partial<FirdausCharityConfig>,
+    serverCampaigns?: FirdausCharityCampaign[],
+    serverUpdates?: FirdausFieldUpdate[]
+  ): { config: FirdausCharityConfig; campaigns: FirdausCharityCampaign[]; updates: FirdausFieldUpdate[] } {
+    const nextConfig: FirdausCharityConfig = {
+      ...DEFAULT_FIRDAUS_CONFIG,
+      ...(serverConfig || this.getCachedConfig()),
+      donationUrl: serverConfig?.donationUrl?.trim() || this.getCachedConfig().donationUrl || FIRDAUS_DONATION_PAYTRUST_URL,
+    };
+    const nextCampaigns = Array.isArray(serverCampaigns) ? serverCampaigns : this.getCachedCampaigns();
+    const nextUpdates = Array.isArray(serverUpdates) ? serverUpdates : this.getCachedUpdates();
+
+    const rawMap: Record<string, FirdausCharityCampaign> = {};
+    for (const item of nextCampaigns) {
+      if (item?.id) rawMap[item.id] = item;
+    }
+    serverOverrideCache = {
+      loaded: true,
+      hasServerChanges: true,
+      rawConfig: nextConfig,
+      rawCampaigns: rawMap,
+    };
+
+    writeLocal(CONFIG_STORAGE_KEY, nextConfig);
+    writeLocal(CAMPAIGNS_STORAGE_KEY, nextCampaigns);
+    if (Array.isArray(serverUpdates)) {
+      writeLocal(UPDATES_STORAGE_KEY, nextUpdates);
+    }
+    window.dispatchEvent(new CustomEvent('sanctuary_firdaus_updated'));
+    return { config: nextConfig, campaigns: nextCampaigns, updates: nextUpdates };
+  },
+
+  async fetchPublicFromServer(): Promise<{
+    hasServerChanges: boolean;
+    config: FirdausCharityConfig;
+    campaigns: FirdausCharityCampaign[];
+    updates: FirdausFieldUpdate[];
+    rawConfig: Partial<FirdausCharityConfig> | null;
+    rawCampaigns: Record<string, FirdausCharityCampaign>;
+  } | null> {
+    try {
+      const res = await apiFetch('/api/firdaus/public');
+      if (!res.ok) return null;
+      const data = await res.json();
+      const rawCampaigns: Record<string, FirdausCharityCampaign> = {};
+      if (Array.isArray(data?.rawCampaignOverrides)) {
+        for (const row of data.rawCampaignOverrides) {
+          if (row?.id) rawCampaigns[String(row.id)] = row as FirdausCharityCampaign;
+        }
+      }
+      const rawConfig = data?.rawConfigOverride ? (data.rawConfigOverride as Partial<FirdausCharityConfig>) : null;
+      const hasServerChanges = Boolean(data?.hasServerChanges);
+      const updates: FirdausFieldUpdate[] = Array.isArray(data?.updates) ? data.updates : [];
+      writeLocal(UPDATES_STORAGE_KEY, updates);
+      serverOverrideCache = {
+        loaded: true,
+        hasServerChanges,
+        rawConfig,
+        rawCampaigns,
+      };
+      return {
+        hasServerChanges,
+        config: {
+          ...DEFAULT_FIRDAUS_CONFIG,
+          ...(data?.config || {}),
+          donationUrl: data?.config?.donationUrl?.trim() || FIRDAUS_DONATION_PAYTRUST_URL,
+        },
+        campaigns: Array.isArray(data?.campaigns) ? data.campaigns : DEFAULT_FIRDAUS_CAMPAIGNS,
+        updates,
+        rawConfig,
+        rawCampaigns,
+      };
+    } catch {
+      return null;
+    }
+  },
+
+  async checkManagerAccess(): Promise<{
+    configured: boolean;
+    source: string;
+    canAccessDirectly: boolean;
+    accessRole: 'app_admin' | 'group_admin' | null;
+    subRole?: FirdausSubRole | null;
+    actorName: string | null;
+  }> {
+    try {
+      const headers: Record<string, string> = {};
+      if (auth.currentUser) {
+        const token = await auth.currentUser.getIdToken().catch(() => '');
+        if (token) headers.Authorization = `Bearer ${token}`;
+      }
+      const res = await apiFetch('/api/firdaus/manager/status', { headers });
+      if (!res.ok) {
+        return { configured: true, source: 'unknown', canAccessDirectly: false, accessRole: null, subRole: null, actorName: null };
+      }
+      return await res.json();
+    } catch {
+      return { configured: true, source: 'unknown', canAccessDirectly: false, accessRole: null, subRole: null, actorName: null };
+    }
+  },
+
+  async fetchMyDonations(): Promise<FirdausCharityDonation[]> {
+    try {
+      if (!auth.currentUser) return [];
+      const token = await auth.currentUser.getIdToken().catch(() => '');
+      if (!token) return [];
+      const res = await apiFetch('/api/firdaus/my-donations', {
+        headers: { Authorization: `Bearer ${token}` },
+      });
+      if (!res.ok) return [];
+      const data = await res.json();
+      return Array.isArray(data?.donations) ? (data.donations as FirdausCharityDonation[]) : [];
+    } catch {
+      return [];
+    }
+  },
+
+  generateReferenceCode(): string {
+    const year = new Date().getFullYear();
+    const chars = 'ABCDEFGHJKLMNPQRSTUVWXYZ23456789';
+    let suffix = '';
+    for (let i = 0; i < 6; i += 1) {
+      suffix += chars[Math.floor(Math.random() * chars.length)];
+    }
+    return `FRD-${year}-${suffix}`;
+  },
+
   subscribeConfig(onUpdate: (cfg: FirdausCharityConfig) => void): () => void {
-    onUpdate(this.getCachedConfig());
+    let latestFirestoreCfg: FirdausCharityConfig = this.getCachedConfig();
+    const emitMerged = () => {
+      const merged = serverOverrideCache.hasServerChanges
+        ? mergeConfigWithServer(latestFirestoreCfg, serverOverrideCache.rawConfig)
+        : latestFirestoreCfg;
+      writeLocal(CONFIG_STORAGE_KEY, merged);
+      onUpdate(merged);
+    };
+
+    emitMerged();
+    let cancelled = false;
+    void this.fetchPublicFromServer().then((srv) => {
+      if (!cancelled && srv?.hasServerChanges) emitMerged();
+    });
+
+    const onLocalSync = () => {
+      if (serverOverrideCache.hasServerChanges && serverOverrideCache.rawConfig) {
+        emitMerged();
+      } else {
+        latestFirestoreCfg = this.getCachedConfig();
+        onUpdate(latestFirestoreCfg);
+      }
+    };
+    window.addEventListener('sanctuary_firdaus_updated', onLocalSync);
+
     let unsubDoc: (() => void) | null = null;
     const unsubAuth = onAuthStateChanged(auth, (fbUser) => {
       if (unsubDoc) {
@@ -207,19 +578,22 @@ export const firdausCharityService = {
         doc(db, 'firdaus_charity_config', 'main'),
         (snap) => {
           if (snap.exists()) {
-            const merged = { ...DEFAULT_FIRDAUS_CONFIG, ...(snap.data() as Partial<FirdausCharityConfig>) };
-            writeLocal(CONFIG_STORAGE_KEY, merged);
-            onUpdate(merged);
-          } else {
-            onUpdate(this.getCachedConfig());
+            const rawMerged = { ...DEFAULT_FIRDAUS_CONFIG, ...(snap.data() as Partial<FirdausCharityConfig>) };
+            latestFirestoreCfg = {
+              ...rawMerged,
+              donationUrl: rawMerged.donationUrl?.trim() || FIRDAUS_DONATION_PAYTRUST_URL,
+            };
           }
+          emitMerged();
         },
         () => {
-          onUpdate(this.getCachedConfig());
+          emitMerged();
         }
       );
     });
     return () => {
+      cancelled = true;
+      window.removeEventListener('sanctuary_firdaus_updated', onLocalSync);
       if (unsubDoc) unsubDoc();
       unsubAuth();
     };
@@ -229,7 +603,33 @@ export const firdausCharityService = {
     onUpdate: (campaigns: FirdausCharityCampaign[]) => void,
     deletedIdsRef?: { current: string[] }
   ): () => void {
+    let latestFirestoreMap: Record<string, FirdausCharityCampaign> = {};
+    const emitMerged = () => {
+      const deletedIds = new Set<string>([
+        ...(deletedIdsRef?.current || []),
+        ...(this.getCachedConfig().deletedDefaultIds || []),
+        ...(serverOverrideCache.rawConfig?.deletedDefaultIds || []),
+      ]);
+      const mergedList = mergeCampaignMaps(latestFirestoreMap, serverOverrideCache.rawCampaigns, deletedIds);
+      writeLocal(CAMPAIGNS_STORAGE_KEY, mergedList);
+      onUpdate(mergedList);
+    };
+
     onUpdate(this.getCachedCampaigns());
+    let cancelled = false;
+    void this.fetchPublicFromServer().then((srv) => {
+      if (!cancelled && srv?.hasServerChanges) emitMerged();
+    });
+
+    const onLocalSync = () => {
+      if (serverOverrideCache.hasServerChanges) {
+        emitMerged();
+      } else {
+        onUpdate(this.getCachedCampaigns());
+      }
+    };
+    window.addEventListener('sanctuary_firdaus_updated', onLocalSync);
+
     let unsubCol: (() => void) | null = null;
     const unsubAuth = onAuthStateChanged(auth, (fbUser) => {
       if (unsubCol) {
@@ -240,27 +640,12 @@ export const firdausCharityService = {
       unsubCol = onSnapshot(
         collection(db, 'firdaus_charity_campaigns'),
         (snap) => {
-          const deletedIds = new Set(
-            deletedIdsRef?.current || this.getCachedConfig().deletedDefaultIds || []
-          );
           const firestoreMap: Record<string, FirdausCharityCampaign> = {};
           snap.forEach((d) => {
             firestoreMap[d.id] = { id: d.id, ...(d.data() as any) };
           });
-
-          const mergedList: FirdausCharityCampaign[] = [];
-          for (const seed of DEFAULT_FIRDAUS_CAMPAIGNS) {
-            if (deletedIds.has(seed.id)) continue;
-            mergedList.push(firestoreMap[seed.id] ? { ...seed, ...firestoreMap[seed.id] } : seed);
-            delete firestoreMap[seed.id];
-          }
-          Object.values(firestoreMap).forEach((item) => {
-            if (!deletedIds.has(item.id)) mergedList.push(item);
-          });
-
-          mergedList.sort((a, b) => Number(Boolean(b.featured)) - Number(Boolean(a.featured)));
-          writeLocal(CAMPAIGNS_STORAGE_KEY, mergedList);
-          onUpdate(mergedList);
+          latestFirestoreMap = firestoreMap;
+          emitMerged();
         },
         () => {
           onUpdate(this.getCachedCampaigns());
@@ -268,6 +653,8 @@ export const firdausCharityService = {
       );
     });
     return () => {
+      cancelled = true;
+      window.removeEventListener('sanctuary_firdaus_updated', onLocalSync);
       if (unsubCol) unsubCol();
       unsubAuth();
     };
@@ -345,6 +732,22 @@ export const firdausCharityService = {
       { merge: true }
     );
 
+    if (auth.currentUser) {
+      auth.currentUser
+        .getIdToken()
+        .then((idToken) =>
+          apiFetch('/api/firdaus/manager/config', {
+            method: 'PATCH',
+            headers: {
+              'Content-Type': 'application/json',
+              Authorization: `Bearer ${idToken}`,
+            },
+            body: JSON.stringify(partial),
+          })
+        )
+        .catch(() => {});
+    }
+
     // Keep official partner chat room metadata aligned in Firestore
     try {
       await setDoc(
@@ -377,6 +780,7 @@ export const firdausCharityService = {
       title: campaign.title.trim(),
       category: campaign.category,
       summary: campaign.summary.trim(),
+      impactNote: campaign.impactNote?.trim() || '',
       location: campaign.location.trim(),
       imageUrl: campaign.imageUrl?.trim() || '',
       goalUsd: Math.max(10, Number(campaign.goalUsd) || 1000),
@@ -405,6 +809,21 @@ export const firdausCharityService = {
       },
       { merge: true }
     );
+    if (auth.currentUser) {
+      auth.currentUser
+        .getIdToken()
+        .then((idToken) =>
+          apiFetch('/api/firdaus/manager/campaigns', {
+            method: 'POST',
+            headers: {
+              'Content-Type': 'application/json',
+              Authorization: `Bearer ${idToken}`,
+            },
+            body: JSON.stringify(payload),
+          })
+        )
+        .catch(() => {});
+    }
     return campaignId;
   },
 
@@ -424,15 +843,30 @@ export const firdausCharityService = {
     } catch {
       // ignore if seed doc only lived locally
     }
+    if (auth.currentUser) {
+      auth.currentUser
+        .getIdToken()
+        .then((idToken) =>
+          apiFetch(`/api/firdaus/manager/campaigns/${encodeURIComponent(campaignId)}`, {
+            method: 'DELETE',
+            headers: { Authorization: `Bearer ${idToken}` },
+          })
+        )
+        .catch(() => {});
+    }
     window.dispatchEvent(new CustomEvent('sanctuary_firdaus_updated'));
   },
 
   async submitCoinDonation(params: {
-    campaign: FirdausCharityCampaign;
+    campaign: Pick<FirdausCharityCampaign, 'id' | 'title'>;
     user: any;
     coinsAmount: number;
+    intention?: DonationIntention;
+    donorName?: string;
+    donorEmail?: string;
+    anonymous?: boolean;
     note?: string;
-  }): Promise<{ success: boolean; message: string }> {
+  }): Promise<{ success: boolean; message: string; donation?: FirdausCharityDonation }> {
     const amount = Math.floor(params.coinsAmount);
     if (!Number.isFinite(amount) || amount < 10) {
       return { success: false, message: 'Minimum Noor Coin contribution is 10 Coins.' };
@@ -447,18 +881,28 @@ export const firdausCharityService = {
     }
 
     const donationId = `don_${Date.now()}_${Math.random().toString(36).slice(2, 7)}`;
+    const referenceCode = this.generateReferenceCode();
     const uid = auth.currentUser?.uid || params.user?.uid || `local_${Date.now()}`;
-    const donorName = params.user?.displayName || params.user?.email?.split('@')[0] || 'Sanctuary Pilgrim';
+    const donorName = params.anonymous
+      ? 'Anonymous Supporter'
+      : params.donorName?.trim() || params.user?.displayName || params.user?.email?.split('@')[0] || 'Sanctuary Supporter';
     const usdEquiv = Number((amount / 100).toFixed(2));
 
     const donation: FirdausCharityDonation = {
       id: donationId,
+      referenceCode,
       campaignId: params.campaign.id,
       campaignTitle: params.campaign.title,
       donorId: uid,
       donorName,
+      donorEmail: params.donorEmail?.trim() || params.user?.email || '',
+      anonymous: Boolean(params.anonymous),
       amountUsd: usdEquiv,
+      displayAmount: usdEquiv,
+      currency: 'USD',
       coinsAmount: amount,
+      intention: params.intention || 'sadaqah',
+      frequency: 'one_time',
       paymentMethod: 'noor_coins',
       note: params.note?.trim() || 'Sadaqah via Noor Coins',
       status: 'verified',
@@ -468,18 +912,19 @@ export const firdausCharityService = {
     const cachedDonations = readLocal<FirdausCharityDonation[]>(DONATIONS_STORAGE_KEY, []);
     writeLocal(DONATIONS_STORAGE_KEY, [donation, ...cachedDonations]);
 
-    // Update local campaign counters immediately
-    const campaigns = this.getCachedCampaigns().map((c) =>
-      c.id === params.campaign.id
-        ? {
-            ...c,
-            coinsContributed: (c.coinsContributed || 0) + amount,
-            donorsCount: (c.donorsCount || 0) + 1,
-            raisedUsd: Number(((c.raisedUsd || 0) + usdEquiv).toFixed(2)),
-          }
-        : c
-    );
-    writeLocal(CAMPAIGNS_STORAGE_KEY, campaigns);
+    if (params.campaign.id !== 'general_fund') {
+      const campaigns = this.getCachedCampaigns().map((c) =>
+        c.id === params.campaign.id
+          ? {
+              ...c,
+              coinsContributed: (c.coinsContributed || 0) + amount,
+              donorsCount: (c.donorsCount || 0) + 1,
+              raisedUsd: Number(((c.raisedUsd || 0) + usdEquiv).toFixed(2)),
+            }
+          : c
+      );
+      writeLocal(CAMPAIGNS_STORAGE_KEY, campaigns);
+    }
 
     const cfg = this.getCachedConfig();
     writeLocal(CONFIG_STORAGE_KEY, {
@@ -488,61 +933,110 @@ export const firdausCharityService = {
       totalRaisedUsd: Number(((cfg.totalRaisedUsd || 0) + usdEquiv).toFixed(2)),
     });
 
+    // Mirror to backend ledger so standalone portal managers always see contributions
+    try {
+      const headers: Record<string, string> = { 'Content-Type': 'application/json' };
+      if (auth.currentUser) {
+        const idToken = await auth.currentUser.getIdToken().catch(() => '');
+        if (idToken) headers.Authorization = `Bearer ${idToken}`;
+      }
+      await apiFetch('/api/firdaus/donations', {
+        method: 'POST',
+        headers,
+        body: JSON.stringify(donation),
+      });
+    } catch {
+      // non-fatal mirror failure
+    }
+
     if (auth.currentUser && !uid.startsWith('local_')) {
       try {
         await setDoc(doc(db, 'firdaus_charity_donations', donationId), {
           ...donation,
+          amount,
           createdAt: serverTimestamp(),
           updatedAt: serverTimestamp(),
         });
       } catch (e) {
         console.warn('Could not persist coin donation to Firestore:', e);
       }
-      try {
-        await updateDoc(doc(db, 'firdaus_charity_campaigns', params.campaign.id), {
-          coinsContributed: increment(amount),
-          donorsCount: increment(1),
-          raisedUsd: increment(usdEquiv),
-          updatedAt: serverTimestamp(),
-        });
-      } catch {
-        // campaign doc may not exist in Firestore yet if untouched seed; admin sync or rule handles
+      if (params.campaign.id !== 'general_fund') {
+        try {
+          await updateDoc(doc(db, 'firdaus_charity_campaigns', params.campaign.id), {
+            coinsContributed: increment(amount),
+            donorsCount: increment(1),
+            raisedUsd: increment(usdEquiv),
+            updatedAt: serverTimestamp(),
+          });
+        } catch {
+          // campaign doc may not exist in Firestore yet if untouched seed
+        }
       }
     }
 
     window.dispatchEvent(new CustomEvent('sanctuary_firdaus_updated'));
     return {
       success: true,
+      donation,
       message: `JazakAllahu Khairan! Contributed ${amount.toLocaleString()} Noor Coins (~$${usdEquiv.toFixed(2)}) toward "${params.campaign.title}".`,
     };
   },
 
   async submitFinancialPledge(params: {
-    campaign: FirdausCharityCampaign;
+    campaign: Pick<FirdausCharityCampaign, 'id' | 'title'>;
     user: any;
     amountUsd: number;
+    displayAmount?: number;
+    currency?: DonationCurrency;
+    intention?: DonationIntention;
+    frequency?: DonationFrequency;
     paymentMethod: DonationPaymentMethod;
+    donorName?: string;
+    donorEmail?: string;
+    donorPhone?: string;
+    anonymous?: boolean;
+    transactionRef?: string;
     note?: string;
-  }): Promise<{ success: boolean; message: string }> {
+  }): Promise<{ success: boolean; message: string; donationId?: string; referenceCode?: string; donation?: FirdausCharityDonation }> {
     const usd = Number(params.amountUsd);
     if (!Number.isFinite(usd) || usd < 1) {
-      return { success: false, message: 'Minimum financial pledge is $1 USD.' };
+      return { success: false, message: 'Minimum donation equivalent is $1 USD.' };
     }
 
     const donationId = `plg_${Date.now()}_${Math.random().toString(36).slice(2, 7)}`;
+    const referenceCode = this.generateReferenceCode();
     const uid = auth.currentUser?.uid || params.user?.uid || `local_${Date.now()}`;
-    const donorName = params.user?.displayName || params.user?.email?.split('@')[0] || 'Sanctuary Pilgrim';
+    const donorName = params.anonymous
+      ? 'Anonymous Supporter'
+      : params.donorName?.trim() || params.user?.displayName || params.user?.email?.split('@')[0] || 'Sanctuary Supporter';
+    const fixedUsd = Number(usd.toFixed(2));
+    const currency: DonationCurrency = params.currency || 'USD';
+    const displayAmount =
+      typeof params.displayAmount === 'number' && Number.isFinite(params.displayAmount) && params.displayAmount > 0
+        ? params.displayAmount
+        : fixedUsd;
 
     const donation: FirdausCharityDonation = {
       id: donationId,
+      referenceCode,
       campaignId: params.campaign.id,
       campaignTitle: params.campaign.title,
       donorId: uid,
       donorName,
-      amountUsd: Number(usd.toFixed(2)),
+      donorEmail: params.donorEmail?.trim() || params.user?.email || '',
+      donorPhone: params.donorPhone?.trim() || '',
+      anonymous: Boolean(params.anonymous),
+      amountUsd: fixedUsd,
+      displayAmount,
+      currency,
       coinsAmount: 0,
+      intention: params.intention || 'sadaqah',
+      frequency: params.frequency || 'one_time',
       paymentMethod: params.paymentMethod,
-      note: params.note?.trim() || 'Charity Pledge',
+      transactionRef: params.transactionRef?.trim() || '',
+      note:
+        params.note?.trim() ||
+        (params.paymentMethod === 'paytrust' ? 'PayTrust Online Donation' : 'Humanitarian Donation Pledge'),
       status: 'pending',
       createdAt: new Date().toISOString(),
     };
@@ -550,18 +1044,45 @@ export const firdausCharityService = {
     const cachedDonations = readLocal<FirdausCharityDonation[]>(DONATIONS_STORAGE_KEY, []);
     writeLocal(DONATIONS_STORAGE_KEY, [donation, ...cachedDonations]);
 
-    if (auth.currentUser && !uid.startsWith('local_')) {
-      await setDoc(doc(db, 'firdaus_charity_donations', donationId), {
-        ...donation,
-        createdAt: serverTimestamp(),
-        updatedAt: serverTimestamp(),
+    // Authoritative server log so standalone Firdaus managers and main admins always see every pledge
+    try {
+      const headers: Record<string, string> = { 'Content-Type': 'application/json' };
+      if (auth.currentUser) {
+        const idToken = await auth.currentUser.getIdToken().catch(() => '');
+        if (idToken) headers.Authorization = `Bearer ${idToken}`;
+      }
+      await apiFetch('/api/firdaus/donations', {
+        method: 'POST',
+        headers,
+        body: JSON.stringify(donation),
       });
+    } catch {
+      // keep local & Firestore write active
+    }
+
+    if (auth.currentUser && !uid.startsWith('local_')) {
+      try {
+        await setDoc(doc(db, 'firdaus_charity_donations', donationId), {
+          ...donation,
+          amount: fixedUsd,
+          createdAt: serverTimestamp(),
+          updatedAt: serverTimestamp(),
+        });
+      } catch (e) {
+        console.warn('Could not mirror donation pledge to Firestore:', e);
+      }
     }
 
     window.dispatchEvent(new CustomEvent('sanctuary_firdaus_updated'));
     return {
       success: true,
-      message: `Your $${usd.toFixed(2)} USD pledge for "${params.campaign.title}" has been logged for Firdaus Admin verification.`,
+      donationId,
+      referenceCode,
+      donation,
+      message:
+        params.paymentMethod === 'paytrust'
+          ? `Reference ${referenceCode} logged for $${fixedUsd.toFixed(2)} USD. Complete payment securely on PayTrust.`
+          : `Reference ${referenceCode} logged for Firdaus Charity verification.`,
     };
   },
 

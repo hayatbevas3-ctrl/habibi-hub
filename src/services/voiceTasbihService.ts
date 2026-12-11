@@ -252,7 +252,9 @@ const BUILTIN_PATTERNS: { id: string; keywords: string[] }[] = [
       'allah akbar',
       'allaho akbar',
       'allahuakbar',
+      'allah is the greatest',
       'allah is greatest',
+      'god is the greatest',
       'الله أكبر',
       'الله اكبر'
     ]
@@ -262,12 +264,15 @@ const BUILTIN_PATTERNS: { id: string; keywords: string[] }[] = [
     keywords: [
       'alhamdulillah',
       'alhamdu lillah',
+      'alhamdu lillahi',
       'al hamdu lillah',
       'alhamdulilah',
       'elhamdulillah',
       'alhamdullilah',
       'alhamdullillah',
       'praise be to allah',
+      'all praise be to allah',
+      'praise to allah',
       'الحمد لله',
       'الحمدلله'
     ]
@@ -282,6 +287,7 @@ const BUILTIN_PATTERNS: { id: string; keywords: string[] }[] = [
       'sobhana allah',
       'subhanallahi',
       'glory be to allah',
+      'glory to allah',
       'سبحان الله',
       'سبحان الله وبحمده'
     ]
@@ -399,31 +405,91 @@ export class VoiceTasbihService {
     return [...custom, ...DEFAULT_SUPPLICATIONS];
   }
 
-  static playBeadSound(variant: 'amber' | 'wood' | 'crystal' = 'amber') {
+  private static lastSoundTime: number = 0;
+
+  static playBeadSound(
+    variant: 'onyx' | 'pearl' | 'amber' | 'sandalwood' | 'walnut' | 'tigereye' | 'ruby' | 'wood' | 'crystal' = 'pearl'
+  ) {
     try {
-      if (!this.audioContext) {
-        this.audioContext = new (window.AudioContext || (window as any).webkitAudioContext)();
+      const now = typeof performance !== 'undefined' ? performance.now() : Date.now();
+      if (now - this.lastSoundTime < 24) return;
+      this.lastSoundTime = now;
+
+      const AudioCtx = window.AudioContext || (window as any).webkitAudioContext;
+      if (!AudioCtx) return;
+
+      if (!this.audioContext || this.audioContext.state === 'closed') {
+        this.audioContext = new AudioCtx();
       }
       if (this.audioContext.state === 'suspended') {
-        this.audioContext.resume();
+        void this.audioContext.resume().catch(() => {});
       }
+
       const ctx = this.audioContext;
       const osc = ctx.createOscillator();
       const gain = ctx.createGain();
 
-      const freq = variant === 'crystal' ? 1200 : variant === 'wood' ? 450 : 850;
-      osc.type = variant === 'crystal' ? 'triangle' : 'sine';
-      osc.frequency.setValueAtTime(freq, ctx.currentTime);
-      osc.frequency.exponentialRampToValueAtTime(120, ctx.currentTime + 0.08);
+      let freq = 980;
+      let oscType: OscillatorType = 'sine';
+      let duration = 0.065;
 
-      gain.gain.setValueAtTime(0.12, ctx.currentTime);
-      gain.gain.exponentialRampToValueAtTime(0.001, ctx.currentTime + 0.08);
+      switch (variant) {
+        case 'crystal':
+        case 'ruby':
+          freq = 1280;
+          oscType = 'triangle';
+          duration = 0.06;
+          break;
+        case 'pearl':
+          freq = 1080;
+          oscType = 'sine';
+          duration = 0.055;
+          break;
+        case 'onyx':
+        case 'tigereye':
+          freq = 780;
+          oscType = 'triangle';
+          duration = 0.06;
+          break;
+        case 'wood':
+        case 'sandalwood':
+          freq = 520;
+          oscType = 'sine';
+          duration = 0.07;
+          break;
+        case 'walnut':
+          freq = 410;
+          oscType = 'sine';
+          duration = 0.075;
+          break;
+        case 'amber':
+        default:
+          freq = 880;
+          oscType = 'sine';
+          duration = 0.065;
+          break;
+      }
+
+      const t0 = ctx.currentTime;
+      osc.type = oscType;
+      osc.frequency.setValueAtTime(freq, t0);
+      osc.frequency.exponentialRampToValueAtTime(140, t0 + duration);
+
+      gain.gain.setValueAtTime(0.11, t0);
+      gain.gain.exponentialRampToValueAtTime(0.001, t0 + duration);
 
       osc.connect(gain);
       gain.connect(ctx.destination);
 
-      osc.start();
-      osc.stop(ctx.currentTime + 0.08);
+      osc.onended = () => {
+        try {
+          osc.disconnect();
+          gain.disconnect();
+        } catch {}
+      };
+
+      osc.start(t0);
+      osc.stop(t0 + duration + 0.005);
     } catch {}
   }
 
@@ -519,12 +585,12 @@ export class VoiceTasbihService {
 
     for (const entry of entries) {
       const kw = entry.keyword;
-      const regex = new RegExp(`(?<=\\s)${escapeRegex(kw)}(?=\\s)`, 'g');
-      working = working.replace(regex, (matched, offset, fullStr) => {
+      const regex = new RegExp(`(^|\\s)(${escapeRegex(kw)})(?=\\s|$)`, 'g');
+      working = working.replace(regex, (fullMatch, lead: string, matched: string, offset: number, fullStr: string) => {
         if (options?.deferTrailingPrefix && extensibleEndPrefixes.has(kw)) {
-          const after = fullStr.slice(offset + matched.length).trim();
+          const after = fullStr.slice(offset + fullMatch.length).trim();
           if (after.length === 0) {
-            return matched;
+            return fullMatch;
           }
         }
         const existing = hitCounts.get(entry.supplication.id);
@@ -533,7 +599,7 @@ export class VoiceTasbihService {
         } else {
           hitCounts.set(entry.supplication.id, { supplication: entry.supplication, count: 1 });
         }
-        return ' '.repeat(matched.length);
+        return lead + ' '.repeat(matched.length);
       });
     }
 

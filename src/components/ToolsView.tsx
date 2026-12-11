@@ -1,11 +1,10 @@
-import { useState, useEffect, useRef } from 'react';
+import { useState, useEffect, useRef, useCallback } from 'react';
 import { motion, AnimatePresence } from 'motion/react';
 import moment from 'moment-hijri';
 import { 
   MapPin, 
   Calendar, 
   Hash, 
-  RotateCcw,
   Clock,
   ExternalLink,
   AlertCircle,
@@ -20,7 +19,7 @@ import {
   MicOff,
   Sparkles,
   Check,
-  ChevronDown
+  X
 } from 'lucide-react';
 import { Coordinates } from 'adhan';
 import QiblaView from './QiblaView.tsx';
@@ -48,17 +47,29 @@ interface ToolsViewProps {
   addHasanat?: (amount: number) => void;
 }
 
+function safeJsonParse<T>(raw: string | null, fallback: T): T {
+  if (!raw) return fallback;
+  try {
+    return JSON.parse(raw) as T;
+  } catch {
+    return fallback;
+  }
+}
+
 export default function ToolsView({
   initialTool = 'tasbih',
   autoStartVoiceTasbih = false,
   addHasanat
 }: ToolsViewProps) {
   const [activeTool, setActiveTool] = useState<'tasbih' | 'mosques' | 'calendar' | 'reminders' | 'qibla'>(initialTool);
+
+  useEffect(() => {
+    setActiveTool(initialTool);
+  }, [initialTool]);
   
   // Notification State
   const [reminders, setReminders] = useState<{ [key: string]: boolean }>(() => {
-    const saved = localStorage.getItem('prayer-reminders');
-    return saved ? JSON.parse(saved) : {
+    return safeJsonParse(localStorage.getItem('prayer-reminders'), {
       Fajr: true,
       Dhuhr: true,
       Asr: true,
@@ -66,7 +77,7 @@ export default function ToolsView({
       Isha: true,
       Adhan: true,
       Global: false
-    };
+    });
   });
 
   const [notificationStatus, setNotificationStatus] = useState<string>('idle');
@@ -165,15 +176,14 @@ export default function ToolsView({
   });
 
   const [prayerOffsets, setPrayerOffsets] = useState<{ [key: string]: number }>(() => {
-    const saved = localStorage.getItem('prayer-offsets');
-    return saved ? JSON.parse(saved) : {
+    return safeJsonParse(localStorage.getItem('prayer-offsets'), {
       fajr: 0,
       sunrise: 0,
       dhuhr: 0,
       asr: 0,
       maghrib: 0,
       isha: 0
-    };
+    });
   });
 
   useEffect(() => {
@@ -188,20 +198,26 @@ export default function ToolsView({
     localStorage.setItem('prayer-reminders', JSON.stringify(reminders));
   }, [reminders]);
 
-  // Tasbih Logic
+  // Tasbih Logic (batched persistence + batched Hasanat so 20+ rapid taps/sec never freeze)
   const [count, setCount] = useState(() => {
     const saved = localStorage.getItem('tasbih-count');
-    return saved ? parseInt(saved, 10) : 0;
+    const parsed = saved ? parseInt(saved, 10) : 0;
+    return Number.isFinite(parsed) && parsed >= 0 ? parsed : 0;
   });
-  const [target, setTarget] = useState(33);
-  const [vibrate, setVibrate] = useState(false);
+  const [target, setTarget] = useState(() => {
+    const saved = localStorage.getItem('tasbih-target');
+    const parsed = saved ? parseInt(saved, 10) : 33;
+    return [33, 99, 100, 1000].includes(parsed) ? parsed : 33;
+  });
 
   // Supplications & Custom Supplications State
   const [supplications, setSupplications] = useState<Omit<RecognizedSupplication, 'count'>[]>(() => {
     return VoiceTasbihService.getAllSupplications();
   });
   const [selectedSupplication, setSelectedSupplication] = useState<Omit<RecognizedSupplication, 'count'> | null>(() => {
-    return VoiceTasbihService.getAllSupplications()[0] || null;
+    const all = VoiceTasbihService.getAllSupplications();
+    const savedId = localStorage.getItem('tasbih-selected-dhikr');
+    return all.find((s) => s.id === savedId) || all[0] || null;
   });
   const [isVoiceTasbihActive, setIsVoiceTasbihActive] = useState(false);
   const [voiceLang, setVoiceLang] = useState<VoiceRecognitionLanguage>(() => VoiceTasbihService.getLanguage());
@@ -209,10 +225,40 @@ export default function ToolsView({
   const [lastSpokenDhikr, setLastSpokenDhikr] = useState<{ text: string; arabic: string; count: number; time: number } | null>(null);
   const [interimVoiceText, setInterimVoiceText] = useState<string>('');
   const [isAddCustomOpen, setIsAddCustomOpen] = useState(false);
+  const [isDhikrPickerOpen, setIsDhikrPickerOpen] = useState(false);
+
+  const countRef = useRef(count);
+  countRef.current = count;
 
   useEffect(() => {
-    localStorage.setItem('tasbih-count', count.toString());
+    const timer = setTimeout(() => {
+      try {
+        localStorage.setItem('tasbih-count', String(count));
+      } catch {}
+    }, 280);
+    return () => clearTimeout(timer);
   }, [count]);
+
+  useEffect(() => {
+    try {
+      localStorage.setItem('tasbih-target', String(target));
+    } catch {}
+  }, [target]);
+
+  useEffect(() => {
+    if (selectedSupplication?.id) {
+      try {
+        localStorage.setItem('tasbih-selected-dhikr', selectedSupplication.id);
+      } catch {}
+    }
+  }, [selectedSupplication?.id]);
+
+  // Auto-hide recognized voice banner after 3.5s
+  useEffect(() => {
+    if (!lastSpokenDhikr) return;
+    const t = setTimeout(() => setLastSpokenDhikr(null), 3500);
+    return () => clearTimeout(t);
+  }, [lastSpokenDhikr]);
 
   const handleCustomSupplicationAdded = (newSupp: Omit<RecognizedSupplication, 'count'>) => {
     const all = VoiceTasbihService.getAllSupplications();
@@ -235,6 +281,51 @@ export default function ToolsView({
     addHasanatRef.current = addHasanat;
   }, [addHasanat]);
 
+  const pendingHasanatRef = useRef(0);
+  const hasanatFlushTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+
+  const flushPendingHasanat = useCallback(() => {
+    if (hasanatFlushTimerRef.current) {
+      clearTimeout(hasanatFlushTimerRef.current);
+      hasanatFlushTimerRef.current = null;
+    }
+    const amt = pendingHasanatRef.current;
+    if (amt > 0) {
+      pendingHasanatRef.current = 0;
+      addHasanatRef.current?.(amt);
+    }
+  }, []);
+
+  const queueTasbihHasanat = useCallback((amount: number) => {
+    pendingHasanatRef.current += amount;
+    if (hasanatFlushTimerRef.current) {
+      clearTimeout(hasanatFlushTimerRef.current);
+    }
+    hasanatFlushTimerRef.current = setTimeout(flushPendingHasanat, 700);
+  }, [flushPendingHasanat]);
+
+  useEffect(() => {
+    return () => {
+      try {
+        localStorage.setItem('tasbih-count', String(countRef.current));
+      } catch {}
+      flushPendingHasanat();
+    };
+  }, [flushPendingHasanat]);
+
+  const handleTapIncrement = useCallback(() => {
+    setCount(prev => prev + 1);
+    queueTasbihHasanat(5);
+  }, [queueTasbihHasanat]);
+
+  const handleResetCount = useCallback(() => {
+    flushPendingHasanat();
+    setCount(0);
+    try {
+      localStorage.setItem('tasbih-count', '0');
+    } catch {}
+  }, [flushPendingHasanat]);
+
   // Voice Tasbih Continuous Speech Listener
   useEffect(() => {
     if (activeTool !== 'tasbih') {
@@ -251,24 +342,22 @@ export default function ToolsView({
       onInterimTranscript: (interim) => {
         setInterimVoiceText(interim);
       },
-      onSupplicationRecognized: (supp, countToAdd, raw) => {
+      onSupplicationRecognized: (supp, countToAdd) => {
         setCount(prev => prev + countToAdd);
-        setVibrate(true);
+        if (supp.id !== 'spoken_dhikr') {
+          setSelectedSupplication(supp);
+        }
         setVoiceError(null);
-        VoiceTasbihService.playBeadSound('amber');
-        
-        // Haptic feedback
+        VoiceTasbihService.playBeadSound('pearl');
+
         if (window.navigator && window.navigator.vibrate) {
-          window.navigator.vibrate(15);
-        }
-        setTimeout(() => setVibrate(false), 120);
-
-        // Award Hasanat
-        if (addHasanatRef.current) {
-          addHasanatRef.current(5 * countToAdd);
+          try {
+            window.navigator.vibrate(14);
+          } catch {}
         }
 
-        // Show toast badge
+        queueTasbihHasanat(5 * countToAdd);
+
         setLastSpokenDhikr({
           text: supp.name,
           arabic: supp.arabic,
@@ -283,13 +372,14 @@ export default function ToolsView({
     });
 
     if (autoStartVoiceTasbih) {
-      VoiceTasbihService.start();
+      void VoiceTasbihService.start();
     }
 
     return () => {
       unsub();
+      VoiceTasbihService.stop();
     };
-  }, [activeTool, autoStartVoiceTasbih]);
+  }, [activeTool, autoStartVoiceTasbih, queueTasbihHasanat]);
 
   // Mosques Logic
   const [mosques, setMosques] = useState<Mosque[]>([]);
@@ -383,57 +473,7 @@ export default function ToolsView({
     };
   }, []);
 
-  // Audio Context for Click Sound
-  const audioContextRef = useRef<AudioContext | null>(null);
-
-  const playClickSound = () => {
-    try {
-      if (!audioContextRef.current) {
-        audioContextRef.current = new (window.AudioContext || (window as any).webkitAudioContext)();
-      }
-      const ctx = audioContextRef.current;
-      const osc = ctx.createOscillator();
-      const gain = ctx.createGain();
-
-      osc.type = 'sine';
-      osc.frequency.setValueAtTime(800, ctx.currentTime);
-      osc.frequency.exponentialRampToValueAtTime(100, ctx.currentTime + 0.1);
-
-      gain.gain.setValueAtTime(0.1, ctx.currentTime);
-      gain.gain.exponentialRampToValueAtTime(0.01, ctx.currentTime + 0.1);
-
-      osc.connect(gain);
-      gain.connect(ctx.destination);
-
-      osc.start();
-      osc.stop(ctx.currentTime + 0.1);
-    } catch (e) {
-      console.warn("Audio error:", e);
-    }
-  };
-
-  const [particles, setParticles] = useState<{id: number, x: number, y: number}[]>([]);
-  const particleId = useRef(0);
-
-  const increment = () => {
-    setCount(prev => prev + 1);
-    setVibrate(true);
-    playClickSound();
-    
-    // Add particle
-    const newId = particleId.current++;
-    setParticles(prev => [...prev, { id: newId, x: Math.random() * 40 - 20, y: Math.random() * 40 - 20 }]);
-    setTimeout(() => {
-      setParticles(prev => prev.filter(p => p.id !== newId));
-    }, 1000);
-
-    // Haptic feedback if available
-    if (window.navigator && window.navigator.vibrate) {
-      window.navigator.vibrate(10);
-    }
-    
-    setTimeout(() => setVibrate(false), 120);
-  };
+  // Prayer & Mosque Background Checkers
 
   useEffect(() => {
     // Background check for notifications
@@ -535,184 +575,206 @@ export default function ToolsView({
           {activeTool === 'tasbih' && (
             <motion.div
               key="tasbih"
-              initial={{ opacity: 0, scale: 0.95 }}
-              animate={{ opacity: 1, scale: 1 }}
-              exit={{ opacity: 0, scale: 0.95 }}
-              className="flex flex-col items-center gap-6 max-w-xl mx-auto w-full"
+              initial={{ opacity: 0, y: 6 }}
+              animate={{ opacity: 1, y: 0 }}
+              exit={{ opacity: 0 }}
+              transition={{ duration: 0.16 }}
+              className="flex flex-col items-center gap-4 max-w-md mx-auto w-full"
             >
-               <div className="text-center space-y-1">
-                  <h3 className="text-2xl font-black text-white">Electronic & Voice Tasbih</h3>
-                  <p className="text-slate-400 text-xs font-medium">Rotate the physical misbaha beads by tapping or recite supplications aloud with Habibi Voice.</p>
-               </div>
+              {/* Voice Counting Control & Live Recitation Banner */}
+              <div className="w-full flex flex-col gap-2">
+                <div className="flex items-center justify-between gap-2">
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setVoiceError(null);
+                      VoiceTasbihService.toggle();
+                    }}
+                    className={`flex-1 min-h-[44px] flex items-center justify-center gap-2 px-4 py-2 rounded-2xl font-bold text-xs transition-transform active:scale-[0.98] cursor-pointer border ${
+                      isVoiceTasbihActive
+                        ? 'bg-emerald-600 text-white border-emerald-500 shadow-md'
+                        : 'bg-brand-primary/15 border-brand-primary/35 text-brand-primary hover:bg-brand-primary/25'
+                    }`}
+                  >
+                    {isVoiceTasbihActive ? (
+                      <>
+                        <Mic className="w-4 h-4 shrink-0" />
+                        <span>Voice Listening Active (Tap to Pause)</span>
+                      </>
+                    ) : (
+                      <>
+                        <MicOff className="w-4 h-4 shrink-0" />
+                        <span>Enable Voice Counting</span>
+                      </>
+                    )}
+                  </button>
 
-               {/* Supplication Selector Carousel with Custom Supplication Support */}
-               <div className="w-full">
-                 <div className="flex items-center justify-between mb-2 px-1">
-                   <p className="text-[10px] font-black text-brand-primary uppercase tracking-[0.25em]">
-                     Supplication & Dhikr:
-                   </p>
-                   <button
-                     onClick={() => setIsAddCustomOpen(true)}
-                     className="text-xs font-bold text-brand-primary hover:text-amber-300 flex items-center gap-1 cursor-pointer transition-colors"
-                   >
-                     <Plus size={13} />
-                     <span>Add Custom</span>
-                   </button>
-                 </div>
+                  {isVoiceTasbihActive && (
+                    <div className="flex items-center gap-1 px-2" aria-hidden="true">
+                      <span className="w-1.5 h-3.5 bg-emerald-500 rounded-full animate-pulse" />
+                      <span className="w-1.5 h-5 bg-emerald-500 rounded-full animate-pulse" />
+                      <span className="w-1.5 h-3 bg-emerald-500 rounded-full animate-pulse" />
+                    </div>
+                  )}
+                </div>
 
-                 <div className="flex gap-2 overflow-x-auto pb-2 no-scrollbar px-1">
-                   {supplications.map((supp) => {
-                     const isSelected = selectedSupplication?.id === supp.id;
-                     return (
-                       <div key={supp.id} className="relative group shrink-0">
-                         <button
-                           onClick={() => setSelectedSupplication(supp)}
-                           className={`px-3.5 py-2 rounded-2xl border text-left flex-shrink-0 transition-all cursor-pointer ${
-                             isSelected 
-                               ? 'bg-brand-primary/20 border-brand-primary text-white shadow-lg shadow-brand-primary/10' 
-                               : 'bg-white/5 border-white/5 text-slate-400 hover:text-white hover:bg-white/10'
-                           }`}
-                         >
-                           <div className="flex items-center gap-1.5">
-                             <p className="text-xs font-bold leading-tight">{supp.name}</p>
-                             {supp.isCustom && (
-                               <span className="text-[9px] px-1 py-0.2 rounded bg-black/40 text-amber-300">Custom</span>
-                             )}
-                           </div>
-                           <p className="text-[10px] text-brand-primary font-arabic">{supp.arabic}</p>
-                         </button>
-
-                         {supp.isCustom && (
-                           <button
-                             onClick={(e) => handleDeleteCustomSupplication(e, supp.id)}
-                             className="absolute -top-1 -right-1 w-4 h-4 rounded-full bg-red-500 text-white flex items-center justify-center opacity-0 group-hover:opacity-100 transition-opacity cursor-pointer shadow"
-                             title="Delete custom supplication"
-                           >
-                             <Trash2 size={9} />
-                           </button>
-                         )}
-                       </div>
-                     );
-                   })}
-                 </div>
-               </div>
-
-               {/* Live Recitation Recognition Banner */}
-               <AnimatePresence>
-                 {lastSpokenDhikr && (
-                   <motion.div
-                     initial={{ opacity: 0, y: -10, scale: 0.9 }}
-                     animate={{ opacity: 1, y: 0, scale: 1 }}
-                     exit={{ opacity: 0, scale: 0.9 }}
-                     className="px-4 py-2 bg-emerald-500/20 border border-emerald-500/30 rounded-2xl flex items-center gap-2 text-emerald-300 shadow-lg"
-                   >
-                     <Sparkles size={16} className="text-emerald-400 animate-spin" />
-                     <span className="text-xs font-bold">Recited: {lastSpokenDhikr.text}</span>
-                     <span className="text-xs font-arabic text-emerald-200">({lastSpokenDhikr.arabic})</span>
-                     <span className="text-[10px] bg-emerald-500/30 text-emerald-200 px-1.5 py-0.5 rounded font-black">+{lastSpokenDhikr.count}</span>
-                   </motion.div>
-                 )}
-               </AnimatePresence>
-
-               {voiceError && (
-                 <div className="px-4 py-2.5 bg-red-500/15 border border-red-500/30 rounded-2xl flex items-center gap-2 text-red-300 text-xs max-w-md text-center">
-                   <AlertCircle size={15} className="shrink-0 text-red-400" />
-                   <span>{voiceError}</span>
-                 </div>
-               )}
-
-               {/* Voice Tasbih Controls Bar */}
-               <div className="flex flex-wrap items-center justify-center gap-2.5">
-                 <button
-                   onClick={() => {
-                     setVoiceError(null);
-                     VoiceTasbihService.toggle();
-                   }}
-                   className={`flex items-center gap-2.5 px-5 py-2.5 rounded-2xl font-black text-xs uppercase tracking-wider transition-all cursor-pointer border ${
-                     isVoiceTasbihActive 
-                       ? 'bg-emerald-500/20 border-emerald-500/40 text-emerald-300 shadow-lg shadow-emerald-500/20' 
-                       : 'bg-brand-primary/20 border-brand-primary/40 text-brand-primary hover:bg-brand-primary/30'
-                   }`}
-                 >
-                   {isVoiceTasbihActive ? (
-                     <>
-                       <Mic className="w-4 h-4 text-emerald-400 animate-bounce" />
-                       <span>Listening Constantly (Tap to Pause)</span>
-                     </>
-                   ) : (
-                     <>
-                       <MicOff className="w-4 h-4 text-brand-primary" />
-                       <span>Enable Voice Counting</span>
-                     </>
-                   )}
-                 </button>
-
-                 <div className="flex items-center p-1 bg-white/5 border border-white/10 rounded-xl" title="Speech recognition language">
-                   {(['en-US', 'ar-SA'] as VoiceRecognitionLanguage[]).map((langOption) => (
-                     <button
-                       key={langOption}
-                       type="button"
-                       onClick={() => {
-                         setVoiceLang(langOption);
-                         VoiceTasbihService.setLanguage(langOption);
-                       }}
-                       className={`px-2.5 py-1.5 rounded-lg text-[10px] font-black uppercase tracking-wider transition-all cursor-pointer ${
-                         voiceLang === langOption
-                           ? 'bg-brand-primary text-brand-depth shadow'
-                           : 'text-slate-400 hover:text-white'
-                       }`}
-                     >
-                       {langOption === 'en-US' ? 'EN' : 'AR'}
-                     </button>
-                   ))}
-                 </div>
-
-                 {isVoiceTasbihActive && (
-                   <div className="flex items-center gap-1">
-                     <span className="w-1.5 h-4 bg-emerald-400 rounded-full animate-[pulse_0.8s_ease-in-out_infinite]" />
-                     <span className="w-1.5 h-6 bg-emerald-400 rounded-full animate-[pulse_1.2s_ease-in-out_infinite]" />
-                     <span className="w-1.5 h-3 bg-emerald-400 rounded-full animate-[pulse_0.6s_ease-in-out_infinite]" />
-                   </div>
-                 )}
-               </div>
-
-               {/* Interactive Moving Beads Stage */}
-               <div className="my-2">
-                 <InteractiveTasbihBeads
-                   count={count}
-                   target={target}
-                   supplication={selectedSupplication}
-                   onIncrement={() => {
-                     setCount(prev => prev + 1);
-                     if (addHasanat) addHasanat(5);
-                   }}
-                   onReset={() => setCount(0)}
-                   isVoiceActive={isVoiceTasbihActive}
-                   interimVoiceText={interimVoiceText}
-                 />
-               </div>
-
-               {/* Target Buttons */}
-               <div className="flex flex-col md:flex-row items-center gap-4">
-                  <div className="bg-white/5 rounded-2xl p-1 flex gap-1 border border-white/5">
-                     {[33, 99, 100, 1000].map(val => (
-                       <button 
-                         key={val}
-                         onClick={() => setTarget(val)}
-                         className={`px-4 md:px-6 py-2 rounded-xl text-[10px] font-black uppercase tracking-widest transition-all cursor-pointer ${target === val ? 'bg-brand-primary text-brand-depth font-bold' : 'text-slate-500 hover:text-white'}`}
-                       >
-                         Target: {val}
-                       </button>
-                     ))}
+                {lastSpokenDhikr && (
+                  <div className="px-3.5 py-2 bg-emerald-500/15 border border-emerald-500/30 rounded-2xl flex items-center justify-between gap-2 text-emerald-700 dark:text-emerald-300">
+                    <div className="flex items-center gap-2 min-w-0">
+                      <Sparkles size={15} className="shrink-0" />
+                      <span className="text-xs font-bold truncate">
+                        Recited: {lastSpokenDhikr.text} ({lastSpokenDhikr.arabic})
+                      </span>
+                    </div>
+                    <span className="text-xs font-black shrink-0">+{lastSpokenDhikr.count}</span>
                   </div>
-               </div>
+                )}
 
-               {/* Add Custom Supplication Modal */}
-               <AddCustomSupplicationModal
-                 isOpen={isAddCustomOpen}
-                 onClose={() => setIsAddCustomOpen(false)}
-                 onAdded={handleCustomSupplicationAdded}
-               />
+                {voiceError && (
+                  <div className="px-3.5 py-2 bg-rose-500/15 border border-rose-500/30 rounded-2xl flex items-center gap-2 text-rose-700 dark:text-rose-300 text-xs">
+                    <AlertCircle size={15} className="shrink-0" />
+                    <span>{voiceError}</span>
+                  </div>
+                )}
+              </div>
+
+              {/* Muslim Pro–Style Curved Bead String Tasbih Stage */}
+              <InteractiveTasbihBeads
+                count={count}
+                target={target}
+                onTargetChange={setTarget}
+                supplication={selectedSupplication}
+                onOpenDhikrPicker={() => setIsDhikrPickerOpen(true)}
+                onIncrement={handleTapIncrement}
+                onReset={handleResetCount}
+                isVoiceActive={isVoiceTasbihActive}
+                interimVoiceText={interimVoiceText}
+                onToggleVoice={() => {
+                  setVoiceError(null);
+                  VoiceTasbihService.toggle();
+                }}
+                voiceLang={voiceLang}
+                onVoiceLangChange={(langOption) => {
+                  setVoiceLang(langOption);
+                  VoiceTasbihService.setLanguage(langOption);
+                }}
+              />
+
+              {/* View All Dhikr Selector Modal */}
+              {isDhikrPickerOpen && (
+                <div
+                  className="fixed inset-0 z-[9995] bg-black/70 flex items-end sm:items-center justify-center p-0 sm:p-4"
+                  onClick={() => setIsDhikrPickerOpen(false)}
+                >
+                  <div
+                    onClick={(e) => e.stopPropagation()}
+                    className="w-full sm:max-w-lg bg-white dark:bg-[#081926] border border-slate-200 dark:border-white/15 rounded-t-3xl sm:rounded-3xl shadow-2xl max-h-[82vh] flex flex-col overflow-hidden"
+                  >
+                    <div className="w-10 h-1.5 bg-slate-300 dark:bg-slate-700 rounded-full mx-auto mt-3 sm:hidden" />
+                    <div className="flex items-center justify-between px-5 py-4 border-b border-slate-200 dark:border-white/10">
+                      <div>
+                        <h4 className="text-base font-black text-slate-900 dark:text-white">
+                          Select Dhikr &amp; Supplication
+                        </h4>
+                        <p className="text-xs text-slate-500 dark:text-slate-400">
+                          Tap to switch or recite aloud with Voice Counting
+                        </p>
+                      </div>
+                      <div className="flex items-center gap-2">
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setIsDhikrPickerOpen(false);
+                            setIsAddCustomOpen(true);
+                          }}
+                          className="min-h-[36px] px-3 rounded-xl bg-emerald-600 text-white text-xs font-bold flex items-center gap-1 cursor-pointer"
+                        >
+                          <Plus size={14} />
+                          <span>Add Custom</span>
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => setIsDhikrPickerOpen(false)}
+                          className="min-h-[36px] min-w-[36px] rounded-xl flex items-center justify-center text-slate-500 hover:bg-slate-100 dark:hover:bg-white/10 cursor-pointer"
+                        >
+                          <X size={18} />
+                        </button>
+                      </div>
+                    </div>
+
+                    <div className="overflow-y-auto p-3 sm:p-4 space-y-2">
+                      {supplications.map((supp) => {
+                        const isSelected = selectedSupplication?.id === supp.id;
+                        return (
+                          <div
+                            key={supp.id}
+                            onClick={() => {
+                              setSelectedSupplication(supp);
+                              setIsDhikrPickerOpen(false);
+                            }}
+                            role="button"
+                            tabIndex={0}
+                            onKeyDown={(e) => {
+                              if (e.key === 'Enter' || e.key === ' ') {
+                                e.preventDefault();
+                                setSelectedSupplication(supp);
+                                setIsDhikrPickerOpen(false);
+                              }
+                            }}
+                            className={`w-full p-3.5 rounded-2xl border flex items-center justify-between gap-3 cursor-pointer transition-colors ${
+                              isSelected
+                                ? 'bg-emerald-50 dark:bg-emerald-500/15 border-emerald-600 dark:border-emerald-400'
+                                : 'bg-slate-50/70 dark:bg-white/5 border-slate-200 dark:border-white/10 hover:border-emerald-500/50'
+                            }`}
+                          >
+                            <div className="min-w-0 flex-1">
+                              <div className="flex items-center gap-2">
+                                <p className="text-sm font-bold text-slate-900 dark:text-white truncate">
+                                  {supp.name}
+                                </p>
+                                {supp.isCustom && (
+                                  <span className="text-[10px] font-bold text-emerald-700 dark:text-emerald-400">
+                                    • Custom
+                                  </span>
+                                )}
+                              </div>
+                              <p className="text-xs text-slate-500 dark:text-slate-400 truncate mt-0.5">
+                                {supp.meaning}
+                              </p>
+                            </div>
+
+                            <div className="flex items-center gap-2 shrink-0">
+                              <p className="text-base font-arabic font-bold text-emerald-700 dark:text-amber-200">
+                                {supp.arabic}
+                              </p>
+                              {isSelected && (
+                                <Check size={16} className="text-emerald-600 dark:text-emerald-400" />
+                              )}
+                              {supp.isCustom && (
+                                <button
+                                  type="button"
+                                  onClick={(e) => handleDeleteCustomSupplication(e, supp.id)}
+                                  className="min-h-[32px] min-w-[32px] rounded-lg flex items-center justify-center text-rose-500 hover:bg-rose-500/10 cursor-pointer"
+                                  title="Delete custom supplication"
+                                >
+                                  <Trash2 size={14} />
+                                </button>
+                              )}
+                            </div>
+                          </div>
+                        );
+                      })}
+                    </div>
+                  </div>
+                </div>
+              )}
+
+              {/* Add Custom Supplication Modal */}
+              <AddCustomSupplicationModal
+                isOpen={isAddCustomOpen}
+                onClose={() => setIsAddCustomOpen(false)}
+                onAdded={handleCustomSupplicationAdded}
+              />
             </motion.div>
           )}
 

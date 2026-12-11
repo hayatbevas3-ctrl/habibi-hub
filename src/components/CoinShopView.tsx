@@ -31,6 +31,14 @@ import {
   firdausCharityService,
   FirdausCharityCampaign,
 } from '../services/firdausCharityService';
+import {
+  PLAY_COIN_SKUS,
+  PlayProductInfo,
+  fetchPlayProducts,
+  shouldUseGooglePlayBilling,
+  purchasePlayCoins,
+  claimPlayCoinCredit,
+} from '../services/googlePlayBillingService';
 
 interface CoinShopViewProps {
   currentUser?: any;
@@ -194,6 +202,19 @@ export default function CoinShopView({
   const [customCoinsInput, setCustomCoinsInput] = useState<string>('');
   const [busyId, setBusyId] = useState<string | null>(null);
   const [notice, setNotice] = useState<{ text: string; tone: 'ok' | 'err' } | null>(null);
+  const usePlayBilling = shouldUseGooglePlayBilling();
+  const [playPrices, setPlayPrices] = useState<Record<string, PlayProductInfo>>({});
+
+  useEffect(() => {
+    if (!usePlayBilling) return;
+    let active = true;
+    void fetchPlayProducts().then((map) => {
+      if (active) setPlayPrices(map);
+    });
+    return () => {
+      active = false;
+    };
+  }, [usePlayBilling]);
 
   useEffect(() => {
     if (currentHasanat > 0) setLocalHasanat(currentHasanat);
@@ -537,6 +558,36 @@ export default function CoinShopView({
   const handleCreditBundle = async (bundle: (typeof COIN_BUNDLES)[0]) => {
     setBusyId(bundle.id);
     try {
+      if (usePlayBilling) {
+        const outcome = await purchasePlayCoins(bundle.id, currentUser);
+        if (!outcome.success) {
+          if (!outcome.cancelled) {
+            setNotice({
+              text: outcome.message || 'Google Play purchase could not be verified.',
+              tone: 'err',
+            });
+            window.setTimeout(() => setNotice(null), 4500);
+          }
+          return;
+        }
+        const granted = Number(outcome.coinsGranted) || 0;
+        if (granted > 0 && !outcome.alreadyProcessed) {
+          if (claimPlayCoinCredit(outcome.creditKey)) {
+            const nextCoins = addStoredCoins(granted, currentUser);
+            setCoinsBalance(nextCoins);
+          } else {
+            setCoinsBalance(getStoredCoins());
+          }
+          pushLedger({
+            title: `Google Play: ${bundle.title}`,
+            deltaLabel: `+${granted.toLocaleString()} Coins`,
+            tone: 'gain',
+          });
+        }
+        showToast(outcome.message || `Verified +${granted.toLocaleString()} Noor Coins via Google Play.`);
+        return;
+      }
+
       const total = bundle.coins + bundle.bonus;
       const nextCoins = addStoredCoins(total, currentUser);
       setCoinsBalance(nextCoins);
@@ -929,15 +980,16 @@ export default function CoinShopView({
                 </div>
                 <div className="pt-3 border-t border-white/10 flex items-center justify-between gap-2">
                   <span className="text-sm font-black text-white font-mono tabular-nums">
-                    ${b.usdPrice.toFixed(2)}
+                    {(usePlayBilling && playPrices[PLAY_COIN_SKUS[b.id]]?.formattedPrice) ||
+                      `$${b.usdPrice.toFixed(2)}`}
                   </span>
                   <button
                     type="button"
                     disabled={busyId === b.id}
                     onClick={() => void handleCreditBundle(b)}
-                    className="min-h-[40px] px-4 py-2 rounded-xl bg-amber-500 hover:bg-amber-400 text-slate-950 font-black text-xs uppercase tracking-wider cursor-pointer"
+                    className="min-h-[40px] px-4 py-2 rounded-xl bg-amber-500 hover:bg-amber-400 text-slate-950 font-black text-xs uppercase tracking-wider cursor-pointer disabled:opacity-60"
                   >
-                    Claim Pack
+                    {busyId === b.id ? 'Processing...' : usePlayBilling ? 'Buy via Play' : 'Claim Pack'}
                   </button>
                 </div>
               </div>

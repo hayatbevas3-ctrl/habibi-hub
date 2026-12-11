@@ -41,6 +41,14 @@ export const ThemeIcons = {
       <path d="M16 10V16.2L20 18.8" stroke="var(--color-brand-depth)" strokeWidth="2.3" strokeLinecap="round" strokeLinejoin="round" />
     </svg>
   ),
+  HallOfFame: () => (
+    <svg viewBox="0 0 32 32" className="w-7 h-7 sm:w-8 sm:h-8" fill="none">
+      <path d="M10 6.5H22V13C22 16.5 19.3 19.2 16 19.2C12.7 19.2 10 16.5 10 13V6.5Z" fill="currentColor" />
+      <path d="M10 8.5H6.8C6.8 12.1 8.1 14.3 10.6 14.8M22 8.5H25.2C25.2 12.1 23.9 14.3 21.4 14.8" stroke="currentColor" strokeWidth="2.1" strokeLinecap="round" strokeLinejoin="round" />
+      <path d="M16 19.2V23.4M12 25.5H20M13.5 23.4H18.5" stroke="currentColor" strokeWidth="2.2" strokeLinecap="round" />
+      <path d="M16 9.6L16.9 11.4L18.9 11.7L17.45 13.1L17.8 15.1L16 14.15L14.2 15.1L14.55 13.1L13.1 11.7L15.1 11.4L16 9.6Z" fill="var(--color-brand-depth)" />
+    </svg>
+  ),
   Qibla: () => (
     <svg viewBox="0 0 32 32" className="w-7 h-7 sm:w-8 sm:h-8" fill="none">
       <circle cx="16" cy="17" r="9.5" stroke="currentColor" strokeWidth="2" />
@@ -270,6 +278,8 @@ export function renderMedallionIconById(id: string): React.ReactNode {
     case 'chat': return <ThemeIcons.NoorTalk />;
     case 'companion': return <ThemeIcons.HabibiAI />;
     case 'market': return <ThemeIcons.HalalMarket />;
+    case 'leaderboard':
+    case 'hall_of_fame': return <ThemeIcons.HallOfFame />;
     case 'immerse': return <ThemeIcons.Immersion />;
     case 'memorise': return <ThemeIcons.AliyahMemorise />;
     case 'games': return <ThemeIcons.IlmGames />;

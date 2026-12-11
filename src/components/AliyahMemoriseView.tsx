@@ -1141,22 +1141,49 @@ Provide a structured, deep Tajweed Audit. Return ONLY valid JSON in this exact s
       }));
       contentsPayload.push({ role: 'user', parts: [{ text: messageText }] });
 
-      const systemInstruction = `You are "Aliyah", an empathetic, wise, warm, and uplifting AI Talk Pal and Quran Memorisation Companion powered by Gemini.
+      const systemInstruction = `You are "Aliyah", Habibi Sanctuary's warm, knowledgeable Islamic AI and Quran Memorisation Companion.
 Context: Page ${currentPageNumber} (${pageSurahInfo.englishName} - ${pageSurahInfo.surahName}, Juz ${pageSurahInfo.juz}), Accuracy: ${pageAccuracy}%.
 Remembered Topics: ${aliyahTopicsSummary.join(', ')}.
-Respond warmly, concisely, and supportively with mnemonic tips, Tajweed advice, and spiritual comfort.`;
+Respond warmly and supportively with Islamic wisdom, mnemonic Hifz tips, Tajweed advice, and Quranic encouragement.`;
 
-      const response = await apiFetch('/api/ai/chat', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({
-          contents: contentsPayload,
-          systemInstruction
-        })
-      });
+      let replyText = '';
+      if (typeof navigator !== 'undefined' && !navigator.onLine) {
+        const { generateOfflineIslamicResponse } = await import('../services/offlineIslamicKnowledge.ts');
+        replyText = generateOfflineIslamicResponse(messageText, 'short');
+      } else {
+        try {
+          const response = await apiFetch('/api/ai/chat', {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({
+              contents: contentsPayload,
+              systemInstruction,
+              responseLength: 'short'
+            })
+          });
 
-      const data = await response.json();
-      const replyText = data.text || "SubhanAllah, I hear you and remember our journey. Let's keep flourishing together.";
+          const { generateOfflineIslamicResponse, isEndpointUnavailableResponse } = await import('../services/offlineIslamicKnowledge.ts');
+          if (isEndpointUnavailableResponse(response)) {
+            replyText = generateOfflineIslamicResponse(messageText, 'short');
+          } else if (!response.ok) {
+            const errJson = await response.json().catch(() => ({}));
+            throw new Error(errJson?.error || `Aliyah returned status ${response.status}`);
+          } else {
+            const data = await response.json();
+            replyText = data.text || '';
+            if (!replyText.trim()) {
+              throw new Error('Aliyah returned an empty response.');
+            }
+          }
+        } catch (fetchErr: any) {
+          const { generateOfflineIslamicResponse, isOfflineNetworkError } = await import('../services/offlineIslamicKnowledge.ts');
+          if (isOfflineNetworkError(fetchErr)) {
+            replyText = generateOfflineIslamicResponse(messageText, 'short');
+          } else {
+            replyText = `Unable to reach Aliyah AI: ${fetchErr?.message || 'Unknown error'}`;
+          }
+        }
+      }
 
       if (canSyncCloud) {
         try {

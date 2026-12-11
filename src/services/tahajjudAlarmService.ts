@@ -43,6 +43,7 @@ class TahajjudAlarmManager {
   private customAudioEl: HTMLAudioElement | null = null;
   private isRinging: boolean = false;
   private ringInterval: any = null;
+  private autoDismissTimer: any = null;
   private listeners: Set<(ringing: boolean, info?: any) => void> = new Set();
   private checkInterval: any = null;
   private lastTriggeredDateStr: string = '';
@@ -51,6 +52,9 @@ class TahajjudAlarmManager {
   private snoozeMinutes: number = 0;
 
   constructor() {
+    try {
+      this.lastTriggeredDateStr = localStorage.getItem('sanctuary_tahajjud_last_triggered') || '';
+    } catch {}
     this.startBackgroundMonitor();
   }
 
@@ -67,7 +71,17 @@ class TahajjudAlarmManager {
   public saveSettings(settings: Partial<TahajjudAlarmSettings>) {
     const current = this.getSettings();
     const updated = { ...current, ...settings };
-    localStorage.setItem(STORAGE_KEY, JSON.stringify(updated));
+    try {
+      localStorage.setItem(STORAGE_KEY, JSON.stringify(updated));
+    } catch {}
+    if (typeof window !== 'undefined') {
+      window.dispatchEvent(new CustomEvent('tahajjud_settings_updated', { detail: updated }));
+    }
+    const stored = this.getStoredPrayerTimes();
+    const timings: Record<string, string> = {};
+    if (stored.Maghrib) timings.Maghrib = stored.Maghrib;
+    if (stored.Fajr) timings.Fajr = stored.Fajr;
+    void notificationService.scheduleTahajjudNotifications(timings);
     return updated;
   }
 
@@ -275,22 +289,33 @@ class TahajjudAlarmManager {
     this.isRinging = true;
 
     const settings = this.getSettings();
-    
-    // Play initial chime
+    const pulseVibrate = () => {
+      try {
+        if (typeof navigator !== 'undefined' && typeof navigator.vibrate === 'function') {
+          navigator.vibrate([350, 150, 350]);
+        }
+      } catch {}
+    };
+
+    // Play initial chime and gentle vibration
     this.playAlarmChime(settings.sound, settings.volume);
+    pulseVibrate();
 
     // Repeat chime every 3.5 seconds
     if (this.ringInterval) clearInterval(this.ringInterval);
     this.ringInterval = setInterval(() => {
       if (!this.isRinging) {
         clearInterval(this.ringInterval);
+        this.ringInterval = null;
         return;
       }
       this.playAlarmChime(settings.sound, settings.volume);
+      pulseVibrate();
     }, 3500);
 
     // Auto-dismiss after set minutes
-    setTimeout(() => {
+    if (this.autoDismissTimer) clearTimeout(this.autoDismissTimer);
+    this.autoDismissTimer = setTimeout(() => {
       this.stopAlarm();
     }, (settings.autoDismissMinutes || 5) * 60 * 1000);
 
@@ -298,7 +323,7 @@ class TahajjudAlarmManager {
   }
 
   /**
-   * Stop / Dismiss the ringing alarm
+   * Stop / Dismiss the ringing alarm (including Android native foreground alarm service)
    */
   public stopAlarm() {
     this.isRinging = false;
@@ -306,12 +331,21 @@ class TahajjudAlarmManager {
       clearInterval(this.ringInterval);
       this.ringInterval = null;
     }
+    if (this.autoDismissTimer) {
+      clearTimeout(this.autoDismissTimer);
+      this.autoDismissTimer = null;
+    }
     if (this.customAudioEl) {
       try {
         this.customAudioEl.pause();
         this.customAudioEl.currentTime = 0;
       } catch {}
     }
+    try {
+      if (typeof navigator !== 'undefined' && typeof navigator.vibrate === 'function') {
+        navigator.vibrate(0);
+      }
+    } catch {}
     NativeAudioBridge.stopUrlNative();
     if (this.audioCtx && this.audioCtx.state === 'running') {
       try {
@@ -322,17 +356,20 @@ class TahajjudAlarmManager {
   }
 
   /**
-   * Defer wake-up alarm by 5 or 10 minutes (Snooze)
+   * Defer wake-up alarm by 5 or 10 minutes (works even if phone locks or closes)
    */
   public snooze(minutes: 5 | 10 = 10) {
     this.stopAlarm();
     if (this.snoozeTimer) {
       clearTimeout(this.snoozeTimer);
     }
-    
+
     this.snoozeMinutes = minutes;
     const targetMs = Date.now() + minutes * 60 * 1000;
     this.snoozeUntil = new Date(targetMs);
+
+    // Schedule OS-level / Service Worker background snooze so lock screen still rings
+    void notificationService.scheduleTahajjudSnooze(minutes);
 
     this.snoozeTimer = setTimeout(() => {
       this.snoozeUntil = null;
@@ -346,13 +383,13 @@ class TahajjudAlarmManager {
     }, minutes * 60 * 1000);
 
     // Broadcast snooze event
-    window.dispatchEvent(new CustomEvent('tahajjud_snoozed', { 
-      detail: { minutes, snoozeUntil: this.snoozeUntil } 
+    window.dispatchEvent(new CustomEvent('tahajjud_snoozed', {
+      detail: { minutes, snoozeUntil: this.snoozeUntil }
     }));
   }
 
   /**
-   * Cancel any active snooze
+   * Cancel any active snooze (including native Android scheduled snooze alarm)
    */
   public cancelSnooze() {
     if (this.snoozeTimer) {
@@ -361,6 +398,10 @@ class TahajjudAlarmManager {
     }
     this.snoozeUntil = null;
     this.snoozeMinutes = 0;
+    if (Capacitor.isNativePlatform()) {
+      NativeAudioBridge.cancelNativeAlarmsByPrefix('tahajjud-snooze-');
+      void LocalNotifications.cancel({ notifications: [{ id: 4049 }] }).catch(() => {});
+    }
     window.dispatchEvent(new CustomEvent('tahajjud_snooze_cancelled'));
   }
 
@@ -459,19 +500,24 @@ class TahajjudAlarmManager {
       const deltaMs = now.getTime() - targetDate.getTime();
       if (deltaMs >= -15 * 1000 && deltaMs <= 120 * 1000) {
         this.lastTriggeredDateStr = targetDayKey;
+        try {
+          localStorage.setItem('sanctuary_tahajjud_last_triggered', targetDayKey);
+        } catch {}
         this.triggerAlarm({
           timeStr: displayTime,
           label,
           message: "The Lord descends to the lowest heaven in the last third of the night. Stand in Qiyam Al-Layl."
         });
 
-        // Trigger system notification
-        notificationService.notify(
-          `🌌 Tahajjud Alarm • ${displayTime}`,
-          "The blessed hours of Qiyam Al-Layl are here. Answer the call to private devotion.",
-          'tahajjud',
-          '/resources?tab=adhkar'
-        );
+        // Trigger web/in-app notification (on Android native, AlarmManager handles the OS alarm alert)
+        if (!Capacitor.isNativePlatform() || !NativeAudioBridge.isAndroidNative()) {
+          notificationService.notify(
+            `🌌 Tahajjud Alarm • ${displayTime}`,
+            "The blessed hours of Qiyam Al-Layl are here. Answer the call to private devotion.",
+            'tahajjud',
+            `/?tahajjud=ringing&time=${encodeURIComponent(displayTime)}#/resources?resId=adhkar&category=sleep`
+          );
+        }
       }
     }, 20000);
   }

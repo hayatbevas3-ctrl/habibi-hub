@@ -52,10 +52,10 @@ export default function TahajjudAlarmModal({
     TahajjudAlarmService.stopAlarm();
     TahajjudAlarmService.cancelSnooze();
     if (addHasanat && !hasClaimedHasanat) {
-      addHasanat(5);
+      addHasanat(35);
       setHasClaimedHasanat(true);
       window.dispatchEvent(new CustomEvent('hasanat_earned_popup', { 
-        detail: { amount: 35, reason: "Answered Tahajjud Vigil! +5 Hasanat!" } 
+        detail: { amount: 35, reason: "Answered Tahajjud Vigil! +35 Hasanat!" } 
       }));
     }
     onClose();
@@ -113,7 +113,7 @@ export default function TahajjudAlarmModal({
           <div className="space-y-2">
             <div className="inline-flex items-center gap-2 px-3.5 py-1 rounded-full bg-purple-500/20 border border-purple-500/30 text-purple-300 text-[10px] font-black uppercase tracking-widest">
               <Sparkles size={12} className="text-amber-400" />
-              <span>Last 1/3 of the Night Vigil • Alarm Ringing</span>
+              <span>{alarmInfo?.label || 'Last 1/3 of the Night Vigil'}{alarmInfo?.timeStr ? ` • ${alarmInfo.timeStr}` : ' • Alarm Ringing'}</span>
             </div>
 
             <h3 className="text-2xl sm:text-3xl font-black text-white tracking-tight uppercase">

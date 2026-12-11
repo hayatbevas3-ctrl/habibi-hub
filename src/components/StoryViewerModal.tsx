@@ -22,6 +22,7 @@ import {
 import { UserStory, StoryComment } from '../types.ts';
 import { AdminConfigService } from '../services/adminConfigService.ts';
 import { auth, onAuthStateChanged } from '../lib/sanctuaryAuth.ts';
+import { formatStoryTimeRemaining, isStoryExpired } from '../lib/storyExpiry.ts';
 
 const playHapticAudio = (type: 'like' | 'publish' | 'swipe' | 'send') => {
   try {
@@ -128,6 +129,8 @@ export const StoryViewerModal: React.FC<StoryViewerModalProps> = ({
   const elapsedBeforePauseRef = useRef<number>(0);
   const recordedStoryViewRef = useRef<Set<string>>(new Set());
 
+  const [clockNow, setClockNow] = useState<number>(() => Date.now());
+
   // Initialize and track seen stories
   useEffect(() => {
     if (isOpen && stories.length > 0) {
@@ -139,7 +142,35 @@ export const StoryViewerModal: React.FC<StoryViewerModalProps> = ({
     }
   }, [isOpen, initialIndex, stories]);
 
+  useEffect(() => {
+    if (!isOpen) return;
+    setClockNow(Date.now());
+    const timer = window.setInterval(() => setClockNow(Date.now()), 30_000);
+    return () => window.clearInterval(timer);
+  }, [isOpen]);
+
   const currentStory: UserStory | undefined = stories[currentIndex];
+
+  useEffect(() => {
+    if (!isOpen) return;
+    if (!currentStory) {
+      onClose();
+      return;
+    }
+    if (isStoryExpired(currentStory, clockNow)) {
+      const nextValidIndex = stories.findIndex(
+        (story, idx) => idx > currentIndex && !isStoryExpired(story, clockNow)
+      );
+      if (nextValidIndex !== -1) {
+        setCurrentIndex(nextValidIndex);
+        setProgress(0);
+        elapsedBeforePauseRef.current = 0;
+        startTimeRef.current = Date.now();
+      } else {
+        onClose();
+      }
+    }
+  }, [isOpen, currentStory, currentIndex, stories, clockNow, onClose]);
 
   // Real-time Firestore + REST sync for comments sub-collection: /stories/{storyId}/comments
   useEffect(() => {
@@ -658,8 +689,12 @@ export const StoryViewerModal: React.FC<StoryViewerModalProps> = ({
                       </span>
                     )}
                   </div>
-                  <div className="flex items-center gap-2 text-[11px] text-slate-300 tabular-nums">
+                  <div className="flex items-center gap-2 text-[11px] text-slate-300 tabular-nums flex-wrap">
                     <span>{currentStory.timeDisplay || 'Recently'}</span>
+                    <span aria-hidden="true">·</span>
+                    <span className="text-slate-200/90" title="Stories automatically delete after 24 hours">
+                      {formatStoryTimeRemaining(currentStory, clockNow)}
+                    </span>
                     <span aria-hidden="true">·</span>
                     <span className="text-amber-300 font-bold">{currentStory.category || 'Reflection'}</span>
                     <span aria-hidden="true">·</span>

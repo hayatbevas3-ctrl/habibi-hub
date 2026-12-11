@@ -1,0 +1,40 @@
+package com.habibisanctuary.app;
+
+import android.app.AlarmManager;
+import android.content.BroadcastReceiver;
+import android.content.Context;
+import android.content.Intent;
+import android.os.Build;
+
+public class SanctuaryBootReceiver extends BroadcastReceiver {
+    @Override
+    public void onReceive(Context context, Intent intent) {
+        if (context == null || intent == null) return;
+        String action = intent.getAction();
+        boolean isExactAlarmStateChanged =
+            Build.VERSION.SDK_INT >= Build.VERSION_CODES.S &&
+            AlarmManager.ACTION_SCHEDULE_EXACT_ALARM_PERMISSION_STATE_CHANGED.equals(action);
+
+        if (
+            Intent.ACTION_BOOT_COMPLETED.equals(action) ||
+            Intent.ACTION_LOCKED_BOOT_COMPLETED.equals(action) ||
+            Intent.ACTION_MY_PACKAGE_REPLACED.equals(action) ||
+            Intent.ACTION_TIME_CHANGED.equals(action) ||
+            Intent.ACTION_TIMEZONE_CHANGED.equals(action) ||
+            "android.intent.action.QUICKBOOT_POWERON".equals(action) ||
+            "com.htc.intent.action.QUICKBOOT_POWERON".equals(action) ||
+            isExactAlarmStateChanged
+        ) {
+            try {
+                SanctuaryAlarmReceiver.rescheduleSavedAlarms(context);
+            } catch (IllegalStateException ignored) {
+                // Device is still in direct-boot locked state; BOOT_COMPLETED will reschedule right after unlock.
+            } catch (Exception ignored) {}
+            try {
+                SanctuaryPushSyncReceiver.scheduleNext(context, 15_000L);
+            } catch (IllegalStateException ignored) {
+                // Wait until device is unlocked on direct boot.
+            } catch (Exception ignored) {}
+        }
+    }
+}

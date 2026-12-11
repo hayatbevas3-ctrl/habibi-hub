@@ -282,8 +282,8 @@ export default function KhatamJourneyView({
     setActiveVideo(null);
   };
 
-  // Subscribe to real-time broadcast videos and announcements from Firestore
-  // Never auto-select or auto-play a video until the user explicitly presses one.
+  // Subscribe to real-time broadcast videos and announcements from Firestore & REST/SSE
+  // Never auto-select or auto-play a video unless the user opens a video notification deep link.
   useEffect(() => {
     const unsubVideos = YoutubeBroadcastService.subscribeToVideos((list) => {
       setVideos(list);
@@ -296,6 +296,72 @@ export default function KhatamJourneyView({
       unsubAnnouncements();
     };
   }, []);
+
+  const handledDeepLinkKeyRef = useRef<string>('');
+  const [deepLinkTarget, setDeepLinkTarget] = useState<{ videoId?: string; mediaUrl?: string; key: string } | null>(null);
+
+  useEffect(() => {
+    const extractDeepLinkFromLocation = () => {
+      try {
+        const hash = window.location.hash || '';
+        const hashQueryIdx = hash.indexOf('?');
+        const hashParams = new URLSearchParams(hashQueryIdx >= 0 ? hash.slice(hashQueryIdx + 1) : '');
+        const searchParams = new URLSearchParams(window.location.search || '');
+        const vid = hashParams.get('video') || searchParams.get('video') || undefined;
+        const mUrl = hashParams.get('mediaUrl') || searchParams.get('mediaUrl') || undefined;
+        if (vid || mUrl) {
+          const key = `${vid || ''}|${mUrl || ''}`;
+          if (handledDeepLinkKeyRef.current !== key) {
+            setDeepLinkTarget({ videoId: vid, mediaUrl: mUrl, key });
+          }
+        }
+      } catch {}
+    };
+
+    extractDeepLinkFromLocation();
+
+    const handleDeepLinkEvent = (ev: Event) => {
+      const detail = (ev as CustomEvent)?.detail;
+      if (!detail || (detail.target && detail.target !== 'khatam')) return;
+      const vid = detail.videoId || undefined;
+      const mUrl = detail.mediaUrl || undefined;
+      if (vid || mUrl) {
+        const key = `${vid || ''}|${mUrl || ''}|ev`;
+        handledDeepLinkKeyRef.current = '';
+        setDeepLinkTarget({ videoId: vid, mediaUrl: mUrl, key });
+      }
+    };
+
+    window.addEventListener('hashchange', extractDeepLinkFromLocation);
+    window.addEventListener('popstate', extractDeepLinkFromLocation);
+    window.addEventListener('sanctuary_deep_link', handleDeepLinkEvent);
+    return () => {
+      window.removeEventListener('hashchange', extractDeepLinkFromLocation);
+      window.removeEventListener('popstate', extractDeepLinkFromLocation);
+      window.removeEventListener('sanctuary_deep_link', handleDeepLinkEvent);
+    };
+  }, []);
+
+  useEffect(() => {
+    if (!deepLinkTarget || videos.length === 0) return;
+    if (handledDeepLinkKeyRef.current === deepLinkTarget.key) return;
+
+    const match = videos.find((v) => {
+      if (deepLinkTarget.videoId) {
+        if (v.id === deepLinkTarget.videoId || v.youtubeId === deepLinkTarget.videoId) return true;
+        if (`yt_${v.youtubeId}` === deepLinkTarget.videoId) return true;
+      }
+      if (deepLinkTarget.mediaUrl && v.url === deepLinkTarget.mediaUrl) return true;
+      return false;
+    });
+
+    if (match) {
+      handledDeepLinkKeyRef.current = deepLinkTarget.key;
+      setActiveTab('videos');
+      setActiveVideo(match);
+      setDeepLinkTarget(null);
+    }
+  }, [deepLinkTarget, videos]);
 
   const showToast = (msg: string) => {
     setClaimToast(msg);

@@ -1,8 +1,9 @@
 import { useState, useEffect, useRef } from 'react';
 import { useNavigate } from 'react-router-dom';
-import { Moon, Sun, Globe, Bell, Shield, Info, Database, LogOut, ArrowRight, ChevronRight, Sparkles, MessageSquare, RefreshCw, CheckCircle2, AlertCircle, Zap, Waves, Tent, Trash2, WifiOff, Compass, Heart, Flame, Palette, Sliders, Type, BookOpen, Volume2, VolumeX, CloudRain, Wind, Radio, Play, Pause, Music, Mic, Smartphone } from 'lucide-react';
+import { Moon, Sun, Globe, Bell, Shield, Info, Database, LogOut, ArrowRight, ChevronRight, Sparkles, MessageSquare, RefreshCw, CheckCircle2, AlertCircle, Zap, Waves, Tent, Trash2, WifiOff, Compass, Heart, Flame, Palette, Sliders, Type, BookOpen, Volume2, VolumeX, CloudRain, Wind, Radio, Play, Pause, Music, Mic, Smartphone, Calendar, Trophy } from 'lucide-react';
 import { LANGUAGES } from '../constants.ts';
 import { notificationService } from '../services/notificationService';
+import { getUpcomingWhiteDays, getUpcomingSpecialIslamicDays } from '../services/islamicScheduleService';
 import { offlineService, SyncProgress } from '../services/offlineService';
 import { CURATED_THEMES, ThemeService, FONT_STYLE_PRESETS, ARABIC_FONT_OPTIONS, FONT_SIZE_OPTIONS } from '../services/themeService';
 import { DuaAudioService, DUA_RECITERS, DUA_AMBIENT_SOUNDS, DuaReciter, DuaAmbientSound } from '../services/duaAudioService';
@@ -303,21 +304,58 @@ export default function SettingsView({ theme, setTheme, darkMode, setDarkMode, o
   });
 
   const [whiteDaysSettings, setWhiteDaysSettings] = useState(() => {
-    const saved = localStorage.getItem('whitedays-reminder-settings');
-    return saved ? JSON.parse(saved) : { enabled: true, eveningBefore: true, suhoorMorning: true };
+    try {
+      const saved = localStorage.getItem('whitedays-reminder-settings');
+      return saved
+        ? { enabled: true, advanceAlerts: true, threeDaysEarly: true, eveningBefore: true, suhoorMorning: true, ...JSON.parse(saved) }
+        : { enabled: true, advanceAlerts: true, threeDaysEarly: true, eveningBefore: true, suhoorMorning: true };
+    } catch {
+      return { enabled: true, advanceAlerts: true, threeDaysEarly: true, eveningBefore: true, suhoorMorning: true };
+    }
   });
 
+  const [islamicDaysSettings, setIslamicDaysSettings] = useState(() => {
+    try {
+      const saved = localStorage.getItem('islamic-days-reminder-settings');
+      return saved
+        ? { enabled: true, eveBefore: true, morningOf: true, suhoorFasting: true, ...JSON.parse(saved) }
+        : { enabled: true, eveBefore: true, morningOf: true, suhoorFasting: true };
+    } catch {
+      return { enabled: true, eveBefore: true, morningOf: true, suhoorFasting: true };
+    }
+  });
+
+  const nextWhiteDay = getUpcomingWhiteDays().nextUpcomingDay;
+  const nextSpecialIslamicDay = getUpcomingSpecialIslamicDays(4)[0] || null;
+
   const toggleTahajjudSetting = (enabled: boolean) => {
-    const updated = { ...tahajjudSettings, enabled };
+    let latest: Record<string, any> = tahajjudSettings;
+    try {
+      const saved = localStorage.getItem('tahajjud-reminder-settings');
+      if (saved) latest = { ...latest, ...JSON.parse(saved) };
+    } catch {}
+    const updated = { ...latest, enabled };
     setTahajjudSettings(updated);
     localStorage.setItem('tahajjud-reminder-settings', JSON.stringify(updated));
+    if (enabled) {
+      void notificationService.requestPermission();
+    }
+    void notificationService.scheduleTahajjudNotifications({});
+    window.dispatchEvent(new CustomEvent('tahajjud_settings_updated', { detail: updated }));
     window.dispatchEvent(new CustomEvent('prayer_times_updated'));
   };
 
   const setTahajjudOffsetSetting = (offset: string) => {
-    const updated = { ...tahajjudSettings, offset };
+    let latest: Record<string, any> = tahajjudSettings;
+    try {
+      const saved = localStorage.getItem('tahajjud-reminder-settings');
+      if (saved) latest = { ...latest, ...JSON.parse(saved) };
+    } catch {}
+    const updated = { ...latest, offset };
     setTahajjudSettings(updated);
     localStorage.setItem('tahajjud-reminder-settings', JSON.stringify(updated));
+    void notificationService.scheduleTahajjudNotifications({});
+    window.dispatchEvent(new CustomEvent('tahajjud_settings_updated', { detail: updated }));
     window.dispatchEvent(new CustomEvent('prayer_times_updated'));
   };
 
@@ -325,8 +363,33 @@ export default function SettingsView({ theme, setTheme, darkMode, setDarkMode, o
     const updated = { ...whiteDaysSettings, enabled };
     setWhiteDaysSettings(updated);
     localStorage.setItem('whitedays-reminder-settings', JSON.stringify(updated));
+    if (enabled) {
+      void notificationService.requestPermission();
+    }
+    void notificationService.scheduleWhiteDaysNotifications();
     window.dispatchEvent(new CustomEvent('prayer_times_updated'));
   };
+
+  const toggleIslamicDaysSetting = (enabled: boolean) => {
+    const updated = { ...islamicDaysSettings, enabled };
+    setIslamicDaysSettings(updated);
+    localStorage.setItem('islamic-days-reminder-settings', JSON.stringify(updated));
+    if (enabled) {
+      void notificationService.requestPermission();
+    }
+    void notificationService.scheduleSpecialIslamicDaysNotifications();
+  };
+
+  useEffect(() => {
+    const syncTahajjud = () => {
+      try {
+        const saved = localStorage.getItem('tahajjud-reminder-settings');
+        if (saved) setTahajjudSettings(JSON.parse(saved));
+      } catch {}
+    };
+    window.addEventListener('tahajjud_settings_updated', syncTahajjud);
+    return () => window.removeEventListener('tahajjud_settings_updated', syncTahajjud);
+  }, []);
 
   // Daily Adhkar & Dua Reminders State
   const [adhkarReminders, setAdhkarReminders] = useState<{
@@ -1064,6 +1127,7 @@ export default function SettingsView({ theme, setTheme, darkMode, setDarkMode, o
                 const granted = await notificationService.requestPermission();
                 if (granted) {
                   notificationService.notify('Access Granted', 'Your sanctuary is now connected for background and lock-screen alerts.', 'system');
+                  void notificationService.syncAndroidBackgroundPush(undefined, true);
                   const readiness = await notificationService.getNativeBackgroundReadiness();
                   if (readiness.isNative && !readiness.exactAlarmsGranted) {
                     await notificationService.openExactAlarmSettings();
@@ -1072,7 +1136,7 @@ export default function SettingsView({ theme, setTheme, darkMode, setDarkMode, o
                     notificationService.requestBatteryOptimizationExemption();
                   }
                 } else {
-                  alert("Notifications are blocked. Please allow alerts in your device or browser settings.");
+                  notificationService.notify('Permission Blocked', 'Please allow notifications in your device or browser settings.', 'system');
                 }
               }}
               className="w-full md:w-auto bg-brand-primary text-brand-depth px-6 py-3 rounded-xl font-black text-xs uppercase tracking-widest hover:opacity-90 transition-all cursor-pointer min-h-[44px]"
@@ -1080,6 +1144,29 @@ export default function SettingsView({ theme, setTheme, darkMode, setDarkMode, o
               Grant Permission
             </button>
           </div>
+
+          {NativeAudioBridge.isAndroidNative() && (
+            <div className="py-4 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+              <div className="space-y-0.5">
+                <h4 className="text-sm font-bold text-white">Unrestricted Closed-App Delivery</h4>
+                <p className="text-xs text-slate-400">
+                  {NativeAudioBridge.isIgnoringBatteryOptimizations()
+                    ? 'Battery optimization is disabled for faster background & closed-app notifications.'
+                    : 'Allow unrestricted battery usage so prayer alarms, chat alerts, and Khatam videos arrive even when the app is closed.'}
+                </p>
+              </div>
+              <button
+                type="button"
+                onClick={() => {
+                  notificationService.requestBatteryOptimizationExemption();
+                  void notificationService.syncAndroidBackgroundPush(undefined, true);
+                }}
+                className="shrink-0 px-4 py-2 rounded-xl bg-white/10 hover:bg-white/15 border border-white/15 text-xs font-bold text-white transition cursor-pointer"
+              >
+                {NativeAudioBridge.isIgnoringBatteryOptimizations() ? 'Re-Sync Now' : 'Allow Unrestricted'}
+              </button>
+            </div>
+          )}
 
           {/* Prayer Notifications */}
           <div>
@@ -1192,19 +1279,44 @@ export default function SettingsView({ theme, setTheme, darkMode, setDarkMode, o
           </div>
 
           {/* White Days */}
-          <div className="flex items-center justify-between py-4">
-            <div className="flex items-center gap-4">
-              <Flame size={20} className="text-amber-400" />
-              <div>
+          <div className="flex items-center justify-between gap-4 py-4">
+            <div className="flex items-center gap-4 min-w-0">
+              <Flame size={20} className="text-amber-400 shrink-0" />
+              <div className="min-w-0">
                 <p className="font-bold text-slate-200">White Days (Ayyam al-Beed) Alarms</p>
-                <p className="text-xs text-slate-400">Sunnah fasting reminders on 13th, 14th, 15th</p>
+                <p className="text-xs text-slate-400">
+                  {nextWhiteDay
+                    ? `Active alarm-level fasting alerts (13th–15th) · Next: ${nextWhiteDay.hijriDay}th ${nextWhiteDay.hijriMonthName} (${nextWhiteDay.dateStr})`
+                    : 'Active alarm-level Sunnah fasting reminders on 13th, 14th, 15th'}
+                </p>
               </div>
             </div>
             <button
-              onClick={() => toggleWhiteDaysSetting(!whiteDaysSettings.enabled)}
-              className={`w-14 h-8 rounded-full transition-all relative cursor-pointer ${whiteDaysSettings.enabled ? 'bg-amber-500' : 'bg-slate-800'}`}
+              onClick={() => toggleWhiteDaysSetting(whiteDaysSettings.enabled === false)}
+              className={`w-14 h-8 shrink-0 rounded-full transition-all relative cursor-pointer ${whiteDaysSettings.enabled !== false ? 'bg-amber-500' : 'bg-slate-800'}`}
             >
-              <div className={`absolute top-1 w-6 h-6 bg-white rounded-full transition-all ${whiteDaysSettings.enabled ? 'left-7' : 'left-1'} shadow-md`} />
+              <div className={`absolute top-1 w-6 h-6 bg-white rounded-full transition-all ${whiteDaysSettings.enabled !== false ? 'left-7' : 'left-1'} shadow-md`} />
+            </button>
+          </div>
+
+          {/* Special Islamic Days of Each Month */}
+          <div className="flex items-center justify-between gap-4 py-4">
+            <div className="flex items-center gap-4 min-w-0">
+              <Calendar size={20} className="text-emerald-400 shrink-0" />
+              <div className="min-w-0">
+                <p className="font-bold text-slate-200">Special Islamic Days Reminders</p>
+                <p className="text-xs text-slate-400">
+                  {nextSpecialIslamicDay
+                    ? `All 12 Hijri months (eve, morning & Suhoor fasts) · Next: ${nextSpecialIslamicDay.title} (${nextSpecialIslamicDay.dateStr})`
+                    : 'Eve, morning & recommended fasting reminders across all 12 Hijri months'}
+                </p>
+              </div>
+            </div>
+            <button
+              onClick={() => toggleIslamicDaysSetting(islamicDaysSettings.enabled === false)}
+              className={`w-14 h-8 shrink-0 rounded-full transition-all relative cursor-pointer ${islamicDaysSettings.enabled !== false ? 'bg-emerald-500' : 'bg-slate-800'}`}
+            >
+              <div className={`absolute top-1 w-6 h-6 bg-white rounded-full transition-all ${islamicDaysSettings.enabled !== false ? 'left-7' : 'left-1'} shadow-md`} />
             </button>
           </div>
 
@@ -1611,6 +1723,29 @@ export default function SettingsView({ theme, setTheme, darkMode, setDarkMode, o
           </section>
         );
       })()}
+
+      {/* Hidden Hall of Fame Entry inside Diagnostics */}
+      <section className="space-y-3 pb-8 border-b border-white/10">
+        <h3 className="text-[11px] font-bold uppercase tracking-[0.25em] text-amber-400/80 flex items-center gap-2.5">
+          <Trophy size={14} /> Community Records
+        </h3>
+        <button
+          type="button"
+          onClick={() => navigate('/leaderboard')}
+          className="w-full flex items-center justify-between py-4 border-t border-white/10 hover:border-amber-400/40 transition-all group cursor-pointer"
+        >
+          <div className="flex items-center gap-4 text-left">
+            <div className="w-10 h-10 rounded-xl bg-amber-400/15 border border-amber-400/30 flex items-center justify-center text-amber-300 shrink-0">
+              <Trophy size={19} />
+            </div>
+            <div>
+              <p className="font-black text-slate-100 group-hover:text-amber-300 transition-colors">Hall of Fame</p>
+              <p className="text-xs text-slate-400">Open global Hasanat rankings &amp; Habibi King standings</p>
+            </div>
+          </div>
+          <ChevronRight size={18} className="text-slate-400 group-hover:text-amber-300 group-hover:translate-x-1 transition-all shrink-0" />
+        </button>
+      </section>
 
       {/* Logout Section */}
       <section className="space-y-3">

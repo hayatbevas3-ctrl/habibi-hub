@@ -50,6 +50,13 @@ export default function GlobalNavigationControls() {
   }, [location.pathname]);
 
   const isHome = location.pathname === '/home' || location.pathname === '/';
+  const hideFloatingDock =
+    location.pathname.startsWith('/chat') ||
+    location.pathname === '/seller-onboarding' ||
+    location.pathname === '/become-seller' ||
+    location.pathname.startsWith('/firdaus-manage') ||
+    location.pathname.startsWith('/firdaus-portal') ||
+    location.pathname.startsWith('/firdawus-manage');
 
   const handleGoBack = () => {
     // If we have history, go back; otherwise fallback to /home or /resources
@@ -81,7 +88,8 @@ export default function GlobalNavigationControls() {
     if (clean === 'quran') return 'The Noble Qur\'an';
     if (clean === 'resources') return 'The Conservatory';
     if (clean === 'bookmarks') return 'Sacred Bookmarks';
-    if (clean === 'leaderboard') return 'Ummah Leaderboard';
+    if (clean === 'leaderboard' || clean === 'hall-of-fame') return 'Hall of Fame';
+    if (clean === 'seller-onboarding' || clean === 'become-seller') return 'Seller Onboarding';
     if (clean === 'profile') return 'Pilgrim Profile';
     if (clean === 'settings') return 'Sanctuary Settings';
     if (clean === 'babynames' || clean === 'baby-names') return 'Islamic Baby Names';
@@ -97,7 +105,7 @@ export default function GlobalNavigationControls() {
     <>
       {/* 1. FLOATING QUICK RETURN DOCK (Bottom-Left on desktop & mobile, elevated above tab bar) */}
       <AnimatePresence>
-        {(!isHome || isScrolled) && (
+        {!hideFloatingDock && (!isHome || isScrolled) && (
           <motion.aside
             aria-label="Quick Page Navigation"
             initial={{ opacity: 0, y: 16 }}
@@ -147,7 +155,7 @@ export default function GlobalNavigationControls() {
 
       {/* 2. STICKY TOP MINI-BREADCRUMB BAR (When scrolled deeply into articles, verses, or long admin lists) */}
       <AnimatePresence>
-        {isScrolled && !isHome && (
+        {!hideFloatingDock && isScrolled && !isHome && (
           <motion.nav
             aria-label="Scrolled Navigation Bar"
             initial={{ opacity: 0, y: -16 }}

@@ -1,7 +1,7 @@
 import { CapacitorConfig } from '@capacitor/cli';
 
 const config: CapacitorConfig = {
-  appId: 'com.base6972dcae305936a313eddb67.app',
+  appId: 'com.habibisanctuary.app',
   appName: 'Habibi Sanctuary',
   webDir: 'dist',
   backgroundColor: '#0b0614',

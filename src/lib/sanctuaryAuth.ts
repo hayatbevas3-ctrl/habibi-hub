@@ -28,6 +28,7 @@ import {
   testConnection as testFirebaseConnection,
 } from './firebase.ts';
 import { NativeAudioBridge } from '../services/nativeAudioService.ts';
+import { apiFetch } from './api.ts';
 
 export type SanctuaryUser = FirebaseUser & {
   bio?: string;
@@ -70,7 +71,36 @@ export function mapFirebaseAuthError(err: any): string {
   if (code === 'auth/user-disabled') {
     return 'This account has been disabled. Please contact support.';
   }
+  if (code === 'auth/unauthorized-domain') {
+    const host = typeof window !== 'undefined' ? window.location.hostname : 'this domain';
+    return `Sign-in is not yet authorized for ${host}. Add ${host} in Firebase Console -> Authentication -> Settings -> Authorized domains (project gen-lang-client-0898633710).`;
+  }
+  if (code === 'auth/popup-blocked') {
+    return 'Your browser blocked the Google sign-in pop-up. Please allow pop-ups for this site and tap Sign in with Google again.';
+  }
+  if (code === 'auth/popup-closed-by-user' || code === 'auth/cancelled-popup-request') {
+    return 'Google sign-in was closed before finishing. Tap the button again to continue.';
+  }
   return err?.message || 'Authentication failed. Please try again.';
+}
+
+function isFreshFirebaseAccount(fbUser: FirebaseUser | null | undefined): boolean {
+  const createdMs = fbUser?.metadata?.creationTime ? new Date(fbUser.metadata.creationTime).getTime() : NaN;
+  const lastSignInMs = fbUser?.metadata?.lastSignInTime ? new Date(fbUser.metadata.lastSignInTime).getTime() : NaN;
+  if (!Number.isFinite(createdMs)) return false;
+  const recentlyCreated = Date.now() - createdMs <= 5 * 60 * 1000;
+  const firstSession = !Number.isFinite(lastSignInMs) || Math.abs(lastSignInMs - createdMs) <= 60 * 1000;
+  return recentlyCreated && firstSession;
+}
+
+function queueNewUserTourIfEligible(uid?: string): void {
+  if (!uid || typeof window === 'undefined') return;
+  try {
+    if (localStorage.getItem(`sanctuary_tour_completed_${uid}`) === 'true') return;
+    localStorage.setItem(`sanctuary_is_new_user_${uid}`, 'true');
+    localStorage.setItem(`sanctuary_tour_pending_${uid}`, 'true');
+    window.dispatchEvent(new CustomEvent('sanctuary_tour_ready', { detail: { uid } }));
+  } catch {}
 }
 
 export function getAuthProviderKind(user: FirebaseUser | null | undefined): 'google' | 'password' {
@@ -114,6 +144,7 @@ export async function provisionUserInFirestore(fbUser: FirebaseUser): Promise<{ 
   let isNewUser = false;
   if (!existingSnap.exists()) {
     isNewUser = true;
+    queueNewUserTourIfEligible(uid);
     await setDoc(userRef, {
       uid,
       displayName,
@@ -190,7 +221,9 @@ async function provisionUserInFirestoreSafe(fbUser: FirebaseUser): Promise<{ isN
         window.addEventListener('online', retryProvision, { once: true });
       }
     }
-    return { isNewUser: false };
+    const fresh = isFreshFirebaseAccount(fbUser);
+    if (fresh) queueNewUserTourIfEligible(fbUser.uid);
+    return { isNewUser: fresh };
   } finally {
     if (timeoutId) clearTimeout(timeoutId);
   }
@@ -204,6 +237,7 @@ export async function signUpWithEmail(
   const cleanEmail = email.trim();
   const cleanName = (displayName || '').trim() || cleanEmail.split('@')[0] || 'Sanctuary Pilgrim';
   const userCred = await createUserWithEmailAndPassword(firebaseAuth, cleanEmail, password);
+  queueNewUserTourIfEligible(userCred.user.uid);
 
   try {
     await firebaseUpdateProfile(userCred.user, {
@@ -263,23 +297,51 @@ export async function signInWithGoogle(): Promise<{ user: SanctuaryUser; isNewUs
       err.errorCode = res.errorCode;
       err.sha1 = res.sha1 || NativeAudioBridge.getAppSigningSha1();
       err.sha256 = res.sha256 || NativeAudioBridge.getAppSigningSha256();
-      err.packageName = res.packageName || 'com.base6972dcae305936a313eddb67.app';
+      err.packageName = res.packageName || 'com.habibisanctuary.app';
       throw err;
     }
 
     const credential = GoogleAuthProvider.credential(res.idToken);
     const userCred = await signInWithCredential(firebaseAuth, credential);
+    const freshAccount = isFreshFirebaseAccount(userCred.user);
+    if (freshAccount) queueNewUserTourIfEligible(userCred.user.uid);
     const { isNewUser } = await provisionUserInFirestoreSafe(userCred.user);
-    return { user: userCred.user as SanctuaryUser, isNewUser };
+    const resolvedNew = isNewUser || freshAccount;
+    if (resolvedNew) queueNewUserTourIfEligible(userCred.user.uid);
+    return { user: userCred.user as SanctuaryUser, isNewUser: resolvedNew };
   }
 
   // 2. Desktop / Web Preview fallback: Firebase signInWithPopup (never signInWithRedirect)
   const userCred = await signInWithPopup(firebaseAuth, googleAuthProvider);
+  const freshAccount = isFreshFirebaseAccount(userCred.user);
+  if (freshAccount) queueNewUserTourIfEligible(userCred.user.uid);
   const { isNewUser } = await provisionUserInFirestoreSafe(userCred.user);
-  return { user: userCred.user as SanctuaryUser, isNewUser };
+  const resolvedNew = isNewUser || freshAccount;
+  if (resolvedNew) queueNewUserTourIfEligible(userCred.user.uid);
+  return { user: userCred.user as SanctuaryUser, isNewUser: resolvedNew };
 }
 
 export async function signOut(_authObj?: typeof firebaseAuth): Promise<void> {
+  if (NativeAudioBridge.isAndroidNative()) {
+    NativeAudioBridge.clearBackgroundPushSync();
+    try {
+      const activeUser = firebaseAuth.currentUser;
+      const deviceId = localStorage.getItem('sanctuary_android_device_id') || '';
+      if (activeUser && deviceId) {
+        const idToken = await activeUser.getIdToken().catch(() => null);
+        if (idToken) {
+          await apiFetch('/api/push/unregister-android-device', {
+            method: 'POST',
+            headers: {
+              'Content-Type': 'application/json',
+              Authorization: `Bearer ${idToken}`,
+            },
+            body: JSON.stringify({ deviceId }),
+          }).catch(() => {});
+        }
+      }
+    } catch {}
+  }
   if (NativeAudioBridge.hasGoogleSignIn()) {
     NativeAudioBridge.signOutGoogleNative(FIREBASE_CONFIG.oAuthClientId);
   }
@@ -290,6 +352,15 @@ export async function signOut(_authObj?: typeof firebaseAuth): Promise<void> {
     localStorage.removeItem('sanctuary_admin_logged_in');
     localStorage.removeItem('sanctuary_admin_verified_uid');
     localStorage.removeItem('sanctuary_admin_mode');
+    localStorage.removeItem('sanctuary_is_premium');
+    localStorage.removeItem('sanctuary_premium_uid');
+    localStorage.removeItem('sanctuary_premium_tier');
+    localStorage.removeItem('sanctuary_premium_expires_at');
+    localStorage.removeItem('sanctuary_premium_started_at');
+    localStorage.removeItem('sanctuary_paid_amount');
+    localStorage.removeItem('sanctuary_subscription_expired');
+    localStorage.removeItem('sanctuary_confirmed_payment_sync');
+    localStorage.removeItem('sanctuary_trial_start_timestamp');
   } catch {}
 }
 

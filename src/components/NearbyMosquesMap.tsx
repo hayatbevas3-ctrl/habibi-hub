@@ -398,36 +398,49 @@ export default function NearbyMosquesMap() {
   );
 
   const detectLiveLocation = useCallback(async () => {
-    setLoadingLocation(true);
-    setLiveLocationStatus('Locating your current area on the world map...');
-
     const cached = getSavedGpsLocation();
+    let hydratedFromCache = false;
     if (cached) {
-      setUserLocation({ lat: cached.lat, lng: cached.lng });
-      setMapCenter({ lat: cached.lat, lng: cached.lng });
+      hydratedFromCache = true;
+      void applyResolvedArea({ lat: cached.lat, lng: cached.lng }, 'Saved Area');
+    } else {
+      setLoadingLocation(true);
+      setLiveLocationStatus('Locating your current area on the world map...');
     }
 
     const resolved = await resolveCurrentLocation({
-      timeoutMs: 9000,
+      timeoutMs: 5000,
       allowCachedFallback: true,
       allowIpFallback: true,
       promptPermissionIfNeeded: true,
     });
 
     if (resolved) {
-      const label =
-        resolved.source === 'native-android' || resolved.source === 'browser-gps'
-          ? 'Your Live GPS Area'
-          : resolved.source === 'cached'
-            ? 'Last Known Area'
-            : 'Your Region';
-      await applyResolvedArea({ lat: resolved.lat, lng: resolved.lng }, label);
+      const shiftedSignificantly =
+        !hydratedFromCache ||
+        !cached ||
+        Math.abs(resolved.lat - cached.lat) > 0.003 ||
+        Math.abs(resolved.lng - cached.lng) > 0.003;
+
+      if (shiftedSignificantly) {
+        const label =
+          resolved.source === 'native-android' || resolved.source === 'browser-gps'
+            ? 'Your Live GPS Area'
+            : resolved.source === 'cached'
+              ? 'Last Known Area'
+              : 'Your Region';
+        await applyResolvedArea({ lat: resolved.lat, lng: resolved.lng }, label);
+      } else {
+        setLoadingLocation(false);
+      }
       return;
     }
 
-    setViewMode('world');
-    setLiveLocationStatus('Could not read live GPS. Select your country/city below or search to find mosques near you.');
-    setLoadingLocation(false);
+    if (!hydratedFromCache) {
+      setViewMode('world');
+      setLiveLocationStatus('Could not read live GPS. Select your country/city below or search to find mosques near you.');
+      setLoadingLocation(false);
+    }
   }, [applyResolvedArea]);
 
   useEffect(() => {
@@ -1151,13 +1164,13 @@ export default function NearbyMosquesMap() {
           />
 
           {/* Top-Left Map Type Switcher */}
-          <div data-keep-dark="true" data-maplibre-overlay="true" className="absolute top-3 left-3 z-20 flex items-center gap-1 p-1 rounded-xl bg-slate-950/85 backdrop-blur-md border border-white/15 shadow-lg">
+          <div data-keep-dark="true" data-maplibre-overlay="true" className="absolute top-3 left-3 z-20 flex items-center gap-1 p-1 rounded-xl bg-slate-950/92 border border-white/15 shadow-lg">
             {(['roadmap', 'terrain', 'satellite'] as const).map((mode) => (
               <button
                 key={mode}
                 type="button"
                 onClick={() => setMapStyle(mode)}
-                className={`min-h-[34px] px-2.5 py-1 rounded-lg text-[11px] font-bold transition-colors cursor-pointer capitalize ${
+                className={`min-h-[34px] px-2.5 py-1 rounded-lg text-[11px] font-bold transition-colors cursor-pointer capitalize active:scale-95 ${
                   mapStyle === mode ? 'bg-brand-primary text-on-primary' : 'text-slate-200 hover:bg-white/10'
                 }`}
               >
@@ -1172,7 +1185,7 @@ export default function NearbyMosquesMap() {
                 type="button"
                 onClick={() => void handleScanMapArea(scanRadiusKm)}
                 disabled={searchingCity}
-                className="min-h-[38px] px-4 py-1.5 rounded-xl bg-emerald-500 hover:bg-emerald-400 text-slate-950 font-black text-xs shadow-xl cursor-pointer transition-all flex items-center gap-1.5"
+                className="min-h-[38px] px-4 py-1.5 rounded-xl bg-emerald-500 hover:bg-emerald-400 text-slate-950 font-black text-xs shadow-xl cursor-pointer active:scale-95 transition-transform duration-75 flex items-center gap-1.5"
               >
                 <Search size={13} />
                 <span>{searchingCity ? 'Scanning...' : 'Scan Mosques in This Area'}</span>
@@ -1181,7 +1194,7 @@ export default function NearbyMosquesMap() {
           )}
 
           {/* Top-Right Status Badge */}
-          <div data-keep-dark="true" data-maplibre-overlay="true" className="absolute top-3 right-3 z-20 bg-slate-950/85 backdrop-blur-md border border-white/10 px-3 py-1.5 rounded-xl flex items-center gap-2 shadow-lg pointer-events-none">
+          <div data-keep-dark="true" data-maplibre-overlay="true" className="absolute top-3 right-3 z-20 bg-slate-950/92 border border-white/10 px-3 py-1.5 rounded-xl flex items-center gap-2 shadow-lg pointer-events-none">
             <Sparkles size={12} className="text-brand-primary" />
             <span className="text-[10px] font-bold text-white uppercase tracking-wider tabular-nums">
               {filteredLandmarks.length} {selectedCategory === 'mosque' ? 'Mosques' : 'Landmarks'}
@@ -1197,7 +1210,7 @@ export default function NearbyMosquesMap() {
                 const map = leafletMapRef.current;
                 if (map) map.setZoom((map.getZoom() ?? zoomLevel) + 1);
               }}
-              className="w-10 h-10 rounded-xl bg-slate-950/90 hover:bg-slate-900 border border-white/15 text-white flex items-center justify-center shadow-lg cursor-pointer"
+              className="w-10 h-10 rounded-xl bg-slate-950/92 hover:bg-slate-900 border border-white/15 text-white flex items-center justify-center shadow-lg cursor-pointer active:scale-95 transition-transform duration-75"
             >
               <Plus size={16} />
             </button>
@@ -1208,7 +1221,7 @@ export default function NearbyMosquesMap() {
                 const map = leafletMapRef.current;
                 if (map) map.setZoom(Math.max(2, (map.getZoom() ?? zoomLevel) - 1));
               }}
-              className="w-10 h-10 rounded-xl bg-slate-950/90 hover:bg-slate-900 border border-white/15 text-white flex items-center justify-center shadow-lg cursor-pointer"
+              className="w-10 h-10 rounded-xl bg-slate-950/92 hover:bg-slate-900 border border-white/15 text-white flex items-center justify-center shadow-lg cursor-pointer active:scale-95 transition-transform duration-75"
             >
               <Minus size={16} />
             </button>

@@ -83,11 +83,16 @@ const NATIVE_TILE_SOURCES: Record<
   satellite: {
     tiles: [
       'https://server.arcgisonline.com/ArcGIS/rest/services/World_Imagery/MapServer/tile/{z}/{y}/{x}',
+      'https://services.arcgisonline.com/ArcGIS/rest/services/World_Imagery/MapServer/tile/{z}/{y}/{x}',
     ],
-    attribution: 'Tiles &copy; Esri &mdash; Esri, Maxar, Earthstar Geographics · MapLibre',
-    maxzoom: 19,
+    attribution: 'Satellite Imagery &copy; Esri, Maxar, Earthstar Geographics · MapLibre',
+    maxzoom: 17,
   },
 };
+
+const NATIVE_SATELLITE_LABELS_TILES = [
+  'https://services.arcgisonline.com/ArcGIS/rest/services/Reference/World_Boundaries_and_Places/MapServer/tile/{z}/{y}/{x}',
+];
 
 function resolveTileOrigin(): string {
   const apiBase = getApiBaseUrl();
@@ -104,10 +109,13 @@ function createMapLibreStyle(
 ): maplibregl.StyleSpecification {
   const nativeSpec = NATIVE_TILE_SOURCES[style] || NATIVE_TILE_SOURCES.roadmap;
   const origin = !useNativeCap ? resolveTileOrigin() : '';
-  const tiles =
-    !useNativeCap && origin
-      ? [`${origin}/api/proxy/map-tiles/${style}/{z}/{x}/{y}.png?v=3`]
-      : nativeSpec.tiles;
+  const usingProxy = !useNativeCap && Boolean(origin);
+  const tiles = usingProxy
+    ? [`${origin}/api/proxy/map-tiles/${style}/{z}/{x}/{y}.png?v=4`]
+    : nativeSpec.tiles;
+  const sourceId = `sanctuary-basemap-${style}`;
+  const layerId = `sanctuary-basemap-layer-${style}`;
+  const sourceMaxZoom = usingProxy && style === 'satellite' ? 19 : nativeSpec.maxzoom;
   const darkPaint =
     style === 'dark'
       ? {
@@ -118,27 +126,49 @@ function createMapLibreStyle(
         }
       : undefined;
 
+  const sources: maplibregl.StyleSpecification['sources'] = {
+    [sourceId]: {
+      type: 'raster',
+      tiles,
+      tileSize: 256,
+      maxzoom: sourceMaxZoom,
+      attribution: nativeSpec.attribution,
+    },
+  };
+
+  const layers: maplibregl.StyleSpecification['layers'] = [
+    {
+      id: layerId,
+      type: 'raster',
+      source: sourceId,
+      minzoom: 0,
+      maxzoom: 22,
+      ...(darkPaint ? { paint: darkPaint } : {}),
+    },
+  ];
+
+  // Overlay crisp place/road reference labels directly over native Esri imagery
+  if (style === 'satellite' && !usingProxy) {
+    const labelSourceId = 'sanctuary-satellite-labels';
+    sources[labelSourceId] = {
+      type: 'raster',
+      tiles: NATIVE_SATELLITE_LABELS_TILES,
+      tileSize: 256,
+      maxzoom: 17,
+    };
+    layers.push({
+      id: 'sanctuary-satellite-labels-layer',
+      type: 'raster',
+      source: labelSourceId,
+      minzoom: 2,
+      maxzoom: 22,
+    });
+  }
+
   return {
     version: 8,
-    sources: {
-      'sanctuary-basemap': {
-        type: 'raster',
-        tiles,
-        tileSize: 256,
-        maxzoom: nativeSpec.maxzoom,
-        attribution: nativeSpec.attribution,
-      },
-    },
-    layers: [
-      {
-        id: 'sanctuary-basemap-layer',
-        type: 'raster',
-        source: 'sanctuary-basemap',
-        minzoom: 0,
-        maxzoom: 22,
-        ...(darkPaint ? { paint: darkPaint } : {}),
-      },
-    ],
+    sources,
+    layers,
   };
 }
 
@@ -586,6 +616,7 @@ export function OpenStreetMapView({
   const nativeCenterRef = useRef<{ lat: number; lng: number }>(center);
   const prevNativeStyleRef = useRef<OsmMapStyle>(tileStyle);
   const prevWebStyleRef = useRef<OsmMapStyle>(tileStyle);
+  const latestTileStyleRef = useRef<OsmMapStyle>(tileStyle);
 
   const onCameraChangedRef = useRef(onCameraChanged);
   const onMapClickRef = useRef(onMapClick);
@@ -596,6 +627,7 @@ export function OpenStreetMapView({
   const activePopupIdRef = useRef(activePopupId);
 
   useEffect(() => {
+    latestTileStyleRef.current = tileStyle;
     onCameraChangedRef.current = onCameraChanged;
     onMapClickRef.current = onMapClick;
     onMapReadyRef.current = onMapReady;
@@ -603,7 +635,7 @@ export function OpenStreetMapView({
     polylinesRef.current = polylines;
     circlesRef.current = circles;
     activePopupIdRef.current = activePopupId;
-  }, [onCameraChanged, onMapClick, onMapReady, markers, polylines, circles, activePopupId]);
+  }, [tileStyle, onCameraChanged, onMapClick, onMapReady, markers, polylines, circles, activePopupId]);
 
   const emitPopupOpen = (el: HTMLElement | null) => {
     if (!el) return;
@@ -733,7 +765,8 @@ export function OpenStreetMapView({
 
     const bootNative = async () => {
       try {
-        const styleSpec = createMapLibreStyle(tileStyle, true);
+        const initialStyle = latestTileStyleRef.current;
+        const styleSpec = createMapLibreStyle(initialStyle, true);
         await MapLibre.createMap({
           mapId: nativeMapId,
           elementId: mapElementId,
@@ -749,8 +782,20 @@ export function OpenStreetMapView({
           return;
         }
         nativeReadyRef.current = true;
+        prevNativeStyleRef.current = initialStyle;
         nativeCenterRef.current = center;
         nativeZoomRef.current = zoom;
+
+        if (latestTileStyleRef.current !== initialStyle) {
+          const desiredStyle = latestTileStyleRef.current;
+          prevNativeStyleRef.current = desiredStyle;
+          await MapLibre.setStyle({
+            mapId: nativeMapId,
+            json: JSON.stringify(createMapLibreStyle(desiredStyle, true)),
+          }).catch(() => {
+            prevNativeStyleRef.current = initialStyle;
+          });
+        }
 
         const hIdle = await MapLibre.addListener('cameraIdle', (ev) => {
           if (ev.mapId !== nativeMapId) return;
@@ -784,7 +829,7 @@ export function OpenStreetMapView({
               mapId: nativeMapId,
               zoom: nextZoom,
               animate: true,
-              animationDuration: 260,
+              animationDuration: 140,
             }).catch(() => {});
           },
           flyTo: (target, nextZoom) => {
@@ -795,7 +840,7 @@ export function OpenStreetMapView({
               center: { latitude: target.lat, longitude: target.lng },
               zoom: nextZoom ?? nativeZoomRef.current,
               animate: true,
-              animationDuration: 600,
+              animationDuration: 300,
             }).catch(() => {});
           },
           invalidateSize: () => {
@@ -846,6 +891,7 @@ export function OpenStreetMapView({
   useEffect(() => {
     if (!useNativeCapPlugin || !nativeReadyRef.current) return;
     if (prevNativeStyleRef.current === tileStyle) return;
+    const previousStyle = prevNativeStyleRef.current;
     prevNativeStyleRef.current = tileStyle;
     let active = true;
     const applyStyle = async () => {
@@ -858,7 +904,9 @@ export function OpenStreetMapView({
           await syncNativeMarkersAndShapes();
         }
       } catch {
-        // Ignore style reload race
+        if (active) {
+          prevNativeStyleRef.current = previousStyle;
+        }
       }
     };
     void applyStyle();
@@ -877,7 +925,7 @@ export function OpenStreetMapView({
       center: { latitude: center.lat, longitude: center.lng },
       zoom,
       animate: true,
-      animationDuration: 600,
+      animationDuration: 300,
     }).catch(() => {});
   }, [center.lat, center.lng, zoom, flyNonce, useNativeCapPlugin, nativeMapId]);
 
@@ -914,6 +962,9 @@ export function OpenStreetMapView({
       zoom,
       minZoom: 1,
       maxZoom: 19,
+      fadeDuration: 80,
+      maxTileCacheSize: 400,
+      refreshExpiredTiles: false,
       attributionControl: false,
     });
 
@@ -952,17 +1003,19 @@ export function OpenStreetMapView({
       console.warn('MapLibre non-fatal warning:', ev?.error || ev);
     });
 
+    prevWebStyleRef.current = tileStyle;
     webMapRef.current = map;
 
     const controller: OsmMapController = {
       getZoom: () => map.getZoom(),
-      setZoom: (nextZoom: number) => map.easeTo({ zoom: nextZoom, duration: 250 }),
+      setZoom: (nextZoom: number) => map.easeTo({ zoom: nextZoom, duration: 140, essential: true }),
       flyTo: (target, nextZoom) => {
         if (!Number.isFinite(target?.lat) || !Number.isFinite(target?.lng)) return;
         map.flyTo({
           center: [target.lng, target.lat],
           zoom: nextZoom ?? map.getZoom(),
-          duration: 650,
+          duration: 300,
+          essential: true,
         });
       },
       invalidateSize: () => map.resize(),
@@ -1010,7 +1063,7 @@ export function OpenStreetMapView({
     const map = webMapRef.current;
     if (!map || prevWebStyleRef.current === tileStyle) return;
     prevWebStyleRef.current = tileStyle;
-    map.setStyle(createMapLibreStyle(tileStyle));
+    map.setStyle(createMapLibreStyle(tileStyle), { diff: false });
   }, [tileStyle, useNativeCapPlugin]);
 
   useEffect(() => {
@@ -1021,7 +1074,8 @@ export function OpenStreetMapView({
     map.flyTo({
       center: [center.lng, center.lat],
       zoom,
-      duration: 650,
+      duration: 300,
+      essential: true,
     });
   }, [center.lat, center.lng, zoom, flyNonce, useNativeCapPlugin]);
 

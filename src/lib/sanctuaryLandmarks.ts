@@ -1668,6 +1668,8 @@ export function classifyOsmLandmark(tags: Record<string, string>): {
   return null;
 }
 
+const osmSessionMemoryCache = new Map<string, { ts: number; elements: any[] }>();
+
 export async function fetchOsmLandmarksAround(
   lat: number,
   lng: number,
@@ -1682,22 +1684,31 @@ export async function fetchOsmLandmarksAround(
   const includeExtras = options?.includeExtras ?? false;
   const mosquesOnly = options?.mosquesOnly ?? false;
   const cityZone = options?.cityZone || 'Local';
+  const memKey = `${lat.toFixed(2)}_${lng.toFixed(2)}_${radiusMeters}_${includeExtras ? 1 : 0}_${mosquesOnly ? 1 : 0}`;
+  const memCached = osmSessionMemoryCache.get(memKey);
 
-  const extraQuery =
-    includeExtras && !mosquesOnly
-      ? `\n  nwr(around:${amenityRadius},${lat},${lng})["shop"~"supermarket|convenience|hairdresser|bakery"];\n  nwr(around:${amenityRadius},${lat},${lng})["amenity"~"atm|bank|bureau_de_change"];`
-      : '';
+  let elements: any[] = [];
+  let succeeded = false;
 
-  const nonMosqueQuery = mosquesOnly
-    ? ''
-    : `
+  if (memCached && Date.now() - memCached.ts < 10 * 60 * 1000) {
+    elements = memCached.elements;
+    succeeded = true;
+  } else {
+    const extraQuery =
+      includeExtras && !mosquesOnly
+        ? `\n  nwr(around:${amenityRadius},${lat},${lng})["shop"~"supermarket|convenience|hairdresser|bakery"];\n  nwr(around:${amenityRadius},${lat},${lng})["amenity"~"atm|bank|bureau_de_change"];`
+        : '';
+
+    const nonMosqueQuery = mosquesOnly
+      ? ''
+      : `
   nwr(around:${amenityRadius},${lat},${lng})["tourism"~"hotel|motel|guest_house|hostel|apartment"];
   nwr(around:${amenityRadius},${lat},${lng})["amenity"~"restaurant|fast_food|cafe|food_court|hospital|clinic|pharmacy|doctors|bus_station"];
   nwr(around:${amenityRadius},${lat},${lng})["leisure"~"park|garden|recreation_ground"];
   nwr(around:${transitRadius},${lat},${lng})["railway"~"station|halt|subway_entrance|tram_stop"];
   nwr(around:${transitRadius},${lat},${lng})["public_transport"="station"];${extraQuery}`;
 
-  const query = `[out:json][timeout:14];
+    const query = `[out:json][timeout:12];
 (
   nwr(around:${radiusMeters},${lat},${lng})["amenity"="place_of_worship"]["religion"="muslim"];
   nwr(around:${radiusMeters},${lat},${lng})["building"="mosque"];
@@ -1707,34 +1718,42 @@ export async function fetchOsmLandmarksAround(
 );
 out center 200;`;
 
-  const mirrors = [
-    'https://overpass-api.de/api/interpreter',
-    'https://overpass.kumi.systems/api/interpreter',
-    'https://lz4.overpass-api.de/api/interpreter',
-    'https://maps.mail.ru/osm/tools/overpass/api/interpreter',
-  ];
+    const mirrorBatches = [
+      ['https://overpass-api.de/api/interpreter', 'https://overpass.kumi.systems/api/interpreter'],
+      ['https://lz4.overpass-api.de/api/interpreter', 'https://maps.mail.ru/osm/tools/overpass/api/interpreter'],
+    ];
 
-  let elements: any[] = [];
-  let succeeded = false;
-
-  for (const mirror of mirrors) {
-    try {
-      const controller = new AbortController();
-      const timer = setTimeout(() => controller.abort(), 6500);
-      const res = await fetch(`${mirror}?data=${encodeURIComponent(query)}`, {
-        signal: controller.signal,
-      });
-      clearTimeout(timer);
-      if (res.ok) {
-        const json = await res.json();
-        if (Array.isArray(json.elements)) {
-          elements = json.elements;
-          succeeded = true;
-          break;
+    for (const batch of mirrorBatches) {
+      const controllers = batch.map(() => new AbortController());
+      const timers = controllers.map((c) => setTimeout(() => c.abort(), 4200));
+      try {
+        const winner = await Promise.any(
+          batch.map(async (mirror, idx) => {
+            const res = await fetch(`${mirror}?data=${encodeURIComponent(query)}`, {
+              signal: controllers[idx].signal,
+            });
+            if (!res.ok) throw new Error('Overpass HTTP error');
+            const json = await res.json();
+            if (!Array.isArray(json.elements)) throw new Error('Invalid Overpass JSON');
+            controllers.forEach((c, i) => {
+              if (i !== idx) c.abort();
+            });
+            return json.elements as any[];
+          })
+        );
+        elements = winner;
+        succeeded = true;
+        if (osmSessionMemoryCache.size > 40) {
+          const oldest = osmSessionMemoryCache.keys().next().value;
+          if (oldest) osmSessionMemoryCache.delete(oldest);
         }
+        osmSessionMemoryCache.set(memKey, { ts: Date.now(), elements });
+        break;
+      } catch {
+        // Try next mirror batch
+      } finally {
+        timers.forEach((t) => clearTimeout(t));
       }
-    } catch {
-      // Try next Overpass mirror
     }
   }
 

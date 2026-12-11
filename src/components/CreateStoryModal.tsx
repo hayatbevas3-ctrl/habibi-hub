@@ -6,7 +6,9 @@ import {
   Compass, Flame, ShieldAlert
 } from 'lucide-react';
 import { UserStory } from '../types.ts';
-import { db, doc, setDoc, serverTimestamp } from '../lib/sanctuaryStore.ts';
+import { db, doc, setDoc, serverTimestamp, Timestamp } from '../lib/sanctuaryStore.ts';
+import { auth } from '../lib/sanctuaryAuth.ts';
+import { STORY_TTL_MS } from '../lib/storyExpiry.ts';
 
 interface CreateStoryModalProps {
   isOpen: boolean;
@@ -116,6 +118,7 @@ export const CreateStoryModal: React.FC<CreateStoryModalProps> = ({
   const [ayahRef, setAyahRef] = useState<string>('');
   const [selectedRing, setSelectedRing] = useState<string>(RING_THEMES[0].gradient);
   const [isSubmitting, setIsSubmitting] = useState<boolean>(false);
+  const [submitError, setSubmitError] = useState<string | null>(null);
   const [customUrlInput, setCustomUrlInput] = useState<string>('');
   const [showUrlInput, setShowUrlInput] = useState<boolean>(false);
   const fileInputRef = useRef<HTMLInputElement>(null);
@@ -153,25 +156,80 @@ export const CreateStoryModal: React.FC<CreateStoryModalProps> = ({
 
   if (!isOpen) return null;
 
+  const isAllowedImageUrl = (raw: string): boolean => {
+    const trimmed = raw.trim();
+    if (!trimmed) return false;
+    try {
+      const parsed = new URL(trimmed);
+      return parsed.protocol === 'https:' || parsed.protocol === 'http:';
+    } catch {
+      return false;
+    }
+  };
+
+  const compressDataUrlIfNeeded = (dataUrl: string): Promise<string> =>
+    new Promise((resolve) => {
+      if (dataUrl.length <= 450_000) {
+        resolve(dataUrl);
+        return;
+      }
+      const img = new Image();
+      img.onload = () => {
+        try {
+          const maxDim = 1080;
+          const scale = Math.min(1, maxDim / Math.max(img.width || 1, img.height || 1));
+          const canvas = document.createElement('canvas');
+          canvas.width = Math.max(1, Math.round(img.width * scale));
+          canvas.height = Math.max(1, Math.round(img.height * scale));
+          const ctx = canvas.getContext('2d');
+          if (!ctx) {
+            resolve(dataUrl);
+            return;
+          }
+          ctx.drawImage(img, 0, 0, canvas.width, canvas.height);
+          resolve(canvas.toDataURL('image/jpeg', 0.78));
+        } catch {
+          resolve(dataUrl);
+        }
+      };
+      img.onerror = () => resolve(dataUrl);
+      img.src = dataUrl;
+    });
+
   const handleFileUpload = (e: React.ChangeEvent<HTMLInputElement>) => {
     const file = e.target.files?.[0];
     if (!file) return;
+    setSubmitError(null);
+    if (!file.type.startsWith('image/')) {
+      setSubmitError('Please select a valid image file (JPG, PNG, or WebP).');
+      return;
+    }
 
     const reader = new FileReader();
-    reader.onload = () => {
+    reader.onload = async () => {
       if (typeof reader.result === 'string') {
-        setMediaUrl(reader.result);
+        const prepared = await compressDataUrlIfNeeded(reader.result);
+        if (prepared.length > 850_000) {
+          setSubmitError('That image is too large. Please pick a smaller photo.');
+          return;
+        }
+        setMediaUrl(prepared);
       }
     };
     reader.readAsDataURL(file);
   };
 
   const handleApplyCustomUrl = () => {
-    if (customUrlInput.trim()) {
-      setMediaUrl(customUrlInput.trim());
-      setShowUrlInput(false);
-      setCustomUrlInput('');
+    const trimmed = customUrlInput.trim();
+    if (!trimmed) return;
+    if (!isAllowedImageUrl(trimmed)) {
+      setSubmitError('Please enter a valid http:// or https:// image link.');
+      return;
     }
+    setSubmitError(null);
+    setMediaUrl(trimmed);
+    setShowUrlInput(false);
+    setCustomUrlInput('');
   };
 
   const handleInsertSymbol = (symbol: string) => {
@@ -181,15 +239,31 @@ export const CreateStoryModal: React.FC<CreateStoryModalProps> = ({
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!mediaUrl && !caption.trim()) return;
+    setSubmitError(null);
+
+    const resolvedMediaUrl = (mediaUrl || PRESET_SCENES[0].url).trim();
+    if (!isAllowedImageUrl(resolvedMediaUrl) && !resolvedMediaUrl.startsWith('data:image/')) {
+      setSubmitError('Please choose a preset scene, upload a photo, or paste a valid https:// image URL.');
+      return;
+    }
+
+    const signedInUid = auth.currentUser?.uid || currentUser?.uid;
+    if (!signedInUid) {
+      setSubmitError('Please sign in to publish a story.');
+      return;
+    }
 
     setIsSubmitting(true);
 
     const displayName = currentUser?.displayName || currentUser?.username || 'Spiritual Seeker';
-    const userId = currentUser?.uid || `guest-${Date.now().toString(36)}`;
+    const userId = signedInUid;
     const userRole = currentUser?.role || 'Seeker';
     const userAvatar = currentUser?.photoURL || null;
     const storyId = `story_${Date.now()}_${Math.random().toString(36).slice(2, 7)}`;
-    const createdIso = new Date().toISOString();
+    const nowMs = Date.now();
+    const expiresMs = nowMs + STORY_TTL_MS;
+    const createdIso = new Date(nowMs).toISOString();
+    const expiresIso = new Date(expiresMs).toISOString();
 
     const storyPayload = {
       id: storyId,
@@ -197,7 +271,7 @@ export const CreateStoryModal: React.FC<CreateStoryModalProps> = ({
       userName: displayName,
       userAvatar,
       userRole,
-      mediaUrl: mediaUrl || PRESET_SCENES[0].url,
+      mediaUrl: resolvedMediaUrl,
       caption: caption.trim() || 'Sacred moment & spiritual reflection 🌿✨',
       ringStyle: selectedRing,
       category,
@@ -207,7 +281,8 @@ export const CreateStoryModal: React.FC<CreateStoryModalProps> = ({
       commentsCount: 0,
       viewsCount: 0,
       viewedBy: [],
-      createdAt: createdIso
+      createdAt: createdIso,
+      expiresAt: expiresIso
     };
 
     try {
@@ -218,12 +293,17 @@ export const CreateStoryModal: React.FC<CreateStoryModalProps> = ({
         userPhoto: userAvatar || '',
         mediaUrl: storyPayload.mediaUrl,
         caption: storyPayload.caption,
+        ringStyle: selectedRing,
         category,
         likes: 0,
         views: 0,
         likedBy: [],
-        createdAt: serverTimestamp()
+        createdAt: serverTimestamp(),
+        expiresAt: Timestamp.fromMillis(expiresMs)
       };
+      if (storyPayload.ayahRef) {
+        firestorePayload.ayahRef = storyPayload.ayahRef;
+      }
       await setDoc(doc(db, 'stories', storyId), firestorePayload);
 
       const finalStory: UserStory = {
@@ -243,6 +323,7 @@ export const CreateStoryModal: React.FC<CreateStoryModalProps> = ({
         viewsCount: 0,
         viewedBy: [],
         createdAt: createdIso,
+        expiresAt: expiresIso,
         timeDisplay: 'Just now'
       };
 
@@ -254,6 +335,7 @@ export const CreateStoryModal: React.FC<CreateStoryModalProps> = ({
       onClose();
     } catch (error) {
       console.error('Failed to post spiritual story:', error);
+      setSubmitError('Could not publish your story right now. Please check your connection and try again.');
     } finally {
       setIsSubmitting(false);
     }
@@ -281,7 +363,7 @@ export const CreateStoryModal: React.FC<CreateStoryModalProps> = ({
                     • 24h Noor
                   </span>
                 </h3>
-                <p className="text-xs text-slate-400">Share your real-time spiritual reflection with the Ummah</p>
+                <p className="text-xs text-slate-400">Automatically deletes after 24 hours</p>
               </div>
             </div>
             <button
@@ -494,6 +576,13 @@ export const CreateStoryModal: React.FC<CreateStoryModalProps> = ({
                 />
               </div>
             </div>
+
+            {submitError && (
+              <div className="flex items-center gap-2 rounded-xl border border-rose-500/40 bg-rose-500/10 px-3.5 py-2.5 text-xs text-rose-200">
+                <ShieldAlert size={15} className="shrink-0 text-rose-400" />
+                <span>{submitError}</span>
+              </div>
+            )}
 
             {/* Submit Bar */}
             <div className="pt-3 border-t border-white/10 flex items-center justify-between gap-3">

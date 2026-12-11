@@ -137,6 +137,8 @@ export interface SanctuaryUser {
   isBanned?: boolean;
   isPremium?: boolean;
   isHabibiKing?: boolean;
+  subscriptionTier?: string;
+  premiumExpiresAt?: string;
   lastActive?: any;
   createdAt?: any;
   updatedAt?: any;
@@ -1784,32 +1786,68 @@ export default function AdminView({ currentUser, addHasanat }: AdminViewProps) {
     }
   };
 
-  // REAL-TIME ACTION: Toggle Habibi King Crown & Premium Status
+  // REAL-TIME ACTION: Toggle Habibi King Crown & 1-Month (30-Day) Free Premium Reward
   const handleToggleHabibiKing = async (user: SanctuaryUser) => {
     const nextKingState = !user.isHabibiKing;
+    const thirtyDaysIso = new Date(Date.now() + 30 * 24 * 60 * 60 * 1000).toISOString();
+    const isCurrentlyKingPass = String(user.subscriptionTier || '').toLowerCase().includes('habibi_king');
+
+    const firestorePatch: Record<string, any> = nextKingState
+      ? {
+          isHabibiKing: true,
+          isPremium: true,
+          subscriptionTier: 'habibi_king_monthly',
+          subscriptionExpired: false,
+          premiumActivatedAt: serverTimestamp(),
+          premiumExpiresAt: thirtyDaysIso,
+          updatedAt: serverTimestamp(),
+        }
+      : {
+          isHabibiKing: false,
+          ...(isCurrentlyKingPass
+            ? {
+                isPremium: false,
+                subscriptionTier: 'free',
+                subscriptionExpired: true,
+              }
+            : {}),
+          updatedAt: serverTimestamp(),
+        };
+
+    const localPatch: Partial<SanctuaryUser> = nextKingState
+      ? {
+          isHabibiKing: true,
+          isPremium: true,
+          subscriptionTier: 'habibi_king_monthly',
+          premiumExpiresAt: thirtyDaysIso,
+        }
+      : {
+          isHabibiKing: false,
+          ...(isCurrentlyKingPass ? { isPremium: false, subscriptionTier: 'free' } : {}),
+        };
 
     try {
       const userRef = doc(db, 'users', user.uid);
-      await updateDoc(userRef, {
-        isHabibiKing: nextKingState,
-        isPremium: true,
-        updatedAt: serverTimestamp()
-      });
+      await updateDoc(userRef, firestorePatch);
 
       window.dispatchEvent(new CustomEvent('sanctuary_user_updated', {
-        detail: { uid: user.uid, isHabibiKing: nextKingState, isPremium: true }
+        detail: { uid: user.uid, ...localPatch }
       }));
 
-      setUsers(prev => prev.map(u => u.uid === user.uid ? { ...u, isHabibiKing: nextKingState, isPremium: true } : u));
+      setUsers(prev => prev.map(u => u.uid === user.uid ? { ...u, ...localPatch } : u));
       if (selectedUser && selectedUser.uid === user.uid) {
-        setSelectedUser(prev => prev ? { ...prev, isHabibiKing: nextKingState, isPremium: true } : null);
+        setSelectedUser(prev => prev ? { ...prev, ...localPatch } : null);
       }
 
-      logActivity('admin', `${nextKingState ? 'Granted Habibi King Crown to' : 'Revoked Crown from'} ${user.displayName}`, 'Admin', 'CROWN 👑');
-      showActionFeedback(`${user.displayName} is ${nextKingState ? 'now the crowned Habibi King 👑' : 'standard pilgrim.'}`);
+      logActivity('admin', `${nextKingState ? 'Granted Habibi King Crown (30-day Premium) to' : 'Revoked Crown from'} ${user.displayName}`, 'Admin', 'CROWN 👑');
+      showActionFeedback(
+        nextKingState
+          ? `${user.displayName} is now Habibi King with 1 full month (30 days) of free Premium.`
+          : `${user.displayName} is now a standard pilgrim.`
+      );
     } catch (err) {
       console.warn("Firestore king status error:", err);
-      setUsers(prev => prev.map(u => u.uid === user.uid ? { ...u, isHabibiKing: nextKingState } : u));
+      setUsers(prev => prev.map(u => u.uid === user.uid ? { ...u, ...localPatch } : u));
       showActionFeedback(`Crown state updated locally.`);
     }
   };
@@ -4093,6 +4131,7 @@ export default function AdminView({ currentUser, addHasanat }: AdminViewProps) {
       {activeTab === 'firdaus_charity' && (
         <AdminFirdausCharityPanel
           currentUser={currentUser}
+          users={users}
           showActionFeedback={showActionFeedback}
           logActivity={logActivity}
         />

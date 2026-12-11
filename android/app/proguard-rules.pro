@@ -11,13 +11,13 @@
    @android.webkit.JavascriptInterface <methods>;
 }
 
--keepclassmembers class com.base6972dcae305936a313eddb67.app.MainActivity$AndroidAudioBridge {
+-keepclassmembers class com.habibisanctuary.app.MainActivity$AndroidAudioBridge {
    public *;
 }
 
--keep class com.base6972dcae305936a313eddb67.app.SanctuaryAlarmReceiver { *; }
--keep class com.base6972dcae305936a313eddb67.app.SanctuaryBootReceiver { *; }
--keep class com.base6972dcae305936a313eddb67.app.SanctuaryAdhanService { *; }
+-keep class com.habibisanctuary.app.SanctuaryAlarmReceiver { *; }
+-keep class com.habibisanctuary.app.SanctuaryBootReceiver { *; }
+-keep class com.habibisanctuary.app.SanctuaryAdhanService { *; }
 
 -keep class com.google.android.gms.auth.** { *; }
 -keep class com.google.android.gms.common.** { *; }

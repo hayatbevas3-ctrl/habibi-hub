@@ -40,6 +40,10 @@ interface AndroidAudioBridgeInterface {
     actionUrl: string,
     notifId: number
   ) => boolean;
+  registerBackgroundPushSync?: (backendUrl: string, deviceToken: string, initialSeq: number) => boolean;
+  clearBackgroundPushSync?: () => boolean;
+  isIgnoringBatteryOptimizations?: () => boolean;
+  requestIgnoreBatteryOptimizations?: () => boolean;
 }
 
 export interface AndroidLocationResult {
@@ -665,6 +669,46 @@ export class NativeAudioBridge {
     try {
       const id = notifId ?? Math.floor(10000 + Math.random() * 900000);
       return Boolean(bridge.showImmediateNotification(title, body, channelId, actionUrl, id));
+    } catch {
+      return false;
+    }
+  }
+
+  static registerBackgroundPushSync(backendUrl: string, deviceToken: string, initialSeq: number): boolean {
+    const bridge = this.getAndroidBridge();
+    if (!bridge?.registerBackgroundPushSync || !backendUrl || !deviceToken) return false;
+    try {
+      return Boolean(bridge.registerBackgroundPushSync(backendUrl, deviceToken, Math.max(0, Math.floor(initialSeq || 0))));
+    } catch {
+      return false;
+    }
+  }
+
+  static clearBackgroundPushSync(): boolean {
+    const bridge = this.getAndroidBridge();
+    if (!bridge?.clearBackgroundPushSync) return false;
+    try {
+      return Boolean(bridge.clearBackgroundPushSync());
+    } catch {
+      return false;
+    }
+  }
+
+  static isIgnoringBatteryOptimizations(): boolean {
+    const bridge = this.getAndroidBridge();
+    if (!bridge?.isIgnoringBatteryOptimizations) return false;
+    try {
+      return Boolean(bridge.isIgnoringBatteryOptimizations());
+    } catch {
+      return false;
+    }
+  }
+
+  static requestIgnoreBatteryOptimizations(): boolean {
+    const bridge = this.getAndroidBridge();
+    if (!bridge?.requestIgnoreBatteryOptimizations) return false;
+    try {
+      return Boolean(bridge.requestIgnoreBatteryOptimizations());
     } catch {
       return false;
     }

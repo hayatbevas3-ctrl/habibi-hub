@@ -928,7 +928,12 @@ export default function ResourcesView({
                    <MadinaLandmarksView addHasanat={addHasanat} incrementDua={incrementDua} />
                  )}
                   {activeRes === 'qibla' && <QiblaView addHasanat={addHasanat} incrementDua={incrementDua} />}
-                  {(activeRes === 'tools' || activeRes === 'tasbih') && <ToolsView addHasanat={addHasanat} />}
+                  {(activeRes === 'tools' || activeRes === 'tasbih') && (
+                    <ToolsView
+                      addHasanat={addHasanat}
+                      autoStartVoiceTasbih={Boolean((location.state as any)?.autoVoice)}
+                    />
+                  )}
                  {activeRes === 'adhkar' && (
                    <AdhkarView
                      addHasanat={addHasanat}

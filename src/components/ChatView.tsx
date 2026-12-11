@@ -9,6 +9,10 @@ import {
   MoreHorizontal, 
   Hash, 
   Lock,
+  Unlock,
+  Ban,
+  MessageSquareOff,
+  BookOpen,
   ArrowLeft,
   UserPlus,
   UserCheck,
@@ -52,7 +56,7 @@ import {
   ExternalLink,
   Megaphone
 } from 'lucide-react';
-import { useNavigate } from 'react-router-dom';
+import { useNavigate, useLocation } from 'react-router-dom';
 import { 
   collection, 
   query, 
@@ -72,13 +76,15 @@ import {
 } from '../lib/sanctuaryStore.ts';
 import { auth, onAuthStateChanged } from '../lib/sanctuaryAuth.ts';
 import { handleFirestoreError, OperationType } from '../lib/utils';
-import { getAudioStreamUrl } from '../lib/api';
+import { apiFetch, getAudioStreamUrl } from '../lib/api';
 import { NativeAudioBridge } from '../services/nativeAudioService';
+import { notificationService } from '../services/notificationService';
 import { AdminConfigService } from '../services/adminConfigService';
 import {
   firdausCharityService,
   FirdausCharityConfig,
   FirdausCharityCampaign,
+  FirdausSubRole,
   DEFAULT_FIRDAUS_CONFIG,
 } from '../services/firdausCharityService';
 import FirdawsLogo from './FirdawsLogo';
@@ -147,6 +153,13 @@ interface ChatRequest {
 // 48 hours in milliseconds (2 days)
 const DISAPPEARING_DURATION_MS = 48 * 60 * 60 * 1000;
 
+function formatClockSeconds(totalSeconds: number): string {
+  const safe = Math.max(0, Math.floor(Number.isFinite(totalSeconds) ? totalSeconds : 0));
+  const mins = Math.floor(safe / 60);
+  const secs = safe % 60;
+  return `${mins}:${secs < 10 ? `0${secs}` : secs}`;
+}
+
 export default function ChatView({ 
   currentUser, 
   isPremium = false, 
@@ -161,9 +174,120 @@ export default function ChatView({
   addHasanat?: (amount: number) => void; 
 }) {
   const navigate = useNavigate();
-  const [activeTab, setActiveTab] = useState<'messages' | 'ummah' | 'requests'>('messages');
+  const location = useLocation();
+  const [activeTab, setActiveTab] = useState<'messages' | 'ummah' | 'requests'>(() => {
+    const tabParam = new URLSearchParams(location.search).get('tab');
+    const stateTab = (location.state as { chatTab?: string } | null)?.chatTab;
+    const requested = tabParam || stateTab;
+    if (requested === 'requests' || requested === 'ummah' || requested === 'messages') {
+      return requested;
+    }
+    return 'messages';
+  });
+  const [isKeyboardOpen, setIsKeyboardOpen] = useState<boolean>(false);
+  const [showRoomMenu, setShowRoomMenu] = useState<boolean>(false);
+  const [selectedMessageId, setSelectedMessageId] = useState<string | null>(null);
+  const roomMenuRef = useRef<HTMLDivElement | null>(null);
+  const baselineViewportHeightRef = useRef<number>(
+    typeof window !== 'undefined' ? (window.visualViewport?.height || window.innerHeight) : 0
+  );
+  const keyboardWasShrunkRef = useRef<boolean>(false);
+  const composerBlurTimerRef = useRef<number | null>(null);
   const myUser = currentUser || auth.currentUser;
   const isAdmin = AdminConfigService.isAdminUser(myUser || currentUser);
+
+  const emitChatKeyboardState = (open: boolean) => {
+    setIsKeyboardOpen(open);
+    window.dispatchEvent(new CustomEvent('sanctuary_chat_keyboard', { detail: { open } }));
+  };
+
+  useEffect(() => {
+    const tabParam = new URLSearchParams(location.search).get('tab');
+    const stateTab = (location.state as { chatTab?: string } | null)?.chatTab;
+    const requested = tabParam || stateTab;
+    if (requested === 'requests' || requested === 'ummah' || requested === 'messages') {
+      setActiveTab(requested);
+      if (requested === 'requests' || requested === 'ummah') {
+        setMobileViewState('list');
+      }
+    }
+  }, [location.search, location.state]);
+
+  useEffect(() => {
+    const handleDeepLink = (ev: Event) => {
+      const detail = (ev as CustomEvent<{ target?: string; chatTab?: string }>).detail;
+      if (detail?.target === 'chat') {
+        const nextTab = detail.chatTab;
+        if (nextTab === 'requests' || nextTab === 'ummah' || nextTab === 'messages') {
+          setActiveTab(nextTab);
+          if (nextTab === 'requests' || nextTab === 'ummah') {
+            setMobileViewState('list');
+          }
+        }
+      }
+    };
+    window.addEventListener('sanctuary_deep_link', handleDeepLink);
+    return () => window.removeEventListener('sanctuary_deep_link', handleDeepLink);
+  }, []);
+
+  useEffect(() => {
+    const getViewportHeight = () => window.visualViewport?.height || window.innerHeight;
+    baselineViewportHeightRef.current = getViewportHeight();
+
+    const handleViewportResize = () => {
+      const currentHeight = getViewportHeight();
+      if (currentHeight > baselineViewportHeightRef.current) {
+        baselineViewportHeightRef.current = currentHeight;
+      }
+      const baseline = baselineViewportHeightRef.current || currentHeight;
+      if (baseline <= 0) return;
+
+      const isShrunk = currentHeight < baseline * 0.8;
+      const isRestored = currentHeight >= baseline * 0.88;
+      const activeEl = document.activeElement;
+      const isInputFocused =
+        activeEl instanceof HTMLElement &&
+        (activeEl === chatTextareaRef.current || activeEl.tagName === 'TEXTAREA' || activeEl.tagName === 'INPUT');
+
+      if (isShrunk) {
+        keyboardWasShrunkRef.current = true;
+        if (isInputFocused) {
+          if (composerBlurTimerRef.current) {
+            window.clearTimeout(composerBlurTimerRef.current);
+            composerBlurTimerRef.current = null;
+          }
+          emitChatKeyboardState(true);
+        }
+      } else if (keyboardWasShrunkRef.current && isRestored) {
+        keyboardWasShrunkRef.current = false;
+        emitChatKeyboardState(false);
+        if (activeEl === chatTextareaRef.current && chatTextareaRef.current) {
+          chatTextareaRef.current.blur();
+        }
+      }
+    };
+
+    const handleOrientation = () => {
+      keyboardWasShrunkRef.current = false;
+      window.setTimeout(() => {
+        baselineViewportHeightRef.current = getViewportHeight();
+      }, 300);
+    };
+
+    window.visualViewport?.addEventListener('resize', handleViewportResize);
+    window.addEventListener('resize', handleViewportResize);
+    window.addEventListener('orientationchange', handleOrientation);
+    return () => {
+      window.visualViewport?.removeEventListener('resize', handleViewportResize);
+      window.removeEventListener('resize', handleViewportResize);
+      window.removeEventListener('orientationchange', handleOrientation);
+      if (composerBlurTimerRef.current) {
+        window.clearTimeout(composerBlurTimerRef.current);
+        composerBlurTimerRef.current = null;
+      }
+      window.dispatchEvent(new CustomEvent('sanctuary_chat_keyboard', { detail: { open: false } }));
+    };
+  }, []);
 
   const [firdausConfig, setFirdausConfig] = useState<FirdausCharityConfig>(() =>
     firdausCharityService.getCachedConfig() || DEFAULT_FIRDAUS_CONFIG
@@ -172,6 +296,14 @@ export default function ChatView({
     firdausCharityService.getCachedCampaigns()
   );
   const [showFirdausHubModal, setShowFirdausHubModal] = useState<boolean>(false);
+  const [firdausAccess, setFirdausAccess] = useState<{ isGroupAdmin: boolean; subRole: FirdausSubRole | null }>({
+    isGroupAdmin: false,
+    subRole: null,
+  });
+  const [myEmailHash, setMyEmailHash] = useState<string>('');
+  const [showFirdausRules, setShowFirdausRules] = useState<boolean>(false);
+  const [togglingFirdausLock, setTogglingFirdausLock] = useState<boolean>(false);
+  const lastFirdausMsgAtRef = useRef<number>(0);
 
   useEffect(() => {
     const unsubCfg = firdausCharityService.subscribeConfig(setFirdausConfig);
@@ -181,6 +313,134 @@ export default function ChatView({
       unsubCamp();
     };
   }, []);
+
+  useEffect(() => {
+    let cancelled = false;
+    if (!myUser?.uid) {
+      setFirdausAccess({ isGroupAdmin: false, subRole: null });
+      setMyEmailHash('');
+      return;
+    }
+    void firdausCharityService.checkManagerAccess().then((status) => {
+      if (cancelled) return;
+      setFirdausAccess({
+        isGroupAdmin: Boolean(status.canAccessDirectly),
+        subRole: status.subRole || (status.canAccessDirectly ? 'lead_admin' : null),
+      });
+    });
+    const email = typeof myUser.email === 'string' ? myUser.email.trim().toLowerCase() : '';
+    if (email && typeof crypto !== 'undefined' && crypto.subtle) {
+      void crypto.subtle
+        .digest('SHA-256', new TextEncoder().encode(email))
+        .then((buf) => {
+          if (cancelled) return;
+          const hex = Array.from(new Uint8Array(buf))
+            .map((b) => b.toString(16).padStart(2, '0'))
+            .join('')
+            .slice(0, 24);
+          setMyEmailHash(hex);
+        })
+        .catch(() => {});
+    } else {
+      setMyEmailHash('');
+    }
+    return () => {
+      cancelled = true;
+    };
+  }, [myUser?.uid, myUser?.email]);
+
+  const isFirdausAdmin = Boolean(isAdmin || firdausAccess.isGroupAdmin);
+  const canModerateFirdaus = Boolean(
+    isAdmin || firdausAccess.subRole === 'lead_admin' || firdausAccess.subRole === 'moderator'
+  );
+  const isBannedInFirdaus = Boolean(
+    !isFirdausAdmin &&
+      ((myUser?.uid && firdausConfig.bannedUids?.includes(myUser.uid)) ||
+        (myEmailHash && firdausConfig.bannedEmailHashes?.includes(myEmailHash)))
+  );
+  const isMutedInFirdaus = Boolean(
+    !isFirdausAdmin &&
+      !isBannedInFirdaus &&
+      ((myUser?.uid && firdausConfig.mutedUids?.includes(myUser.uid)) ||
+        (myEmailHash && firdausConfig.mutedEmailHashes?.includes(myEmailHash)))
+  );
+
+  const handleQuickToggleFirdausLock = async () => {
+    if (!canModerateFirdaus || !auth.currentUser || togglingFirdausLock) return;
+    setTogglingFirdausLock(true);
+    try {
+      const idToken = await auth.currentUser.getIdToken();
+      const nextLocked = !firdausConfig.chatLocked;
+      const res = await apiFetch('/api/firdaus/manager/config', {
+        method: 'PATCH',
+        headers: {
+          'Content-Type': 'application/json',
+          Authorization: `Bearer ${idToken}`,
+        },
+        body: JSON.stringify({ chatLocked: nextLocked }),
+      });
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok) {
+        showChatNotice(data?.error || 'Could not update chat lock state.', 'error');
+        return;
+      }
+      if (data.config) {
+        const merged = { ...DEFAULT_FIRDAUS_CONFIG, ...data.config };
+        setFirdausConfig(merged);
+        firdausCharityService.applyServerSnapshot(merged, data.campaigns || firdausCampaigns, data.updates);
+      }
+      showChatNotice(nextLocked ? 'Broadcast-only mode enabled.' : 'Group chat unlocked for members.', 'info');
+    } catch {
+      showChatNotice('Network error toggling chat lock.', 'error');
+    } finally {
+      setTogglingFirdausLock(false);
+    }
+  };
+
+  const handleQuickModerateFirdausMember = (msg: Message, action: 'mute' | 'ban') => {
+    if (!canModerateFirdaus || !msg.senderId || msg.senderId === 'partner_firdaus' || msg.senderId === 'system') return;
+    const label = msg.senderName || 'this member';
+    setPendingConfirm({
+      title: action === 'ban' ? `Restrict ${label}?` : `Mute ${label}?`,
+      message:
+        action === 'ban'
+          ? `${label} will no longer be able to post inside the Firdaus Charity Organisation group until restored from the Firdaus portal.`
+          : `${label} will be muted inside the Firdaus Charity Organisation group until restored from the Firdaus portal.`,
+      confirmLabel: action === 'ban' ? 'Restrict member' : 'Mute member',
+      onConfirm: async () => {
+        if (!auth.currentUser) return;
+        try {
+          const idToken = await auth.currentUser.getIdToken();
+          const res = await apiFetch('/api/firdaus/manager/moderation', {
+            method: 'POST',
+            headers: {
+              'Content-Type': 'application/json',
+              Authorization: `Bearer ${idToken}`,
+            },
+            body: JSON.stringify({
+              action,
+              uid: msg.senderId,
+              displayName: msg.senderName || '',
+              reason: action === 'ban' ? 'Restricted from group chat' : 'Muted from group chat',
+            }),
+          });
+          const data = await res.json().catch(() => ({}));
+          if (!res.ok) {
+            showChatNotice(data?.error || 'Could not apply moderation action.', 'error');
+            return;
+          }
+          if (data.config) {
+            const merged = { ...DEFAULT_FIRDAUS_CONFIG, ...data.config };
+            setFirdausConfig(merged);
+            firdausCharityService.applyServerSnapshot(merged, data.campaigns || firdausCampaigns, data.updates);
+          }
+          showChatNotice(action === 'ban' ? `${label} has been restricted.` : `${label} has been muted.`, 'info');
+        } catch {
+          showChatNotice('Network error updating moderation status.', 'error');
+        }
+      },
+    });
+  };
 
   const [rooms, setRooms] = useState<Room[]>([]);
   const [activeRoom, setActiveRoom] = useState<Room | null>(null);
@@ -232,6 +492,13 @@ export default function ChatView({
   const [isGroupBusiness, setIsGroupBusiness] = useState(false);
   const [isListening, setIsListening] = useState(false);
   const [mobileViewState, setMobileViewState] = useState<'list' | 'chat'>('list');
+
+  useEffect(() => {
+    if (mobileViewState !== 'chat' || !activeRoom || activeTab !== 'messages') {
+      keyboardWasShrunkRef.current = false;
+      emitChatKeyboardState(false);
+    }
+  }, [mobileViewState, activeRoom?.id, activeTab]);
 
   // Media Lightbox Expansion State
   const [showLightbox, setShowLightbox] = useState(false);
@@ -480,16 +747,28 @@ export default function ChatView({
     saveSentRequests(nextSent);
     if (addHasanat) addHasanat(3);
 
+    const senderDisplayName =
+      myUser.displayName || (myUser.email ? myUser.email.split('@')[0] : 'Sanctuary Member');
+
     try {
-      await addDoc(collection(db, 'friend_requests'), {
+      const reqRef = await addDoc(collection(db, 'friend_requests'), {
         fromId: myUser.uid,
-        fromName: myUser.displayName || (myUser.email ? myUser.email.split('@')[0] : 'Sanctuary Member'),
+        fromName: senderDisplayName,
         fromPhoto: myUser.photoURL || '',
         toId: member.id,
         toName: member.name,
         status: 'pending',
         createdAt: serverTimestamp()
       });
+
+      void notificationService.dispatchChatRequestNotification({
+        recipientId: member.id,
+        senderId: myUser.uid,
+        senderName: senderDisplayName,
+        requestId: reqRef.id,
+      });
+
+      showChatNotice(`Chat request sent to ${member.name}.`);
     } catch (e) {
       console.warn("Could not save friend request to Firestore, saved locally", e);
     }
@@ -587,6 +866,15 @@ export default function ChatView({
           createdBy: myUid
         }, { merge: true }).catch(err => console.warn("Could not save room to firestore:", err));
       }
+    }
+
+    if (myUser?.uid && req.fromId && !req.fromId.startsWith('local_')) {
+      void notificationService.dispatchChatRequestAcceptedNotification({
+        recipientId: req.fromId,
+        accepterId: myUid,
+        accepterName: myUser.displayName || (myUser.email ? myUser.email.split('@')[0] : 'Sanctuary Member'),
+        roomId,
+      });
     }
 
     setActiveRoom(existingRoom);
@@ -707,6 +995,7 @@ export default function ChatView({
   const canManageRoom = (room: Room | null) => {
     if (!room || !myUser) return false;
     if (isAdmin) return true;
+    if (room.id === 'group_firdaws_charity' && canModerateFirdaus) return true;
     if (room.isPartner || isStarterSharedGroup(room)) return false;
     if (room.type === 'private') {
       return !room.participants || room.participants.includes(myUser.uid);
@@ -727,6 +1016,9 @@ export default function ChatView({
 
   const canDeleteMessage = (msg: Message) => {
     if (!myUser) return false;
+    if (activeRoom?.id === 'group_firdaws_charity' && canModerateFirdaus && msg.senderId !== 'partner_firdaus') {
+      return true;
+    }
     return msg.senderId === myUser.uid || isAdmin;
   };
 
@@ -1073,9 +1365,44 @@ export default function ChatView({
 
     if ((!textToSend.trim() && !imageToSend && !audioToSend) || !activeRoom || !myUser) return;
 
-    if (activeRoom.id === 'group_firdaws_charity' && firdausConfig.chatLocked && !isAdmin) {
-      showChatNotice('Broadcast-Only Mode is active. Only Firdaus Charity admins can post messages right now.', 'error');
-      return;
+    if (activeRoom.id === 'group_firdaws_charity' && !isFirdausAdmin) {
+      if (isBannedInFirdaus) {
+        showChatNotice('Your posting access to the Firdaus Charity group has been restricted by group admins.', 'error');
+        return;
+      }
+      if (isMutedInFirdaus) {
+        showChatNotice('You are currently muted in the Firdaus Charity group.', 'error');
+        return;
+      }
+      if (firdausConfig.chatLocked) {
+        showChatNotice('Broadcast-Only Mode is active. Only Firdaus Charity admins can post messages right now.', 'error');
+        return;
+      }
+      if (firdausConfig.allowMediaInChat === false && (imageToSend || audioToSend)) {
+        showChatNotice('Photos and voice notes are currently limited to Firdaus Charity admins.', 'error');
+        return;
+      }
+      const slowSec = Number(firdausConfig.slowModeSeconds || 0);
+      if (slowSec > 0) {
+        const elapsedSec = Math.floor((Date.now() - lastFirdausMsgAtRef.current) / 1000);
+        if (elapsedSec < slowSec) {
+          showChatNotice(`Slow mode is active. Please wait ${slowSec - elapsedSec}s before sending another message.`, 'error');
+          return;
+        }
+      }
+      const blocked = Array.isArray(firdausConfig.blockedWords) ? firdausConfig.blockedWords : [];
+      if (blocked.length > 0 && textToSend.trim()) {
+        const normalized = textToSend.toLowerCase();
+        const hit = blocked.some((word) => {
+          const clean = String(word || '').trim().toLowerCase();
+          return clean.length > 0 && normalized.includes(clean);
+        });
+        if (hit) {
+          showChatNotice('Your message contains a word restricted by Firdaus Charity group guidelines.', 'error');
+          return;
+        }
+      }
+      lastFirdausMsgAtRef.current = Date.now();
     }
 
     const msgData: Message = {
@@ -1202,6 +1529,21 @@ export default function ChatView({
         lastSenderId: myUser.uid,
         updatedAt: serverTimestamp()
       }, { merge: true });
+
+      const recipientIds = Array.isArray((activeRoom as any).participants)
+        ? (activeRoom as any).participants.filter((pid: any) => typeof pid === 'string' && pid && pid !== myUser.uid)
+        : [];
+      if (recipientIds.length > 0 && recipientIds.length <= 100) {
+        void notificationService.dispatchChatMessageNotification({
+          recipientIds,
+          senderId: myUser.uid,
+          senderName: msgData.senderName || myUser.displayName || 'Sanctuary Member',
+          text: previewText,
+          roomId: activeRoom.id,
+          roomName: activeRoom.name,
+          isGroup: activeRoom.type !== 'private',
+        });
+      }
     } catch (err) {
       console.warn("Firestore message write fallback:", err);
     }
@@ -1886,10 +2228,40 @@ export default function ChatView({
 
   const availableEmojis = ['❤️', '🤲', '👍', '🔥', '🌙', '🕌', '👏', '⭐'];
 
+  useEffect(() => {
+    setShowRoomMenu(false);
+    setSelectedMessageId(null);
+    setShowEmojiPickerFor(null);
+    setShowAttachmentMenu(false);
+  }, [activeRoom?.id]);
+
+  useEffect(() => {
+    if (!showRoomMenu) return;
+    const handlePointerDown = (event: MouseEvent | TouchEvent) => {
+      if (roomMenuRef.current && !roomMenuRef.current.contains(event.target as Node)) {
+        setShowRoomMenu(false);
+      }
+    };
+    const handleEscape = (event: KeyboardEvent) => {
+      if (event.key === 'Escape') {
+        event.stopPropagation();
+        setShowRoomMenu(false);
+      }
+    };
+    document.addEventListener('mousedown', handlePointerDown);
+    document.addEventListener('touchstart', handlePointerDown, { passive: true });
+    window.addEventListener('keydown', handleEscape, true);
+    return () => {
+      document.removeEventListener('mousedown', handlePointerDown);
+      document.removeEventListener('touchstart', handlePointerDown);
+      window.removeEventListener('keydown', handleEscape, true);
+    };
+  }, [showRoomMenu]);
+
   if (!myUser) return null;
 
   return (
-    <div className="flex h-[calc(100dvh-132px)] min-h-[460px] md:h-[700px] relative font-sans w-full max-w-full min-w-0">
+    <div className={`flex relative font-sans w-full max-w-full min-w-0 md:h-[calc(100dvh-104px)] md:min-h-[580px] md:max-h-[860px] md:rounded-2xl md:border md:border-white/10 md:bg-brand-sidebar/45 md:shadow-xl md:overflow-hidden ${isKeyboardOpen && mobileViewState === 'chat' ? 'h-[calc(100dvh-74px)] min-h-0' : 'h-[calc(100dvh-132px)] min-h-[440px]'}`}>
       {chatNotice && (
         <div
           className={`fixed bottom-24 left-1/2 -translate-x-1/2 z-[150] px-4 py-2.5 rounded-xl border shadow-xl text-xs font-semibold backdrop-blur-md ${
@@ -1902,45 +2274,43 @@ export default function ChatView({
         </div>
       )}
       
-      {/* 1. Left Sidebar Panel (Container-Free Open Panel) */}
-      <div className={`w-full md:w-80 lg:w-84 md:border-r border-white/10 flex flex-col transition-all duration-300 shrink-0 ${mobileViewState === 'chat' ? 'hidden md:flex' : 'flex'}`}>
+      {/* 1. Left Sidebar Panel */}
+      <div className={`w-full md:w-80 lg:w-84 md:border-r border-white/10 flex flex-col shrink-0 min-h-0 ${mobileViewState === 'chat' ? 'hidden md:flex' : 'flex'}`}>
         
         {/* Habibi Chat Sidebar Header */}
-        <div className="py-3.5 px-1 sm:px-3 flex items-center justify-between shrink-0 border-b border-white/10">
-          <div className="flex items-center gap-3">
-            <div className="w-10 h-10 rounded-full bg-brand-primary/20 border border-brand-primary/40 flex items-center justify-center text-brand-primary font-bold text-sm overflow-hidden">
+        <div className="px-4 py-3.5 flex items-center justify-between gap-3 shrink-0 border-b border-white/10">
+          <div className="flex items-center gap-3 min-w-0">
+            <div className="w-10 h-10 rounded-full bg-brand-primary/20 border border-brand-primary/35 flex items-center justify-center text-brand-primary font-bold text-sm overflow-hidden shrink-0">
               {myUser.photoURL ? (
                 <img src={myUser.photoURL} alt="" className="w-full h-full object-cover" />
               ) : (
                 myUser.displayName?.[0] || 'U'
               )}
             </div>
-            <div>
-              <h2 className="text-sm font-bold text-app-text leading-tight flex items-center gap-1.5">
-                <span>Habibi Chat</span>
-                <span className="text-[10px] text-brand-primary font-semibold">&bull; Ummah</span>
+            <div className="min-w-0">
+              <h2 className="text-sm font-bold text-app-text leading-tight truncate">
+                Habibi Chat
               </h2>
-              <p className="text-[10px] text-brand-primary font-medium flex items-center gap-1.5 tabular-nums">
-                <span className="w-1.5 h-1.5 rounded-full bg-emerald-400 inline-block" />
-                Online &bull; {friends.length} Sanctuary Friends
+              <p className="text-xs text-app-text-muted leading-tight mt-0.5 tabular-nums truncate">
+                Online · {friends.length} {friends.length === 1 ? 'friend' : 'friends'}
               </p>
             </div>
           </div>
 
-          <div className="flex items-center gap-1">
-            <button 
-              onClick={() => setShowCreateGroup(true)}
-              className="p-2 text-app-text-muted hover:text-brand-primary hover:bg-white/5 rounded-full transition-all cursor-pointer"
-              title="New Channel / Group"
-            >
-              <Plus size={19} />
-            </button>
-          </div>
+          <button
+            type="button"
+            onClick={() => setShowCreateGroup(true)}
+            className="w-10 h-10 rounded-xl bg-brand-primary/15 border border-brand-primary/30 text-brand-primary hover:bg-brand-primary hover:text-brand-depth flex items-center justify-center transition-colors cursor-pointer shrink-0"
+            title="New group or channel"
+            aria-label="New group or channel"
+          >
+            <Plus size={18} />
+          </button>
         </div>
 
         {/* Navigation Tabs */}
-        <div className="py-2.5 px-1 sm:px-3 border-b border-white/10">
-          <div className="flex border-b border-white/5 gap-1">
+        <div className="px-3 py-2.5 border-b border-white/10 shrink-0">
+          <div className="p-1 rounded-xl bg-white/[0.04] border border-white/10 grid grid-cols-3 gap-1">
             {[
               { id: 'messages', label: 'Chats', icon: MessageCircle },
               { id: 'ummah', label: 'Explore', icon: Globe },
@@ -1948,17 +2318,20 @@ export default function ChatView({
             ].map(tab => (
               <button
                 key={tab.id}
+                type="button"
                 onClick={() => setActiveTab(tab.id as any)}
-                className={`flex-1 flex items-center justify-center gap-1.5 py-1.5 rounded-lg text-xs font-bold transition-all cursor-pointer relative ${
-                  activeTab === tab.id 
-                    ? 'bg-brand-primary text-brand-depth shadow-md' 
-                    : 'text-app-text-muted hover:text-app-text'
+                className={`min-h-[38px] px-2 rounded-lg text-xs font-semibold flex items-center justify-center gap-1.5 transition-colors cursor-pointer ${
+                  activeTab === tab.id
+                    ? 'bg-brand-primary text-brand-depth shadow-sm font-bold'
+                    : 'text-app-text-muted hover:text-app-text hover:bg-white/[0.04]'
                 }`}
               >
-                <tab.icon size={14} />
-                <span className="text-[11px]">{tab.label}</span>
+                <tab.icon size={14} className="shrink-0" />
+                <span className="truncate">{tab.label}</span>
                 {tab.count ? (
-                  <span className="ml-1 px-1.5 py-0.2 bg-red-500 text-white rounded-full text-[9px] font-black">
+                  <span className={`px-1.5 py-0.5 rounded-full text-[10px] font-bold leading-none tabular-nums ${
+                    activeTab === tab.id ? 'bg-brand-depth/20 text-brand-depth' : 'bg-red-500 text-white'
+                  }`}>
                     {tab.count}
                   </span>
                 ) : null}
@@ -1968,88 +2341,84 @@ export default function ChatView({
         </div>
 
         {/* Sidebar Chat List */}
-        <div className="flex-1 overflow-y-auto divide-y divide-white/5 no-scrollbar">
+        <div className="flex-1 overflow-y-auto no-scrollbar">
           {activeTab === 'messages' && (
-            <>
+            <div className="p-2 space-y-0.5">
               {rooms.map(room => {
                 const isActive = activeRoom?.id === room.id;
                 const isBiz = isBusinessRoom(room);
+                const isPartner = room.id === 'group_firdaws_charity' || room.isPartner;
                 return (
                   <div key={room.id} className="relative group/room">
                     <button
+                      type="button"
                       onClick={() => {
                         selectActiveRoom(room);
                         setMobileViewState('chat');
                       }}
-                      className={`w-full text-left p-3.5 pr-10 transition-all flex items-center gap-3 cursor-pointer ${
+                      className={`w-full text-left rounded-xl px-3 py-3 transition-colors flex items-center gap-3 cursor-pointer border ${
+                        canDeleteRoom(room) ? 'pr-11' : 'pr-3'
+                      } ${
                         isActive
-                          ? 'bg-brand-primary/15 border-l-2 border-brand-primary'
-                          : 'hover:bg-white/5 bg-transparent'
+                          ? 'bg-brand-primary/14 border-brand-primary/30'
+                          : 'bg-transparent border-transparent hover:bg-white/[0.05]'
                       }`}
                     >
-                      {/* WhatsApp Circle Avatar */}
-                      <div className={`relative w-12 h-12 rounded-full border flex items-center justify-center shrink-0 overflow-hidden ${
-                        room.id === 'group_firdaws_charity' || room.isPartner
-                          ? 'bg-emerald-950/80 border-brand-primary/50 text-brand-primary p-1.5'
-                          : 'bg-white/5 border-white/10 text-brand-primary'
+                      <div className={`relative w-11 h-11 rounded-full border flex items-center justify-center shrink-0 overflow-hidden ${
+                        isPartner
+                          ? 'bg-emerald-950/80 border-brand-primary/45 text-brand-primary p-1.5'
+                          : 'bg-white/[0.05] border-white/10 text-brand-primary'
                       }`}>
-                        {room.id === 'group_firdaws_charity' || room.isPartner ? (
+                        {isPartner ? (
                           <FirdawsLogo variant="icon" size="sm" dark={true} className="w-full h-full object-contain" />
                         ) : room.type === 'business' || isBiz ? (
-                          <Briefcase size={20} className="text-brand-primary" />
+                          <Briefcase size={19} className="text-brand-primary" />
                         ) : room.type === 'group' ? (
-                          <Users size={20} className="text-brand-primary" />
+                          <Users size={19} className="text-brand-primary" />
                         ) : (
                           getRoomPhoto(room) ? (
                             <img src={getRoomPhoto(room)} alt="" className="w-full h-full object-cover" />
                           ) : (
-                            <UserIcon size={20} className="text-app-text-dim" />
+                            <UserIcon size={19} className="text-app-text-dim" />
                           )
                         )}
                       </div>
 
                       <div className="min-w-0 flex-1">
-                        <div className="flex items-center justify-between gap-1">
-                          <div className="flex items-center gap-1.5 truncate">
-                            <p className="font-semibold text-xs md:text-sm text-app-text truncate">{getRoomName(room)}</p>
-                            {room.verified || room.id === 'group_firdaws_charity' || room.isPartner ? (
+                        <div className="flex items-center justify-between gap-2">
+                          <div className="flex items-center gap-1.5 min-w-0">
+                            <p className="font-semibold text-sm text-app-text truncate">{getRoomName(room)}</p>
+                            {room.verified || isPartner ? (
                               <span className="shrink-0 text-brand-primary" title="Verified Official Partner">
                                 <ShieldCheck size={13} className="fill-brand-primary/20 text-brand-primary" />
                               </span>
                             ) : null}
                           </div>
-                          <span className="text-[10px] text-app-text-dim shrink-0 font-medium">
-                            {room.id === 'group_firdaws_charity' || room.isPartner ? (
-                              <span className="text-[9px] px-1.5 py-0.2 bg-brand-primary/20 text-brand-accent rounded font-bold border border-brand-primary/40">
-                                PARTNER
-                              </span>
+                          <span className="text-[11px] shrink-0 font-medium tabular-nums text-app-text-dim">
+                            {isPartner ? (
+                              <span className="text-brand-primary">Partner</span>
                             ) : isBiz ? (
-                              <span className="text-[9px] text-brand-primary font-bold">💼 BIZ</span>
+                              <span className="text-brand-primary">Business</span>
                             ) : room.type === 'group' && room.participants && room.participants.length > 1 ? (
-                              <span className="text-[9px] text-app-text-dim">{room.participants.length} members</span>
+                              `${room.participants.length} members`
                             ) : (
                               'Now'
                             )}
                           </span>
                         </div>
-                        <div className="flex items-center justify-between gap-1 mt-0.5">
-                          <p className="text-xs text-app-text-muted truncate">
-                            {room.lastMessage || 'Tap to send a message...'}
-                          </p>
-                          {isActive && (
-                            <span className="w-2 h-2 rounded-full bg-brand-primary shrink-0" />
-                          )}
-                        </div>
+                        <p className="text-xs text-app-text-muted truncate mt-0.5">
+                          {room.lastMessage || 'Tap to send a message...'}
+                        </p>
                       </div>
                     </button>
 
-                    {/* Room Delete Trash Icon (Admin or Private/Group Creator Only) */}
                     {canDeleteRoom(room) && (
                       <button
                         type="button"
                         onClick={(e) => handleDeleteRoom(room, e)}
                         title="Delete conversation"
-                        className="absolute right-2.5 top-1/2 -translate-y-1/2 p-1.5 rounded-lg opacity-0 group-hover/room:opacity-100 text-app-text-dim hover:text-red-400 hover:bg-white/10 transition-all cursor-pointer"
+                        aria-label={`Delete ${getRoomName(room)}`}
+                        className="absolute right-2 top-1/2 -translate-y-1/2 w-8 h-8 rounded-lg flex items-center justify-center opacity-70 md:opacity-0 md:group-hover/room:opacity-100 focus-visible:opacity-100 text-app-text-dim hover:text-red-400 hover:bg-white/10 transition-all cursor-pointer"
                       >
                         <Trash2 size={14} />
                       </button>
@@ -2060,12 +2429,12 @@ export default function ChatView({
 
               {rooms.length === 0 && (
                 <div className="py-20 text-center text-app-text-dim">
-                  <MessageCircle size={36} className="mx-auto mb-2 opacity-30 text-brand-primary" />
-                  <p className="text-xs font-semibold">No chats yet</p>
-                  <p className="text-[11px] opacity-70 mt-0.5">Click Explore to meet Habibi friends</p>
+                  <MessageCircle size={34} className="mx-auto mb-2 opacity-30 text-brand-primary" />
+                  <p className="text-sm font-semibold">No chats yet</p>
+                  <p className="text-xs opacity-75 mt-0.5">Open Explore to connect with friends</p>
                 </div>
               )}
-            </>
+            </div>
           )}
 
           {/* Explore Sanctuary Community & Connect as Friends */}
@@ -2141,39 +2510,43 @@ export default function ChatView({
                             </div>
                           </div>
 
-                          <div className="flex items-center gap-1.5 pt-1 border-t border-white/5">
+                          <div className="flex items-center gap-2 pt-1.5">
                             {isFriend ? (
                               <button
+                                type="button"
                                 onClick={() => handleStartDirectChat(member)}
-                                className="flex-1 py-1.5 bg-brand-primary hover:bg-brand-secondary text-brand-depth font-bold text-xs rounded-xl transition-all cursor-pointer flex items-center justify-center gap-1.5 shadow-sm"
+                                className="flex-1 min-h-[38px] px-3.5 bg-brand-primary hover:bg-brand-secondary text-brand-depth font-semibold text-xs rounded-xl transition-colors cursor-pointer flex items-center justify-center gap-1.5"
                               >
-                                <MessageCircle size={13} />
-                                <span>Message Habibi</span>
+                                <MessageCircle size={14} />
+                                <span>Message</span>
                               </button>
                             ) : isSent ? (
-                              <div className="flex-1 flex items-center gap-1.5">
-                                <span className="flex-1 py-1.5 bg-white/5 text-app-text-dim text-center text-xs font-semibold rounded-xl border border-white/10">
-                                  ⏳ Request Sent
+                              <>
+                                <span className="flex-1 min-h-[38px] px-3 bg-white/[0.04] text-app-text-dim text-center text-xs font-semibold rounded-xl border border-white/10 flex items-center justify-center">
+                                  Request sent
                                 </span>
                                 <button
+                                  type="button"
                                   onClick={() => handleCancelSentRequest(member.id)}
-                                  className="px-2.5 py-1.5 bg-red-500/10 hover:bg-red-500/20 text-red-400 text-xs rounded-xl font-semibold transition-all cursor-pointer"
+                                  className="min-h-[38px] px-3.5 bg-red-500/10 hover:bg-red-500/20 text-red-400 text-xs rounded-xl font-semibold transition-colors cursor-pointer"
                                 >
                                   Cancel
                                 </button>
-                              </div>
+                              </>
                             ) : (
                               <>
                                 <button
+                                  type="button"
                                   onClick={() => handleSendFriendRequest(member)}
-                                  className="flex-1 py-1.5 bg-brand-primary hover:bg-brand-secondary text-brand-depth font-bold text-xs rounded-xl transition-all cursor-pointer flex items-center justify-center gap-1.5 shadow-sm"
+                                  className="flex-1 min-h-[38px] px-3.5 bg-brand-primary hover:bg-brand-secondary text-brand-depth font-semibold text-xs rounded-xl transition-colors cursor-pointer flex items-center justify-center gap-1.5"
                                 >
-                                  <Users size={13} />
-                                  <span>Add Friend</span>
+                                  <UserPlus size={14} />
+                                  <span>Add friend</span>
                                 </button>
                                 <button
+                                  type="button"
                                   onClick={() => handleStartDirectChat(member)}
-                                  className="px-3 py-1.5 bg-white/5 hover:bg-white/10 text-app-text text-xs font-semibold rounded-xl border border-white/10 transition-all cursor-pointer"
+                                  className="min-h-[38px] px-3.5 bg-white/[0.05] hover:bg-white/10 text-app-text text-xs font-semibold rounded-xl border border-white/10 transition-colors cursor-pointer"
                                 >
                                   Chat
                                 </button>
@@ -2216,15 +2589,17 @@ export default function ChatView({
 
                         <div className="flex items-center gap-2 pt-1">
                           <button
+                            type="button"
                             onClick={() => handleAcceptRequest(req)}
-                            className="flex-1 py-1.5 bg-brand-primary hover:bg-brand-secondary text-brand-depth font-bold text-xs rounded-xl transition-all cursor-pointer flex items-center justify-center gap-1 shadow-sm"
+                            className="flex-1 min-h-[38px] px-3.5 bg-brand-primary hover:bg-brand-secondary text-brand-depth font-semibold text-xs rounded-xl transition-colors cursor-pointer flex items-center justify-center gap-1.5"
                           >
-                            <Check size={13} />
-                            <span>Accept & Chat</span>
+                            <Check size={14} />
+                            <span>Accept & chat</span>
                           </button>
                           <button
+                            type="button"
                             onClick={() => handleDeclineRequest(req.id)}
-                            className="px-3 py-1.5 bg-white/5 hover:bg-white/10 text-app-text-dim hover:text-red-400 font-semibold text-xs rounded-xl transition-all cursor-pointer"
+                            className="min-h-[38px] px-3.5 bg-white/[0.05] hover:bg-white/10 border border-white/10 text-app-text-muted hover:text-red-400 font-semibold text-xs rounded-xl transition-colors cursor-pointer"
                           >
                             Decline
                           </button>
@@ -2340,20 +2715,23 @@ export default function ChatView({
         {activeRoom ? (
           <>
             {/* Chat Room Top Header Bar */}
-            <div className="p-3 px-4 border-b border-white/10 flex items-center justify-between shrink-0 sticky top-0 z-20 backdrop-blur-md">
-              <div className="flex items-center gap-3 min-w-0">
-                <button 
+            <div className="px-3 sm:px-4 py-3 border-b border-white/10 flex items-center justify-between gap-2.5 shrink-0 sticky top-0 z-20 bg-brand-depth/70 backdrop-blur-md">
+              <div className="flex items-center gap-2.5 sm:gap-3 min-w-0 flex-1">
+                <button
+                  type="button"
                   onClick={() => {
                     setActiveRoom(null);
                     setMobileViewState('list');
-                  }} 
-                  className="md:hidden p-1.5 text-app-text-muted hover:text-white rounded-full cursor-pointer"
+                  }}
+                  className="md:hidden w-9 h-9 rounded-xl bg-white/[0.05] border border-white/10 text-app-text-muted hover:text-white flex items-center justify-center shrink-0 cursor-pointer transition-colors"
+                  aria-label="Back to chats"
                 >
-                  <ArrowLeft size={20} />
+                  <ArrowLeft size={18} />
                 </button>
 
-                {/* Contact Avatar with Online Dot */}
-                <button 
+                {/* Contact Avatar */}
+                <button
+                  type="button"
                   onClick={() => {
                     const roomPhoto = getRoomPhoto(activeRoom);
                     setSelectedProfileForLightbox({
@@ -2366,136 +2744,169 @@ export default function ChatView({
                     });
                     setShowProfileLightbox(true);
                   }}
-                  className="relative group/avatar cursor-pointer text-left focus:outline-none"
+                  className="relative group/avatar cursor-pointer text-left focus:outline-none shrink-0"
                   title="Expand profile picture"
                 >
                   <div className={`w-10 h-10 rounded-full border flex items-center justify-center shrink-0 overflow-hidden font-bold transition-transform group-hover/avatar:scale-105 ${
                     activeRoom.id === 'group_firdaws_charity' || activeRoom.isPartner
                       ? 'bg-emerald-950/80 border-brand-primary/50 text-brand-primary p-1'
-                      : 'bg-white/5 border-white/10 text-brand-primary'
+                      : 'bg-white/[0.05] border-white/10 text-brand-primary'
                   }`}>
                     {activeRoom.id === 'group_firdaws_charity' || activeRoom.isPartner ? (
                       <FirdawsLogo variant="icon" size="sm" dark={true} className="w-full h-full object-contain" />
                     ) : isBusinessRoom(activeRoom) ? (
-                      <Briefcase size={20} className="text-brand-primary" />
+                      <Briefcase size={18} className="text-brand-primary" />
                     ) : getRoomPhoto(activeRoom) ? (
                       <img src={getRoomPhoto(activeRoom)} alt="" className="w-full h-full object-cover" />
                     ) : (
-                      <Users size={20} className="text-brand-primary" />
+                      <Users size={18} className="text-brand-primary" />
                     )}
                   </div>
-                  <span className="absolute bottom-0 right-0 w-2.5 h-2.5 rounded-full bg-brand-primary border-2 border-brand-sidebar" />
                 </button>
 
-                <div className="min-w-0">
-                  <div className="flex items-center gap-2">
-                    <button 
+                <div className="min-w-0 flex-1">
+                  <div className="flex items-center gap-1.5 min-w-0">
+                    <button
+                      type="button"
                       onClick={() => setShowRoomInfoModal(true)}
-                      className="text-sm md:text-base font-bold text-app-text truncate hover:text-brand-primary transition-colors cursor-pointer text-left"
+                      className="text-sm sm:text-base font-bold text-app-text truncate hover:text-brand-primary transition-colors cursor-pointer text-left"
                     >
                       {getRoomName(activeRoom)}
                     </button>
                     {activeRoom.verified || activeRoom.id === 'group_firdaws_charity' || activeRoom.isPartner ? (
-                      <span className="text-brand-primary shrink-0" title="Verified Strategic Partner">
+                      <span className="text-brand-primary shrink-0" title="Verified Official Partner">
                         <ShieldCheck size={14} className="fill-brand-primary/20 text-brand-primary" />
                       </span>
                     ) : null}
-                    {activeRoom.id === 'group_firdaws_charity' || activeRoom.isPartner ? (
-                      <span className="px-2 py-0.5 rounded bg-brand-primary/20 text-brand-accent text-[9px] font-bold border border-brand-primary/40 shrink-0">
-                        ★ GLOBAL PARTNER
-                      </span>
-                    ) : isBusinessRoom(activeRoom) ? (
-                      <span className="px-2 py-0.5 rounded bg-brand-primary/20 text-brand-primary text-[9px] font-bold border border-brand-primary/30 shrink-0">
-                        💼 Business
-                      </span>
-                    ) : (
-                      <span className="px-1.5 py-0.2 rounded bg-white/5 text-app-text-dim text-[9px] font-medium border border-white/10 shrink-0 flex items-center gap-1">
-                        <Clock size={9} className="text-amber-400" /> 48h Disappearing
-                      </span>
-                    )}
                   </div>
 
-                  <button 
+                  <button
+                    type="button"
                     onClick={() => setShowRoomInfoModal(true)}
-                    className="text-[11px] text-app-text-muted truncate hover:text-app-text text-left cursor-pointer flex items-center gap-1.5"
+                    className="w-full text-[11px] text-app-text-muted truncate hover:text-app-text text-left cursor-pointer block leading-snug"
                   >
                     {isTyping ? (
-                      <span className="text-brand-primary font-medium">typing...</span>
-                    ) : activeRoom.participants && activeRoom.participants.length > 1 ? (
-                      <span>{activeRoom.participants.length} participants • tap for group info</span>
+                      <span className="text-brand-primary font-medium">Typing...</span>
                     ) : (
-                      'online • tap for info'
+                      [
+                        activeRoom.participants && activeRoom.participants.length > 1
+                          ? `${activeRoom.participants.length} members`
+                          : 'Online',
+                        activeRoom.id === 'group_firdaws_charity' || activeRoom.isPartner
+                          ? 'Global partner'
+                          : isBusinessRoom(activeRoom)
+                            ? 'Business · Saved'
+                            : 'Disappears in 48h'
+                      ].join(' · ')
                     )}
                   </button>
                 </div>
               </div>
 
-              {/* WhatsApp Header Action Icons */}
-              <div className="flex items-center gap-1 shrink-0 text-app-text-muted">
-                {/* Add Members to Group button - hidden for Firdauws Charity Organisation official hub */}
-                {activeRoom.type === 'group' && 
-                 activeRoom.id !== 'group_firdaws_charity' && 
-                 !activeRoom.isPartner && 
-                 !activeRoom.name?.toLowerCase().includes('firdauws') && 
+              {/* Clean Uniform Header Action Toolbar */}
+              <div className="flex items-center gap-1.5 shrink-0 text-app-text-muted">
+                {activeRoom.type === 'group' &&
+                 activeRoom.id !== 'group_firdaws_charity' &&
+                 !activeRoom.isPartner &&
+                 !activeRoom.name?.toLowerCase().includes('firdauws') &&
                  !activeRoom.name?.toLowerCase().includes('firdaus') && (
                   <button
+                    type="button"
                     onClick={() => {
                       setAddMembersSelected([]);
                       setAddMembersSearch('');
                       setShowAddMembersModal(true);
                     }}
-                    className="p-2 rounded-full hover:bg-white/5 text-brand-primary hover:text-brand-accent transition-all cursor-pointer flex items-center gap-1 text-xs font-semibold"
-                    title="Add users to this group"
+                    className="w-9 h-9 lg:w-auto lg:px-3 rounded-xl border border-brand-primary/30 bg-brand-primary/12 text-brand-primary hover:bg-brand-primary hover:text-brand-depth transition-colors cursor-pointer flex items-center justify-center gap-1.5 text-xs font-semibold shrink-0"
+                    title="Add members"
+                    aria-label="Add members to group"
                   >
-                    <UserPlus size={18} />
-                    <span className="hidden sm:inline text-[11px]">Add Members</span>
+                    <UserPlus size={16} />
+                    <span className="hidden lg:inline">Add</span>
                   </button>
                 )}
 
-                {/* Group / Room Info button */}
                 <button
-                  onClick={() => setShowRoomInfoModal(true)}
-                  className="p-2 rounded-full hover:bg-white/5 hover:text-app-text transition-all cursor-pointer"
-                  title="Group Info & Members"
-                >
-                  <Info size={18} />
-                </button>
-                {/* Search In Chat */}
-                <button
+                  type="button"
                   onClick={() => setChatSearchOpen(!chatSearchOpen)}
-                  className={`p-2 rounded-full hover:bg-white/5 transition-all cursor-pointer ${
-                    chatSearchOpen ? 'text-brand-primary bg-white/10' : 'hover:text-app-text'
+                  className={`w-9 h-9 rounded-xl border flex items-center justify-center transition-colors cursor-pointer shrink-0 ${
+                    chatSearchOpen
+                      ? 'border-brand-primary/50 bg-brand-primary/15 text-brand-primary'
+                      : 'border-white/10 bg-white/[0.04] hover:bg-white/10 hover:text-app-text'
                   }`}
                   title="Search messages"
+                  aria-label="Search messages"
                 >
-                  <Search size={18} />
+                  <Search size={16} />
                 </button>
 
-                {/* Business / Ephemeral Toggle (Admin / Room Owner Only) */}
-                {canManageRoom(activeRoom) && (
-                  <button
-                    onClick={handleToggleRoomBusinessMode}
-                    className={`px-2.5 py-1 rounded-full text-[11px] font-semibold flex items-center gap-1.5 transition-all cursor-pointer border ${
-                      isBusinessRoom(activeRoom)
-                        ? 'bg-brand-primary/20 text-brand-primary border-brand-primary/40 hover:bg-brand-primary/30'
-                        : 'bg-white/5 text-app-text-dim border-white/10 hover:text-app-text'
-                    }`}
-                    title="Toggle Business mode"
-                  >
-                    <Briefcase size={13} />
-                    <span className="hidden sm:inline">{isBusinessRoom(activeRoom) ? 'Business Mode' : 'Make Business'}</span>
-                  </button>
-                )}
+                <button
+                  type="button"
+                  onClick={() => setShowRoomInfoModal(true)}
+                  className="w-9 h-9 rounded-xl border border-white/10 bg-white/[0.04] hover:bg-white/10 hover:text-app-text flex items-center justify-center transition-colors cursor-pointer shrink-0"
+                  title="Conversation info"
+                  aria-label="Conversation info"
+                >
+                  <Info size={16} />
+                </button>
 
-                {/* Clear Chat Trash (Admin / Room Owner Only) */}
                 {canManageRoom(activeRoom) && (
-                  <button
-                    onClick={handleClearChatHistory}
-                    className="p-2 hover:text-red-400 hover:bg-white/5 rounded-full transition-all cursor-pointer"
-                    title="Clear chat messages"
-                  >
-                    <Trash2 size={18} />
-                  </button>
+                  <div ref={roomMenuRef} className="relative">
+                    <button
+                      type="button"
+                      onClick={() => setShowRoomMenu((prev) => !prev)}
+                      className={`w-9 h-9 rounded-xl border flex items-center justify-center transition-colors cursor-pointer shrink-0 ${
+                        showRoomMenu
+                          ? 'border-brand-primary/50 bg-brand-primary/15 text-brand-primary'
+                          : 'border-white/10 bg-white/[0.04] hover:bg-white/10 hover:text-app-text'
+                      }`}
+                      title="Room options"
+                      aria-label="Room options"
+                      aria-expanded={showRoomMenu}
+                    >
+                      <MoreHorizontal size={17} />
+                    </button>
+
+                    <AnimatePresence>
+                      {showRoomMenu && (
+                        <motion.div
+                          initial={{ opacity: 0, scale: 0.96, y: 6 }}
+                          animate={{ opacity: 1, scale: 1, y: 0 }}
+                          exit={{ opacity: 0, scale: 0.96, y: 6 }}
+                          transition={{ duration: 0.14 }}
+                          className="absolute right-0 mt-2 w-56 rounded-xl bg-brand-depth/98 border border-white/15 shadow-2xl p-1.5 z-40 backdrop-blur-xl"
+                        >
+                          <button
+                            type="button"
+                            onClick={() => {
+                              setShowRoomMenu(false);
+                              handleToggleRoomBusinessMode();
+                            }}
+                            className="w-full min-h-[40px] px-3 py-2 rounded-lg text-left text-xs font-semibold text-app-text hover:bg-white/10 flex items-center gap-2.5 cursor-pointer transition-colors"
+                          >
+                            <Briefcase size={15} className="text-brand-primary shrink-0" />
+                            <span>
+                              {isBusinessRoom(activeRoom)
+                                ? 'Switch to 48h disappearing'
+                                : 'Enable business mode'}
+                            </span>
+                          </button>
+
+                          <button
+                            type="button"
+                            onClick={() => {
+                              setShowRoomMenu(false);
+                              handleClearChatHistory();
+                            }}
+                            className="w-full min-h-[40px] px-3 py-2 rounded-lg text-left text-xs font-semibold text-rose-300 hover:bg-rose-500/15 hover:text-rose-200 flex items-center gap-2.5 cursor-pointer transition-colors"
+                          >
+                            <Trash2 size={15} className="shrink-0" />
+                            <span>Clear chat messages</span>
+                          </button>
+                        </motion.div>
+                      )}
+                    </AnimatePresence>
+                  </div>
                 )}
               </div>
             </div>
@@ -2550,47 +2961,101 @@ export default function ChatView({
 
             {/* Firdaus Charity Organisation Live Campaign & Action Strip */}
             {activeRoom.id === 'group_firdaws_charity' && (
-              <div className="px-3 sm:px-4 py-2.5 bg-gradient-to-r from-emerald-500/15 via-brand-primary/10 to-amber-500/10 border-b border-emerald-500/25 flex flex-col sm:flex-row sm:items-center justify-between gap-2.5 shrink-0">
-                <div className="min-w-0 space-y-0.5">
-                  <div className="flex items-center gap-2 text-[11px] font-bold text-emerald-300">
-                    <Megaphone size={13} className="shrink-0 text-emerald-400" />
-                    <span className="truncate">{firdausConfig.bannerAnnouncement || firdausConfig.tagline}</span>
+              <div className="bg-gradient-to-r from-emerald-500/15 via-brand-primary/10 to-amber-500/10 border-b border-emerald-500/25 shrink-0">
+                <div className="px-3 sm:px-4 py-2.5 flex flex-col sm:flex-row sm:items-center justify-between gap-2.5">
+                  <div className="min-w-0 space-y-0.5">
+                    <div className="flex items-center gap-2 text-[11px] font-bold text-emerald-300">
+                      <Megaphone size={13} className="shrink-0 text-emerald-400" />
+                      <span className="truncate">{firdausConfig.bannerAnnouncement || firdausConfig.tagline}</span>
+                    </div>
+                    <p className="text-[10px] text-app-text-muted tabular-nums">
+                      {firdausCampaigns.filter((c) => c.status === 'active').length} active causes · ${Number(firdausConfig.totalRaisedUsd || 0).toLocaleString()} raised · {Number(firdausConfig.totalCoinsDonated || 0).toLocaleString()} Coins contributed
+                      {firdausConfig.chatLocked ? ' · Broadcast-Only' : ''}
+                      {Number(firdausConfig.slowModeSeconds || 0) > 0 ? ` · Slow mode ${firdausConfig.slowModeSeconds}s` : ''}
+                    </p>
                   </div>
-                  <p className="text-[10px] text-app-text-muted tabular-nums">
-                    {firdausCampaigns.filter((c) => c.status === 'active').length} active causes · ${Number(firdausConfig.totalRaisedUsd || 0).toLocaleString()} raised · {Number(firdausConfig.totalCoinsDonated || 0).toLocaleString()} Coins contributed
-                    {firdausConfig.chatLocked ? ' · Broadcast-Only' : ''}
-                  </p>
-                </div>
-                <div className="flex items-center gap-2 shrink-0">
-                  <button
-                    type="button"
-                    onClick={() => setShowFirdausHubModal(true)}
-                    className="px-3 py-1.5 rounded-xl bg-emerald-500 hover:bg-emerald-400 text-brand-depth font-black text-[11px] uppercase tracking-wider flex items-center gap-1.5 cursor-pointer transition-all"
-                  >
-                    <Coins size={12} />
-                    <span>Donate / Causes</span>
-                  </button>
-                  <button
-                    type="button"
-                    onClick={() => navigate('/firdaus-charity')}
-                    className="px-2.5 py-1.5 rounded-xl bg-white/10 hover:bg-white/20 text-app-text font-bold text-[11px] flex items-center gap-1 cursor-pointer transition-all"
-                    title="Open Full Firdaus Charity Hub Page"
-                  >
-                    <ExternalLink size={12} />
-                    <span className="hidden sm:inline">Full Hub</span>
-                  </button>
-                  {isAdmin && (
+                  <div className="flex flex-wrap items-center gap-1.5 shrink-0">
                     <button
                       type="button"
-                      onClick={() => navigate('/admin')}
-                      className="px-2.5 py-1.5 rounded-xl bg-amber-500/20 hover:bg-amber-500/30 border border-amber-500/40 text-amber-300 font-bold text-[11px] flex items-center gap-1 cursor-pointer transition-all"
-                      title="Control Firdaus Charity in Admin Dashboard"
+                      onClick={() => setShowFirdausHubModal(true)}
+                      className="min-h-[34px] px-3 rounded-xl bg-emerald-500 hover:bg-emerald-400 text-brand-depth font-semibold text-xs flex items-center gap-1.5 cursor-pointer transition-colors"
                     >
-                      <ShieldCheck size={12} />
-                      <span>Manage</span>
+                      <Coins size={13} />
+                      <span>Donate & causes</span>
                     </button>
-                  )}
+                    <button
+                      type="button"
+                      onClick={() => navigate('/firdaus-charity')}
+                      className="min-h-[34px] px-2.5 rounded-xl bg-white/10 hover:bg-white/15 border border-white/10 text-app-text font-semibold text-xs flex items-center gap-1.5 cursor-pointer transition-colors"
+                      title="Open full Firdaus Charity hub"
+                    >
+                      <ExternalLink size={13} />
+                      <span>Full hub</span>
+                    </button>
+                    {(firdausConfig.welcomeMessage || firdausConfig.groupRules) && (
+                      <button
+                        type="button"
+                        onClick={() => setShowFirdausRules((v) => !v)}
+                        className={`min-h-[34px] px-2.5 rounded-xl border text-xs font-semibold flex items-center gap-1 cursor-pointer transition-colors ${
+                          showFirdausRules
+                            ? 'bg-emerald-500/20 border-emerald-400/40 text-emerald-200'
+                            : 'bg-white/5 hover:bg-white/10 border-white/10 text-app-text'
+                        }`}
+                        title="View group welcome message and rules"
+                      >
+                        <BookOpen size={13} />
+                        <span>Rules</span>
+                      </button>
+                    )}
+                    {canModerateFirdaus && (
+                      <button
+                        type="button"
+                        disabled={togglingFirdausLock}
+                        onClick={() => void handleQuickToggleFirdausLock()}
+                        className={`min-h-[34px] px-2.5 rounded-xl border text-xs font-semibold flex items-center gap-1 cursor-pointer transition-colors disabled:opacity-50 ${
+                          firdausConfig.chatLocked
+                            ? 'bg-amber-500/20 border-amber-400/40 text-amber-200'
+                            : 'bg-white/5 hover:bg-white/10 border-white/10 text-app-text'
+                        }`}
+                        title={firdausConfig.chatLocked ? 'Unlock chat for all members' : 'Switch chat to broadcast-only'}
+                      >
+                        {firdausConfig.chatLocked ? <Unlock size={13} /> : <Lock size={13} />}
+                        <span>{firdausConfig.chatLocked ? 'Unlock' : 'Lock'}</span>
+                      </button>
+                    )}
+                    {isFirdausAdmin && (
+                      <button
+                        type="button"
+                        onClick={() => navigate('/firdaus-manage')}
+                        className="min-h-[34px] px-2.5 rounded-xl bg-amber-500/15 hover:bg-amber-500/25 border border-amber-500/35 text-amber-300 font-semibold text-xs flex items-center gap-1 cursor-pointer transition-colors"
+                        title="Open Firdaus Partner Portal"
+                      >
+                        <ShieldCheck size={13} />
+                        <span>Portal</span>
+                      </button>
+                    )}
+                    {isAdmin && (
+                      <button
+                        type="button"
+                        onClick={() => navigate('/admin')}
+                        className="min-h-[34px] px-2.5 rounded-xl bg-white/10 hover:bg-white/15 border border-white/15 text-slate-200 font-semibold text-xs flex items-center gap-1 cursor-pointer transition-colors"
+                        title="Manage in main Admin Dashboard"
+                      >
+                        <span>Admin</span>
+                      </button>
+                    )}
+                  </div>
                 </div>
+                {showFirdausRules && (firdausConfig.welcomeMessage || firdausConfig.groupRules) && (
+                  <div className="px-3 sm:px-4 py-2.5 border-t border-emerald-500/20 bg-black/25 text-xs space-y-1.5">
+                    {firdausConfig.welcomeMessage && (
+                      <p className="text-emerald-200 font-medium">{firdausConfig.welcomeMessage}</p>
+                    )}
+                    {firdausConfig.groupRules && (
+                      <p className="text-app-text-muted whitespace-pre-line leading-relaxed">{firdausConfig.groupRules}</p>
+                    )}
+                  </div>
+                )}
               </div>
             )}
 
@@ -2666,12 +3131,19 @@ export default function ChatView({
                           <CornerUpLeft size={16} className="text-brand-primary animate-pulse" />
                         </div>
 
-                        {/* Interactive Drag & Swipe Bubble */}
+                        {/* Interactive Drag & Swipe Bubble (tap to reveal actions on mobile) */}
                         <motion.div
                           drag="x"
                           dragConstraints={{ left: isMe ? -60 : 0, right: isMe ? 0 : 60 }}
                           dragElastic={0.25}
                           dragSnapToOrigin
+                          onClick={(e) => {
+                            const target = e.target as HTMLElement | null;
+                            if (target?.closest('button, a, input, textarea, img')) return;
+                            const selection = window.getSelection?.()?.toString();
+                            if (selection) return;
+                            setSelectedMessageId((prev) => (prev === msg.id ? null : msg.id));
+                          }}
                           onDragEnd={(_, info) => {
                             if ((!isMe && info.offset.x > 35) || (isMe && info.offset.x < -35) || Math.abs(info.offset.x) > 40) {
                               setReplyingTo(msg);
@@ -2680,10 +3152,10 @@ export default function ChatView({
                               }
                             }
                           }}
-                          className={`p-2.5 md:p-3 text-[13px] leading-relaxed shadow-md relative touch-pan-y ${
+                          className={`px-3.5 py-2.5 text-[13.5px] leading-relaxed shadow-sm relative touch-pan-y cursor-pointer sm:cursor-default ${
                             isMe
-                              ? 'bg-brand-primary/25 border border-brand-primary/35 text-app-text rounded-2xl rounded-tr-xs backdrop-blur-sm'
-                              : 'bg-white/10 border border-white/10 text-app-text rounded-2xl rounded-tl-xs backdrop-blur-sm'
+                              ? 'bg-brand-primary/24 border border-brand-primary/35 text-app-text rounded-2xl rounded-tr-sm'
+                              : 'bg-white/[0.08] border border-white/10 text-app-text rounded-2xl rounded-tl-sm'
                           }`}
                         >
                           {/* Forwarded Tag Badge */}
@@ -2774,15 +3246,15 @@ export default function ChatView({
                                   })}
                                 </div>
                                 <div className="flex items-center justify-between text-[10px] text-app-text-muted font-mono select-none">
-                                  <span>
+                                  <span className="tabular-nums">
                                     {playingAudioId === msg.id
-                                      ? `0:${audioPlaybackTime < 10 ? `0${audioPlaybackTime}` : audioPlaybackTime} / 0:${audioTotalDuration < 10 ? `0${audioTotalDuration}` : audioTotalDuration}`
-                                      : `0:${(msg.audioDuration || 5) < 10 ? `0${msg.audioDuration || 5}` : msg.audioDuration || 5}`
+                                      ? `${formatClockSeconds(audioPlaybackTime)} / ${formatClockSeconds(audioTotalDuration)}`
+                                      : formatClockSeconds(msg.audioDuration || 5)
                                     }
                                   </span>
                                   <div className="flex items-center gap-1">
                                     <Mic size={11} className={playingAudioId === msg.id ? "text-brand-primary animate-bounce" : "text-app-text-dim"} />
-                                    <span className="text-[9px] uppercase tracking-wider font-sans font-bold text-brand-primary">Voice</span>
+                                    <span className="text-[10px] font-sans font-semibold text-brand-primary">Voice</span>
                                   </div>
                                 </div>
                               </div>
@@ -2791,11 +3263,11 @@ export default function ChatView({
 
                           {/* Message Text */}
                           {msg.text && (
-                            <p className="whitespace-pre-wrap select-text pr-8">{msg.text}</p>
+                            <p className="whitespace-pre-wrap break-words select-text">{msg.text}</p>
                           )}
 
-                          {/* Timestamp & Double Blue Checkmark */}
-                          <div className="flex items-center justify-end gap-1 mt-0.5 -mb-1 text-[10px] text-app-text-dim select-none">
+                          {/* Timestamp & Read Receipt */}
+                          <div className="flex items-center justify-end gap-1 mt-1 text-[10px] text-app-text-dim select-none tabular-nums">
                             <span>
                               {(() => {
                                 if (!msg.timestamp) return '';
@@ -2810,89 +3282,140 @@ export default function ChatView({
                               })()}
                             </span>
                             {isMe && (
-                              <CheckCheck size={14} className="text-brand-accent" />
+                              <CheckCheck size={13} className="text-brand-accent" />
                             )}
                           </div>
                         </motion.div>
 
-                        {/* WhatsApp Message Actions Bar (Both Mobile & Desktop Optimized) */}
-                        <div className={`flex items-center gap-1 px-1 py-0.5 ${
-                          isMe ? 'justify-end' : 'justify-start'
-                        } opacity-90 sm:opacity-0 sm:group-hover:opacity-100 transition-opacity`}>
-                          
-                          {/* Quick Emoji Reaction button */}
-                          <button
-                            type="button"
-                            onClick={() => setShowEmojiPickerFor(showEmojiPickerFor === msg.id ? null : msg.id)}
-                            className="p-1.5 text-app-text-muted hover:text-brand-accent bg-brand-sidebar/90 hover:bg-brand-sidebar border border-white/10 rounded-full shadow-sm cursor-pointer transition-all active:scale-90"
-                            title="React with emoji"
-                          >
-                            <Smile size={13} />
-                          </button>
-
-                          {/* Swipe / Tap to Reply button */}
-                          <button
-                            type="button"
-                            onClick={() => setReplyingTo(msg)}
-                            className="p-1.5 text-app-text-muted hover:text-brand-primary bg-brand-sidebar/90 hover:bg-brand-sidebar border border-white/10 rounded-full shadow-sm cursor-pointer transition-all active:scale-90"
-                            title="Reply to message"
-                          >
-                            <CornerUpLeft size={13} />
-                          </button>
-
-                          {/* Forward Message button */}
-                          <button
-                            type="button"
-                            onClick={() => {
-                              setMessageToForward(msg);
-                              setShowForwardModal(true);
-                            }}
-                            className="p-1.5 text-app-text-muted hover:text-brand-accent bg-brand-sidebar/90 hover:bg-brand-sidebar border border-white/10 rounded-full shadow-sm cursor-pointer transition-all active:scale-90"
-                            title="Forward message to another chat"
-                          >
-                            <CornerUpRight size={13} />
-                          </button>
-
-                          {/* Pin Message button (Admin / Room Owner Only) */}
-                          {canManageRoom(activeRoom) && (
+                        {/* Compact Unified Message Actions Bar (tap message on phone, hover on desktop) */}
+                        <div className={`pt-0.5 ${isMe ? 'justify-end' : 'justify-start'} ${
+                          selectedMessageId === msg.id || showEmojiPickerFor === msg.id
+                            ? 'flex opacity-100'
+                            : 'hidden sm:flex sm:opacity-0 sm:pointer-events-none sm:group-hover/bubble:opacity-100 sm:group-hover/bubble:pointer-events-auto sm:group-focus-within/bubble:opacity-100 sm:group-focus-within/bubble:pointer-events-auto'
+                        } transition-opacity duration-150`}>
+                          <div className="inline-flex items-center gap-0.5 p-1 rounded-xl bg-brand-depth/95 border border-white/15 shadow-lg">
                             <button
                               type="button"
-                              onClick={() => handleTogglePinMessage(msg)}
-                              className="p-1.5 text-app-text-muted hover:text-amber-400 bg-brand-sidebar/90 hover:bg-brand-sidebar border border-white/10 rounded-full shadow-sm cursor-pointer transition-all active:scale-90"
-                              title="Pin message"
+                              onClick={() => setShowEmojiPickerFor(showEmojiPickerFor === msg.id ? null : msg.id)}
+                              className="w-8 h-8 rounded-lg flex items-center justify-center text-app-text-muted hover:text-brand-accent hover:bg-white/10 cursor-pointer transition-colors"
+                              title="React"
+                              aria-label="React to message"
                             >
-                              <Pin size={13} />
+                              <Smile size={14} />
                             </button>
-                          )}
 
-                          {/* Delete Message button (Own Message or Admin) */}
-                          {canDeleteMessage(msg) && (
                             <button
                               type="button"
-                              onClick={(e) => handleDeleteMessage(msg, e)}
-                              className="p-1.5 text-app-text-muted hover:text-rose-400 bg-brand-sidebar/90 hover:bg-rose-500/20 border border-white/10 hover:border-rose-500/30 rounded-full shadow-sm cursor-pointer transition-all active:scale-90"
-                              title="Delete message permanently"
+                              onClick={() => {
+                                setReplyingTo(msg);
+                                setSelectedMessageId(null);
+                              }}
+                              className="w-8 h-8 rounded-lg flex items-center justify-center text-app-text-muted hover:text-brand-primary hover:bg-white/10 cursor-pointer transition-colors"
+                              title="Reply"
+                              aria-label="Reply to message"
                             >
-                              <Trash2 size={13} />
+                              <CornerUpLeft size={14} />
                             </button>
-                          )}
+
+                            <button
+                              type="button"
+                              onClick={() => {
+                                setMessageToForward(msg);
+                                setShowForwardModal(true);
+                                setSelectedMessageId(null);
+                              }}
+                              className="w-8 h-8 rounded-lg flex items-center justify-center text-app-text-muted hover:text-brand-accent hover:bg-white/10 cursor-pointer transition-colors"
+                              title="Forward"
+                              aria-label="Forward message"
+                            >
+                              <CornerUpRight size={14} />
+                            </button>
+
+                            {canManageRoom(activeRoom) && (
+                              <button
+                                type="button"
+                                onClick={() => {
+                                  handleTogglePinMessage(msg);
+                                  setSelectedMessageId(null);
+                                }}
+                                className="w-8 h-8 rounded-lg flex items-center justify-center text-app-text-muted hover:text-amber-400 hover:bg-white/10 cursor-pointer transition-colors"
+                                title="Pin"
+                                aria-label="Pin message"
+                              >
+                                <Pin size={14} />
+                              </button>
+                            )}
+
+                            {activeRoom?.id === 'group_firdaws_charity' &&
+                              canModerateFirdaus &&
+                              msg.senderId !== myUser?.uid &&
+                              msg.senderId !== 'partner_firdaus' &&
+                              msg.senderId !== 'system' && (
+                                <>
+                                  <button
+                                    type="button"
+                                    onClick={() => {
+                                      setSelectedMessageId(null);
+                                      handleQuickModerateFirdausMember(msg, 'mute');
+                                    }}
+                                    className="w-8 h-8 rounded-lg flex items-center justify-center text-app-text-muted hover:text-amber-300 hover:bg-amber-500/15 cursor-pointer transition-colors"
+                                    title="Mute member in Firdaus chat"
+                                    aria-label="Mute member"
+                                  >
+                                    <MessageSquareOff size={14} />
+                                  </button>
+                                  <button
+                                    type="button"
+                                    onClick={() => {
+                                      setSelectedMessageId(null);
+                                      handleQuickModerateFirdausMember(msg, 'ban');
+                                    }}
+                                    className="w-8 h-8 rounded-lg flex items-center justify-center text-app-text-muted hover:text-rose-400 hover:bg-rose-500/15 cursor-pointer transition-colors"
+                                    title="Restrict member from Firdaus chat"
+                                    aria-label="Restrict member"
+                                  >
+                                    <Ban size={14} />
+                                  </button>
+                                </>
+                              )}
+
+                            {canDeleteMessage(msg) && (
+                              <button
+                                type="button"
+                                onClick={(e) => {
+                                  setSelectedMessageId(null);
+                                  handleDeleteMessage(msg, e);
+                                }}
+                                className="w-8 h-8 rounded-lg flex items-center justify-center text-app-text-muted hover:text-rose-400 hover:bg-rose-500/15 cursor-pointer transition-colors"
+                                title="Delete"
+                                aria-label="Delete message"
+                              >
+                                <Trash2 size={14} />
+                              </button>
+                            )}
+                          </div>
                         </div>
 
                         {/* Floating Emoji Picker Popover */}
                         <AnimatePresence>
                           {showEmojiPickerFor === msg.id && (
                             <motion.div
-                              initial={{ opacity: 0, scale: 0.85, y: -4 }}
+                              initial={{ opacity: 0, scale: 0.9, y: -4 }}
                               animate={{ opacity: 1, scale: 1, y: 0 }}
-                              exit={{ opacity: 0, scale: 0.85, y: -4 }}
-                              className="flex items-center gap-1 p-1 bg-brand-depth border border-brand-primary/30 rounded-full shadow-2xl z-30 ring-1 ring-white/10"
+                              exit={{ opacity: 0, scale: 0.9, y: -4 }}
+                              className={`flex items-center gap-0.5 p-1 w-fit bg-brand-depth/98 border border-brand-primary/30 rounded-xl shadow-2xl z-30 ${
+                                isMe ? 'ml-auto' : 'mr-auto'
+                              }`}
                             >
                               {availableEmojis.map(emoji => (
                                 <button
                                   key={emoji}
                                   type="button"
-                                  onClick={() => handleToggleReaction(msg, emoji)}
-                                  className="w-7 h-7 hover:scale-125 active:scale-95 transition-transform text-sm flex items-center justify-center cursor-pointer rounded-full hover:bg-white/10"
+                                  onClick={() => {
+                                    handleToggleReaction(msg, emoji);
+                                    setSelectedMessageId(null);
+                                  }}
+                                  className="w-8 h-8 hover:scale-115 active:scale-95 transition-transform text-sm flex items-center justify-center cursor-pointer rounded-lg hover:bg-white/10"
                                 >
                                   {emoji}
                                 </button>
@@ -2981,174 +3504,239 @@ export default function ChatView({
                 )}
               </AnimatePresence>
 
-              {/* WhatsApp Rich Attachment Popup Drawer */}
+              {/* Rich Attachment Popup Drawer */}
               <AnimatePresence>
                 {showAttachmentMenu && (
                   <motion.div
-                    initial={{ opacity: 0, y: 10 }}
+                    initial={{ opacity: 0, y: 8 }}
                     animate={{ opacity: 1, y: 0 }}
-                    exit={{ opacity: 0, y: 10 }}
-                    className="p-3 bg-brand-depth border border-white/10 rounded-2xl grid grid-cols-3 gap-2.5 text-xs shadow-2xl"
+                    exit={{ opacity: 0, y: 8 }}
+                    className="p-2.5 bg-brand-depth/98 border border-white/12 rounded-2xl grid grid-cols-2 sm:grid-cols-4 gap-2 text-xs shadow-2xl"
                   >
                     <button
-                      onClick={() => handleShareDuaCard('Rabbana atina fid-dunya hasanatan wa fil-akhirati hasanatan wa qina adhaban-nar.', 'Dua for Goodness in Both Worlds')}
-                      className="p-2.5 rounded-xl bg-white/5 hover:bg-white/10 text-app-text border border-white/10 flex flex-col items-center gap-1.5 cursor-pointer transition-all"
+                      type="button"
+                      onClick={() => {
+                        setShowAttachmentMenu(false);
+                        handleShareDuaCard('Rabbana atina fid-dunya hasanatan wa fil-akhirati hasanatan wa qina adhaban-nar.', 'Dua for Goodness in Both Worlds');
+                      }}
+                      className="p-2.5 rounded-xl bg-white/[0.04] hover:bg-white/10 text-app-text border border-white/10 flex flex-col items-center gap-1.5 cursor-pointer transition-colors"
                     >
-                      <div className="w-9 h-9 rounded-full bg-brand-primary/20 text-brand-primary flex items-center justify-center">
-                        <Sparkles size={18} />
+                      <div className="w-9 h-9 rounded-xl bg-brand-primary/15 text-brand-primary flex items-center justify-center">
+                        <Sparkles size={17} />
                       </div>
-                      <span className="text-[11px] font-semibold">Share Dua</span>
+                      <span className="text-xs font-semibold">Share Dua</span>
                     </button>
 
                     <button
-                      onClick={handleShareMarketItem}
-                      className="p-2.5 rounded-xl bg-white/5 hover:bg-white/10 text-app-text border border-white/10 flex flex-col items-center gap-1.5 cursor-pointer transition-all"
+                      type="button"
+                      onClick={() => {
+                        setShowAttachmentMenu(false);
+                        handleShareMarketItem();
+                      }}
+                      className="p-2.5 rounded-xl bg-white/[0.04] hover:bg-white/10 text-app-text border border-white/10 flex flex-col items-center gap-1.5 cursor-pointer transition-colors"
                     >
-                      <div className="w-9 h-9 rounded-full bg-brand-primary/20 text-brand-primary flex items-center justify-center">
-                        <Briefcase size={18} />
+                      <div className="w-9 h-9 rounded-xl bg-brand-primary/15 text-brand-primary flex items-center justify-center">
+                        <Briefcase size={17} />
                       </div>
-                      <span className="text-[11px] font-semibold">Trade Card</span>
+                      <span className="text-xs font-semibold">Trade Card</span>
                     </button>
 
                     <button
-                      onClick={() => handleSendMessage(undefined, { text: '🕌 [Masjid Check-In] Performing Salah at the local congregation. Duas requested for the Ummah!' })}
-                      className="p-2.5 rounded-xl bg-white/5 hover:bg-white/10 text-app-text border border-white/10 flex flex-col items-center gap-1.5 cursor-pointer transition-all"
+                      type="button"
+                      onClick={() => {
+                        setShowAttachmentMenu(false);
+                        handleSendMessage(undefined, { text: '🕌 [Masjid Check-In] Performing Salah at the local congregation. Duas requested for the Ummah!' });
+                      }}
+                      className="p-2.5 rounded-xl bg-white/[0.04] hover:bg-white/10 text-app-text border border-white/10 flex flex-col items-center gap-1.5 cursor-pointer transition-colors"
                     >
-                      <div className="w-9 h-9 rounded-full bg-brand-primary/20 text-brand-primary flex items-center justify-center">
-                        <MapPin size={18} />
+                      <div className="w-9 h-9 rounded-xl bg-brand-primary/15 text-brand-primary flex items-center justify-center">
+                        <MapPin size={17} />
                       </div>
-                      <span className="text-[11px] font-semibold">Check-In</span>
+                      <span className="text-xs font-semibold">Check-In</span>
+                    </button>
+
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setShowAttachmentMenu(false);
+                        toggleListening();
+                      }}
+                      className={`p-2.5 rounded-xl border flex flex-col items-center gap-1.5 cursor-pointer transition-colors ${
+                        isListening
+                          ? 'bg-brand-primary/20 border-brand-primary/50 text-brand-primary'
+                          : 'bg-white/[0.04] hover:bg-white/10 text-app-text border-white/10'
+                      }`}
+                    >
+                      <div className="w-9 h-9 rounded-xl bg-brand-primary/15 text-brand-primary flex items-center justify-center">
+                        <Volume2 size={17} />
+                      </div>
+                      <span className="text-xs font-semibold">
+                        {isListening ? 'Stop dictation' : 'Voice typing'}
+                      </span>
                     </button>
                   </motion.div>
                 )}
               </AnimatePresence>
 
-              {/* WhatsApp Input Controls Row (Optimized for all screen sizes) */}
-              {activeRoom.id === 'group_firdaws_charity' && firdausConfig.chatLocked && !isAdmin ? (
-                <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2.5 px-3 py-2.5 rounded-2xl bg-amber-500/10 border border-amber-500/30 text-xs">
+              {/* Composer Row */}
+              {activeRoom.id === 'group_firdaws_charity' && !isFirdausAdmin && (isBannedInFirdaus || isMutedInFirdaus || firdausConfig.chatLocked) ? (
+                <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2.5 px-3.5 py-2.5 rounded-2xl bg-amber-500/10 border border-amber-500/30 text-xs">
                   <div className="flex items-center gap-2 text-amber-200 min-w-0">
-                    <Lock size={14} className="text-amber-400 shrink-0" />
+                    {isBannedInFirdaus ? (
+                      <Ban size={14} className="text-rose-400 shrink-0" />
+                    ) : isMutedInFirdaus ? (
+                      <MessageSquareOff size={14} className="text-amber-400 shrink-0" />
+                    ) : (
+                      <Lock size={14} className="text-amber-400 shrink-0" />
+                    )}
                     <span className="truncate font-semibold">
-                      Broadcast-Only Mode enabled by Firdaus Charity Admins.
+                      {isBannedInFirdaus
+                        ? 'Your posting access to this group has been restricted by Firdaus admins.'
+                        : isMutedInFirdaus
+                          ? 'You are muted in the Firdaus Charity group.'
+                          : 'Broadcast-only mode enabled by Firdaus Charity admins.'}
                     </span>
                   </div>
                   <button
                     type="button"
                     onClick={() => setShowFirdausHubModal(true)}
-                    className="px-3.5 py-1.5 rounded-xl bg-emerald-500 hover:bg-emerald-400 text-brand-depth font-black text-[11px] uppercase tracking-wider flex items-center justify-center gap-1.5 shrink-0 cursor-pointer"
+                    className="min-h-[38px] px-3.5 rounded-xl bg-emerald-500 hover:bg-emerald-400 text-brand-depth font-semibold text-xs flex items-center justify-center gap-1.5 shrink-0 cursor-pointer transition-colors"
                   >
-                    <HeartHandshake size={13} />
-                    <span>Support Causes &amp; Donate</span>
+                    <HeartHandshake size={14} />
+                    <span>Support causes &amp; donate</span>
                   </button>
                 </div>
-              ) : (
-              <div className="flex items-center gap-1.5 sm:gap-2 w-full min-w-0">
-                {/* Voice Note Recording Indicator */}
-                {isRecordingAudio ? (
-                  <div className="flex-1 min-w-0 flex items-center justify-between p-2 sm:p-2.5 bg-white/5 border border-red-500/40 rounded-full px-3 sm:px-4">
-                    <div className="flex items-center gap-2 sm:gap-3 min-w-0">
-                      <div className="w-2.5 h-2.5 rounded-full bg-red-500 shrink-0" />
-                      <span className="text-xs font-bold text-red-400 font-mono truncate">
-                        Recording... 0:{recordingSeconds < 10 ? `0${recordingSeconds}` : recordingSeconds}
-                      </span>
-                    </div>
-
-                    <div className="flex items-center gap-1.5 sm:gap-2 shrink-0">
-                      <button
-                        onClick={handleCancelAudioRecording}
-                        className="px-2.5 sm:px-3 py-1 rounded-full text-xs font-semibold text-app-text-muted hover:text-white cursor-pointer"
-                      >
-                        Cancel
-                      </button>
-                      <button
-                        onClick={handleStopAudioRecording}
-                        className="px-3 sm:px-3.5 py-1 rounded-full bg-brand-primary text-brand-depth text-xs font-bold flex items-center gap-1 cursor-pointer shadow shrink-0"
-                      >
-                        <Send size={12} /> Send
-                      </button>
-                    </div>
+              ) : isRecordingAudio ? (
+                <div className="min-h-[48px] flex items-center justify-between gap-3 px-3.5 py-1.5 bg-red-500/10 border border-red-500/35 rounded-2xl">
+                  <div className="flex items-center gap-2.5 min-w-0">
+                    <span className="w-2.5 h-2.5 rounded-full bg-red-500 shrink-0" />
+                    <span className="text-xs sm:text-sm font-semibold text-red-300 font-mono tabular-nums truncate">
+                      Recording {formatClockSeconds(recordingSeconds)}
+                    </span>
                   </div>
-                ) : (
-                  <>
-                    <div className="flex items-center gap-0.5 sm:gap-1 shrink-0">
-                      {/* Attachment Clip Button */}
-                      <button
-                        type="button"
-                        onClick={() => setShowAttachmentMenu(!showAttachmentMenu)}
-                        className="p-1.5 sm:p-2 text-app-text-muted hover:text-brand-primary hover:bg-white/5 rounded-full transition-all cursor-pointer shrink-0"
-                        title="Attach items"
-                      >
-                        <Paperclip size={18} />
-                      </button>
 
-                      {/* Image Attachment Button */}
-                      <label className="p-1.5 sm:p-2 text-app-text-muted hover:text-brand-primary hover:bg-white/5 rounded-full transition-all cursor-pointer shrink-0">
-                        <ImageIcon size={18} />
-                        <input type="file" accept="image/*" className="hidden" onChange={handleImageUpload} />
-                      </label>
+                  <div className="flex items-center gap-2 shrink-0">
+                    <button
+                      type="button"
+                      onClick={handleCancelAudioRecording}
+                      className="min-h-[36px] px-3 rounded-xl text-xs font-semibold text-app-text-muted hover:text-white hover:bg-white/10 cursor-pointer transition-colors"
+                    >
+                      Cancel
+                    </button>
+                    <button
+                      type="button"
+                      onClick={handleStopAudioRecording}
+                      className="min-h-[36px] px-3.5 rounded-xl bg-brand-primary hover:bg-brand-secondary text-brand-depth text-xs font-bold flex items-center gap-1.5 cursor-pointer transition-colors shrink-0"
+                    >
+                      <Send size={13} />
+                      <span>Send</span>
+                    </button>
+                  </div>
+                </div>
+              ) : (
+                <form onSubmit={handleSendMessage} className="flex items-end gap-2 w-full min-w-0">
+                  <div className="flex-1 min-w-0 flex items-end gap-1 rounded-2xl bg-white/[0.06] border border-white/15 px-1.5 py-1.5 focus-within:border-brand-primary/60 transition-colors">
+                    <button
+                      type="button"
+                      onClick={() => setShowAttachmentMenu(!showAttachmentMenu)}
+                      className={`w-9 h-9 rounded-xl flex items-center justify-center transition-colors cursor-pointer shrink-0 ${
+                        showAttachmentMenu
+                          ? 'bg-brand-primary/20 text-brand-primary'
+                          : 'text-app-text-muted hover:text-brand-primary hover:bg-white/10'
+                      }`}
+                      title="Attach Dua, card, check-in, or voice typing"
+                      aria-label="Open attachment menu"
+                    >
+                      <Paperclip size={18} />
+                    </button>
 
-                      {/* Voice Dictation (Speech to text) */}
+                    <label
+                      className="w-9 h-9 rounded-xl flex items-center justify-center text-app-text-muted hover:text-brand-primary hover:bg-white/10 transition-colors cursor-pointer shrink-0"
+                      title="Send a photo"
+                      aria-label="Send a photo"
+                    >
+                      <ImageIcon size={18} />
+                      <input type="file" accept="image/*" className="hidden" onChange={handleImageUpload} />
+                    </label>
+
+                    <textarea
+                      ref={chatTextareaRef}
+                      rows={1}
+                      value={newMessage}
+                      onFocus={() => {
+                        if (composerBlurTimerRef.current) {
+                          window.clearTimeout(composerBlurTimerRef.current);
+                          composerBlurTimerRef.current = null;
+                        }
+                        emitChatKeyboardState(true);
+                      }}
+                      onBlur={() => {
+                        if (composerBlurTimerRef.current) {
+                          window.clearTimeout(composerBlurTimerRef.current);
+                        }
+                        composerBlurTimerRef.current = window.setTimeout(() => {
+                          const currentHeight = window.visualViewport?.height || window.innerHeight;
+                          const baseline = baselineViewportHeightRef.current || currentHeight;
+                          const stillShrunk = baseline > 0 && currentHeight < baseline * 0.8;
+                          if (!stillShrunk && document.activeElement !== chatTextareaRef.current) {
+                            keyboardWasShrunkRef.current = false;
+                            emitChatKeyboardState(false);
+                          }
+                        }, 120);
+                      }}
+                      onChange={(e) => {
+                        setNewMessage(e.target.value);
+                        if (!isKeyboardOpen) {
+                          emitChatKeyboardState(true);
+                        }
+                        e.target.style.height = 'auto';
+                        e.target.style.height = Math.min(e.target.scrollHeight, 160) + 'px';
+                      }}
+                      onKeyDown={(e) => {
+                        if (e.key === 'Enter' && !e.shiftKey) {
+                          e.preventDefault();
+                          handleSendMessage(e);
+                        }
+                      }}
+                      placeholder="Write a message..."
+                      className="flex-1 min-w-0 bg-transparent text-sm text-app-text outline-none placeholder:text-app-text-dim resize-none overflow-y-auto max-h-40 leading-relaxed px-1.5 py-1.5"
+                    />
+
+                    {isListening && (
                       <button
                         type="button"
                         onClick={toggleListening}
-                        className={`p-1.5 sm:p-2 rounded-full transition-all cursor-pointer shrink-0 ${
-                          isListening
-                            ? 'bg-brand-primary text-brand-depth animate-pulse'
-                            : 'text-app-text-muted hover:text-brand-primary hover:bg-white/5'
-                        }`}
-                        title="Speech to text"
+                        className="h-9 px-2.5 rounded-xl bg-brand-primary/20 border border-brand-primary/40 text-brand-primary text-xs font-semibold flex items-center gap-1 shrink-0 cursor-pointer"
+                        title="Stop voice typing"
                       >
-                        <Mic size={18} />
+                        <X size={13} />
+                        <span>Listening</span>
                       </button>
-                    </div>
+                    )}
+                  </div>
 
-                    {/* Auto-expanding Input Box & Send/Mic Button */}
-                    <form onSubmit={handleSendMessage} className="flex-1 min-w-0 flex items-end gap-1.5 sm:gap-2">
-                      <div className="flex-1 min-w-0 flex items-center bg-white/5 border border-white/10 rounded-2xl px-3 sm:px-4 py-1.5 text-xs transition-all focus-within:border-brand-primary/50">
-                        <textarea
-                          ref={chatTextareaRef}
-                          rows={1}
-                          value={newMessage}
-                          onChange={(e) => {
-                            setNewMessage(e.target.value);
-                            // Smooth downward expansion when typing exceeds space
-                            e.target.style.height = 'auto';
-                            e.target.style.height = Math.min(e.target.scrollHeight, 160) + 'px';
-                          }}
-                          onKeyDown={(e) => {
-                            if (e.key === 'Enter' && !e.shiftKey) {
-                              e.preventDefault();
-                              handleSendMessage(e);
-                            }
-                          }}
-                          placeholder="Type a message (Shift+Enter for new line)..."
-                          className="w-full min-w-0 bg-transparent text-xs sm:text-sm text-app-text outline-none placeholder:text-app-text-dim resize-none overflow-y-auto max-h-40 leading-relaxed py-1"
-                        />
-                      </div>
-
-                      {/* WhatsApp Floating Circular Action Button (Send / Mic) - ALWAYS VISIBLE */}
-                      {newMessage.trim() || attachment ? (
-                        <button
-                          type="submit"
-                          className="w-9 h-9 sm:w-10 sm:h-10 rounded-full bg-brand-primary hover:bg-brand-secondary text-brand-depth flex items-center justify-center transition-all shadow-lg cursor-pointer shrink-0 active:scale-95 mb-0.5"
-                          title="Send message"
-                        >
-                          <Send size={15} className="ml-0.5" />
-                        </button>
-                      ) : (
-                        <button
-                          type="button"
-                          onClick={handleStartAudioRecording}
-                          className="w-9 h-9 sm:w-10 sm:h-10 rounded-full bg-brand-primary hover:bg-brand-secondary text-brand-depth flex items-center justify-center transition-all shadow-lg cursor-pointer shrink-0 active:scale-95 mb-0.5"
-                          title="Hold to record voice note"
-                        >
-                          <Mic size={16} />
-                        </button>
-                      )}
-                    </form>
-                  </>
-                )}
-              </div>
+                  {newMessage.trim() || attachment ? (
+                    <button
+                      type="submit"
+                      onMouseDown={(e) => e.preventDefault()}
+                      className="w-11 h-11 rounded-2xl bg-brand-primary hover:bg-brand-secondary text-brand-depth flex items-center justify-center transition-colors shadow-md cursor-pointer shrink-0 active:scale-95"
+                      title="Send message"
+                      aria-label="Send message"
+                    >
+                      <Send size={17} />
+                    </button>
+                  ) : (
+                    <button
+                      type="button"
+                      onClick={handleStartAudioRecording}
+                      className="w-11 h-11 rounded-2xl bg-brand-primary hover:bg-brand-secondary text-brand-depth flex items-center justify-center transition-colors shadow-md cursor-pointer shrink-0 active:scale-95"
+                      title="Record voice note"
+                      aria-label="Record voice note"
+                    >
+                      <Mic size={18} />
+                    </button>
+                  )}
+                </form>
               )}
             </div>
           </>

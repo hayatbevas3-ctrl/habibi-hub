@@ -1,7 +1,7 @@
 import express from "express";
 import path from "path";
 import { createServer as createViteServer } from "vite";
-import { GoogleGenAI } from "@google/genai";
+import { GoogleGenAI, ThinkingLevel } from "@google/genai";
 import dotenv from "dotenv";
 import fs from "fs";
 import crypto from "crypto";
@@ -16,9 +16,71 @@ async function startServer() {
 
   app.use(express.json({ limit: "5mb" }));
 
-  // Enable cross-origin API & SSE requests from compiled Capacitor Android/iOS (APK/AAB/IPA) WebViews
+  // Strict origin allowlist covering habibi-hub.netlify.app, muslimhabibi.com, Cloud Run hosts, and Capacitor native shells
+  const STATIC_ALLOWED_ORIGINS = new Set<string>([
+    "https://habibi-hub.netlify.app",
+    "https://muslimhabibi.com",
+    "https://www.muslimhabibi.com",
+    "https://ais-dev-76pavphwwrsnvxct7fkfit-271069005357.europe-west3.run.app",
+    "https://ais-pre-76pavphwwrsnvxct7fkfit-271069005357.europe-west3.run.app",
+    "capacitor://localhost",
+    "ionic://localhost",
+    "https://localhost",
+    "http://localhost",
+    "http://127.0.0.1",
+  ]);
+  for (const extra of [process.env.APP_URL, ...(String(process.env.ALLOWED_ORIGINS || "").split(","))]) {
+    const trimmed = String(extra || "").trim();
+    if (!trimmed) continue;
+    try {
+      const parsed = new URL(trimmed);
+      if (parsed.protocol === "https:" || parsed.protocol === "http:") {
+        STATIC_ALLOWED_ORIGINS.add(parsed.origin);
+      }
+    } catch {}
+  }
+
+  const isAllowedCorsOrigin = (rawOrigin: unknown): string | null => {
+    if (typeof rawOrigin !== "string" || !rawOrigin.trim()) return null;
+    const candidate = rawOrigin.trim();
+    if (STATIC_ALLOWED_ORIGINS.has(candidate)) return candidate;
+    try {
+      const parsed = new URL(candidate);
+      if (STATIC_ALLOWED_ORIGINS.has(parsed.origin)) return parsed.origin;
+      if (
+        parsed.protocol === "https:" &&
+        /^deploy-preview-[0-9]+--habibi-hub\.netlify\.app$/i.test(parsed.hostname)
+      ) {
+        return parsed.origin;
+      }
+      if (
+        (parsed.protocol === "http:" || parsed.protocol === "https:") &&
+        (parsed.hostname === "localhost" || parsed.hostname === "127.0.0.1")
+      ) {
+        return parsed.origin;
+      }
+    } catch {}
+    return null;
+  };
+
+  const sanitizeWebReturnOrigin = (rawOrigin: unknown): string | null => {
+    const allowed = isAllowedCorsOrigin(rawOrigin);
+    if (!allowed) return null;
+    if (!allowed.startsWith("https://") && !allowed.startsWith("http://localhost:") && !allowed.startsWith("http://127.0.0.1:")) {
+      return null;
+    }
+    if (allowed === "https://localhost") return null;
+    return allowed;
+  };
+
+  // Enable cross-origin API & SSE requests strictly for allowlisted web hosts and native WebViews
   app.use("/api", (req, res, next) => {
-    res.setHeader("Access-Control-Allow-Origin", "*");
+    const matchedOrigin = isAllowedCorsOrigin(req.headers.origin);
+    if (matchedOrigin) {
+      res.setHeader("Access-Control-Allow-Origin", matchedOrigin);
+      res.setHeader("Access-Control-Allow-Credentials", "true");
+      res.setHeader("Vary", "Origin");
+    }
     res.setHeader("Access-Control-Allow-Methods", "GET, POST, PUT, PATCH, DELETE, OPTIONS");
     res.setHeader("Access-Control-Allow-Headers", "Content-Type, Authorization, X-Requested-With, Cache-Control");
     if (req.method === "OPTIONS") {
@@ -65,11 +127,138 @@ async function startServer() {
     }
   }
 
-  // Verify relational SQL Bearer session token
+  const FIREBASE_CERTS_URL =
+    "https://www.googleapis.com/robot/v1/metadata/x509/securetoken@system.gserviceaccount.com";
+  const resolveFirebaseProjectId = (): string => {
+    const envId = String(process.env.FIREBASE_PROJECT_ID || process.env.VITE_FIREBASE_PROJECT_ID || "").trim();
+    if (envId) return envId;
+    try {
+      const cfgPath = path.join(process.cwd(), "firebase-applet-config.json");
+      if (fs.existsSync(cfgPath)) {
+        const parsed = JSON.parse(fs.readFileSync(cfgPath, "utf8"));
+        if (typeof parsed?.projectId === "string" && parsed.projectId.trim()) {
+          return parsed.projectId.trim();
+        }
+      }
+    } catch {
+      // fallback to default applet project ID below
+    }
+    return "gen-lang-client-0898633710";
+  };
+  const FIREBASE_PROJECT_ID = resolveFirebaseProjectId();
+  let cachedFirebaseCerts: { certs: Record<string, string>; expiresAtMs: number } | null = null;
+
+  async function getFirebasePublicCerts(forceRefresh = false): Promise<Record<string, string> | null> {
+    if (!forceRefresh && cachedFirebaseCerts && cachedFirebaseCerts.expiresAtMs > Date.now() + 15_000) {
+      return cachedFirebaseCerts.certs;
+    }
+    try {
+      const resp = await fetch(FIREBASE_CERTS_URL, { headers: { Accept: "application/json" } });
+      if (!resp.ok) {
+        return cachedFirebaseCerts?.certs || null;
+      }
+      const data = await resp.json();
+      if (!data || typeof data !== "object" || Array.isArray(data)) {
+        return cachedFirebaseCerts?.certs || null;
+      }
+      const certs: Record<string, string> = {};
+      for (const [kid, pem] of Object.entries(data as Record<string, unknown>)) {
+        if (typeof kid === "string" && typeof pem === "string" && pem.includes("BEGIN CERTIFICATE")) {
+          certs[kid] = pem;
+        }
+      }
+      if (Object.keys(certs).length === 0) {
+        return cachedFirebaseCerts?.certs || null;
+      }
+      const cacheControl = String(resp.headers.get("cache-control") || "");
+      const maxAgeMatch = cacheControl.match(/max-age=(\d+)/i);
+      const maxAgeSec = maxAgeMatch ? Math.max(60, Math.min(21_600, parseInt(maxAgeMatch[1], 10) || 3600)) : 3600;
+      cachedFirebaseCerts = { certs, expiresAtMs: Date.now() + maxAgeSec * 1000 };
+      return certs;
+    } catch {
+      return cachedFirebaseCerts?.certs || null;
+    }
+  }
+
+  async function verifyFirebaseIdToken(
+    token: string
+  ): Promise<{ uid: string; email?: string; displayName?: string; role?: string } | null> {
+    if (!token || token.length > 8192) return null;
+    const parts = token.split(".");
+    if (parts.length !== 3 || parts.some((p) => !p || !/^[A-Za-z0-9_-]+$/.test(p))) {
+      return null;
+    }
+    const [encodedHeader, encodedPayload, encodedSig] = parts;
+    let header: any;
+    let payload: any;
+    try {
+      header = JSON.parse(Buffer.from(encodedHeader, "base64url").toString("utf8"));
+      payload = JSON.parse(Buffer.from(encodedPayload, "base64url").toString("utf8"));
+    } catch {
+      return null;
+    }
+    if (!header || header.alg !== "RS256" || typeof header.kid !== "string" || !header.kid) {
+      return null;
+    }
+    let certs = await getFirebasePublicCerts(false);
+    if (!certs || !Object.prototype.hasOwnProperty.call(certs, header.kid)) {
+      certs = await getFirebasePublicCerts(true);
+    }
+    if (!certs || !Object.prototype.hasOwnProperty.call(certs, header.kid)) {
+      return null;
+    }
+    const certPem = certs[header.kid];
+    try {
+      const verifier = crypto.createVerify("RSA-SHA256");
+      verifier.update(`${encodedHeader}.${encodedPayload}`);
+      verifier.end();
+      const signatureValid = verifier.verify(certPem, Buffer.from(encodedSig, "base64url"));
+      if (!signatureValid) return null;
+    } catch {
+      return null;
+    }
+    const nowSec = Math.floor(Date.now() / 1000);
+    const expectedIssuer = `https://securetoken.google.com/${FIREBASE_PROJECT_ID}`;
+    if (!payload || typeof payload !== "object") return null;
+    if (payload.aud !== FIREBASE_PROJECT_ID) return null;
+    if (payload.iss !== expectedIssuer) return null;
+    if (typeof payload.sub !== "string" || !payload.sub.trim() || payload.sub.length > 128) return null;
+    if (typeof payload.exp !== "number" || !Number.isFinite(payload.exp) || payload.exp <= nowSec - 30) return null;
+    if (typeof payload.iat !== "number" || !Number.isFinite(payload.iat) || payload.iat > nowSec + 300) return null;
+    if (
+      payload.auth_time !== undefined &&
+      (typeof payload.auth_time !== "number" || !Number.isFinite(payload.auth_time) || payload.auth_time > nowSec + 300)
+    ) {
+      return null;
+    }
+    const uid = payload.sub.trim();
+    const email = typeof payload.email === "string" ? payload.email.trim() : undefined;
+    const displayName = typeof payload.name === "string" ? payload.name.trim() : undefined;
+    const isAdmin =
+      (email ? ADMIN_EMAILS.has(email.toLowerCase()) : false) || ADMIN_UIDS.has(uid.toLowerCase());
+    return {
+      uid,
+      email,
+      displayName,
+      role: isAdmin ? "admin" : undefined,
+    };
+  }
+
+  // Verify relational SQL Bearer session token, or fall back to signed Firebase Auth RS256 ID token
   async function verifyCaller(req: express.Request): Promise<{ uid: string; email?: string; displayName?: string; role?: string } | null> {
     const restSession = await validateSession(req);
     if (restSession?.uid) {
       return restSession;
+    }
+    const authHeader = req.headers.authorization;
+    if (authHeader && authHeader.startsWith("Bearer ")) {
+      const token = authHeader.slice(7).trim();
+      if (token.includes(".")) {
+        const firebaseCaller = await verifyFirebaseIdToken(token);
+        if (firebaseCaller?.uid) {
+          return firebaseCaller;
+        }
+      }
     }
     return null;
   }
@@ -95,11 +284,11 @@ async function startServer() {
 
   // Live Multi-User Real-Time SSE Broadcast Registry (Firestore onSnapshot parity)
   const sseClients = new Set<express.Response>();
-  function emitStoreEvent(collectionPath: string, topCol?: string) {
+  function emitStoreEvent(collectionPath: string, topCol?: string, extra?: Record<string, any>) {
     if (sseClients.size === 0) return;
     const cleanPath = String(collectionPath || "");
     const cleanTop = topCol || cleanPath.split("/")[0] || cleanPath;
-    const payload = `event: store_change\ndata: ${JSON.stringify({ path: cleanPath, topCol: cleanTop, ts: Date.now() })}\n\n`;
+    const payload = `event: store_change\ndata: ${JSON.stringify({ path: cleanPath, topCol: cleanTop, ts: Date.now(), ...(extra || {}) })}\n\n`;
     for (const client of sseClients) {
       try {
         client.write(payload);
@@ -111,7 +300,20 @@ async function startServer() {
 
   let dispatchWebPushToUsers: (
     targets: string[] | "ALL",
-    payload: { title: string; body: string; type?: string; actionUrl?: string; excludeUserId?: string }
+    payload: {
+      title: string;
+      body: string;
+      type?: string;
+      actionUrl?: string;
+      excludeUserId?: string;
+      postId?: string;
+      videoId?: string;
+      thumbnailUrl?: string;
+      image?: string;
+      tag?: string;
+      prayerName?: string;
+      prayerTime?: string;
+    }
   ) => void = () => {};
 
   app.get("/api/db/store/events", (req, res) => {
@@ -914,7 +1116,7 @@ async function startServer() {
     }
   });
 
-  // 11b. Update or Create Khatam Journey Video via REST (Admin Only)
+  // 11b. Update or Create Khatam Journey Video via REST (Admin Only) & Broadcast Lock-Screen Push to ALL Users
   app.post("/api/db/khatam/videos/:videoId", async (req, res) => {
     try {
       const caller = await verifyCaller(req);
@@ -927,9 +1129,75 @@ async function startServer() {
         return res.status(400).json({ error: "Missing videoId or videoData" });
       }
 
+      const existingVideos = await sanctuaryDb.listKhatamVideos();
+      const existingVideo = existingVideos.find((v: any) => v.id === videoId);
+      const isUpdate = Boolean(videoData.isUpdate && existingVideo);
+
       const mergedVideo = await sanctuaryDb.upsertKhatamVideo(videoId, videoData);
-      emitStoreEvent("khatam_videos", "khatam_videos");
-      res.json({ success: true, video: mergedVideo });
+      const shouldNotify =
+        videoData.notifyAllUsers === true ||
+        (!existingVideo && videoData.notifyAllUsers !== false);
+
+      emitStoreEvent("khatam_videos", "khatam_videos", {
+        video: mergedVideo,
+        notifyAllUsers: shouldNotify,
+        isUpdate
+      });
+
+      if (shouldNotify) {
+        const videoTitle = mergedVideo?.title || videoData.title || "Sacred Khatam Reflection";
+        const speaker = mergedVideo?.speaker || videoData.speaker || "Sanctuary Scholar";
+        const actionUrl = `/#/khatam?video=${encodeURIComponent(videoId)}`;
+        const pushTitle = isUpdate
+          ? `🎬 Khatam Video Updated: ${videoTitle}`
+          : `📺 New Khatam Journey Video: ${videoTitle}`;
+        const pushBody = isUpdate
+          ? `"${videoTitle}" (${speaker}) was updated in Khatam Journey. Tap to watch now!`
+          : `New spiritual lecture & reflection featuring ${speaker} is now available in the Khatam Hub.`;
+        const thumbnailUrl = mergedVideo?.thumbnailUrl || videoData.thumbnailUrl || "";
+        const broadcastKey = `khatam-video-${videoId}-${isUpdate ? "upd" : "new"}`;
+
+        try {
+          const annId = `khatam_${videoId}_${Date.now()}`;
+          await writeSqlDocument(["announcements", annId], {
+            id: annId,
+            title: pushTitle,
+            message: pushBody,
+            body: pushBody,
+            type: "khatam_video",
+            videoId,
+            targetUrl: `/khatam?video=${encodeURIComponent(videoId)}`,
+            mediaUrl: mergedVideo?.url || videoData.url || "",
+            thumbnailUrl,
+            speaker,
+            sender: caller.displayName || caller.email || "Admin",
+            isKhatamJourney: true,
+            createdAt: new Date().toISOString()
+          }, true);
+          emitStoreEvent("announcements", "announcements", {
+            videoId,
+            title: pushTitle,
+            body: pushBody,
+            thumbnailUrl,
+            actionUrl: `/khatam?video=${encodeURIComponent(videoId)}`
+          });
+        } catch {}
+
+        try {
+          dispatchWebPushToUsers("ALL", {
+            title: pushTitle,
+            body: pushBody,
+            type: "khatam_video",
+            actionUrl,
+            videoId,
+            thumbnailUrl,
+            image: thumbnailUrl,
+            tag: broadcastKey
+          });
+        } catch {}
+      }
+
+      res.json({ success: true, video: mergedVideo, notifiedAllUsers: shouldNotify });
     } catch {
       res.status(500).json({ error: "Failed to update Khatam video" });
     }
@@ -1394,6 +1662,9 @@ async function startServer() {
       }
       const caller = await verifyCaller(req);
       const topCol = segments[0];
+      if (topCol.startsWith("_internal")) {
+        return res.status(403).json({ error: "Forbidden" });
+      }
       if (!PUBLIC_READ_COLLECTIONS.has(topCol) && !caller) {
         // Still allow reading user-scoped collections for public profiles or admin_config read for UI feature flags
         if (topCol !== "admin_config" && topCol !== "friend_requests" && topCol !== "notifications" && topCol !== "activity_logs") {
@@ -1414,6 +1685,9 @@ async function startServer() {
       const segments = sanitizeStorePath(rawPath);
       if (segments.length < 1) {
         return res.status(400).json({ error: "Invalid collection path" });
+      }
+      if (segments[0].startsWith("_internal")) {
+        return res.status(403).json({ error: "Forbidden" });
       }
       const collectionKey = segments.join("/");
       let items: Array<{ id: string; data: any }> = [];
@@ -1528,6 +1802,9 @@ async function startServer() {
 
       const caller = await verifyCaller(req);
       const topCol = segments[0];
+      if (topCol.startsWith("_internal")) {
+        return res.status(403).json({ error: "Forbidden" });
+      }
       const safeData = { ...(data || {}) };
       delete safeData.passwordHash;
       const callerIsAdmin = caller ? await isAdminCaller(caller) : false;
@@ -1596,28 +1873,39 @@ async function startServer() {
             excludeUserId: saved.senderId ? String(saved.senderId) : undefined,
           });
         } else if (topCol === "announcements" && segments.length === 2) {
+          const fallbackUrl = saved?.videoId
+            ? `/#/khatam?video=${encodeURIComponent(String(saved.videoId))}`
+            : "/#/khatam";
           dispatchWebPushToUsers("ALL", {
             title: saved?.title || "📢 New Sanctuary Announcement",
             body: saved?.message || saved?.body || "A new spiritual update has been posted.",
             type: saved?.type || "system",
-            actionUrl: saved?.targetUrl ? (String(saved.targetUrl).startsWith("/#") ? saved.targetUrl : `/#${saved.targetUrl}`) : "/#/khatam",
+            actionUrl: saved?.targetUrl
+              ? (String(saved.targetUrl).startsWith("/#") ? saved.targetUrl : `/#${saved.targetUrl}`)
+              : fallbackUrl,
+            videoId: saved?.videoId ? String(saved.videoId) : undefined,
+            thumbnailUrl: saved?.thumbnailUrl ? String(saved.thumbnailUrl) : undefined,
+            image: saved?.thumbnailUrl ? String(saved.thumbnailUrl) : undefined,
+            tag: saved?.videoId ? `khatam-video-${String(saved.videoId)}-new` : undefined,
           });
         } else if (topCol === "friend_requests" && segments.length === 2) {
           if (saved?.status === "pending" && saved?.toId && isAdd) {
             dispatchWebPushToUsers([String(saved.toId)], {
-              title: "New Friendly Request",
-              body: `${saved.fromName || "A Sanctuary member"} wants to connect with you in the Ummah Hub.`,
-              type: "community",
-              actionUrl: "/#/profile",
+              title: "New Chat Request",
+              body: `${saved.fromName || "A Sanctuary member"} sent you a chat request on Habibi Chat.`,
+              type: "chat_request",
+              actionUrl: "/#/chat?tab=requests",
               excludeUserId: saved.fromId ? String(saved.fromId) : undefined,
+              tag: `chat-req-${segments[1]}`,
             });
           } else if (saved?.status === "accepted" && safeData?.status === "accepted" && saved?.fromId) {
             dispatchWebPushToUsers([String(saved.fromId)], {
-              title: "Ummah Connection Established",
-              body: `${saved.toName || "Your brother/sister"} accepted your request! You are now connected in Habibi Chat.`,
-              type: "community",
+              title: "Chat Request Accepted",
+              body: `${saved.toName || "Your brother/sister"} accepted your chat request! You can now chat in Habibi Chat.`,
+              type: "chat_request_accepted",
               actionUrl: "/#/chat",
               excludeUserId: saved.toId ? String(saved.toId) : undefined,
+              tag: `chat-req-acc-${segments[1]}`,
             });
           }
         } else if (topCol === "users" && segments.length === 2 && safeData?.directAlert) {
@@ -1659,6 +1947,9 @@ async function startServer() {
         return res.status(401).json({ error: "Authentication required" });
       }
       const topCol = segments[0];
+      if (topCol.startsWith("_internal")) {
+        return res.status(403).json({ error: "Forbidden" });
+      }
       const callerIsAdmin = await isAdminCaller(caller);
 
       if (ADMIN_ONLY_WRITE_COLLECTIONS.has(topCol) && !callerIsAdmin) {
@@ -1833,70 +2124,52 @@ async function startServer() {
     ];
   }
 
-  function generateContextualChatFallback(userMessage: string, isTajweedAudit: boolean): string {
-    const lower = (userMessage || "").toLowerCase();
+  const sleepMs = (ms: number) => new Promise(resolve => setTimeout(resolve, ms));
 
-    if (isTajweedAudit || lower.includes("tajweed audit") || lower.includes("grand master of quranic tajweed") || lower.includes("tajweed coach")) {
-      return JSON.stringify({
-        score: 95,
-        grade: "Mumtaz (Exceptional)",
-        summary: "MashaAllah! Your recitation embodies serene rhythm and reverent cadence.",
-        makharijNotes: [
-          "Makhraj Al-Halq (Throat): Maintain gentle, unobstructed breath flow through the middle throat on letters like 'Ayn (ع) and Ha (ح).",
-          "Tafkheem (Heavy Letters): Elevate the rear palate on heavy letters (ص, ض, ط, ظ, ق) for deep resonance."
-        ],
-        tajweedRules: [
-          "Ghunnah Timing: Hold 2 full counts of nasal vibration through the Khayshoom on Nūn and Mīm with Shaddah.",
-          "Qalqalah Echo: Ensure crisp, un-voweled bouncing on Sughra stopping points."
-        ],
-        spiritualReflection: "Every single letter recited earns 10 Hasanat, casting light upon your soul and elevating your ranks.",
-        pacingAdvice: "Pace your recitation with steady Murattal cadence, taking calm breaths at natural Waqf stops."
-      });
+  function extractUpstreamStatusCode(err: any): number {
+    const rawStatus = Number(err?.status ?? err?.statusCode ?? err?.code);
+    if (!Number.isNaN(rawStatus) && rawStatus >= 400 && rawStatus <= 599) {
+      return rawStatus;
     }
-
-    // Bio Generator Prompts
-    if (lower.includes("bio") || (lower.includes("spiritual") && lower.includes("generator")) || (lower.includes("poetic") && lower.includes("words"))) {
-      return "Walking the path of peace, purpose, and barakah. Dedicated to faith, continuous learning, and uplifting the ummah.";
-    }
-
-    // Specific Islamic / Religious queries requested by user
-    if (lower.includes("dua") || lower.includes("supplication")) {
-      return "Here is a wonderful and comforting supplication for peace and guidance:\n\n*\"Allāhumma innī as'aluka 'ilman nāfi'an, wa rizqan tayyiban, wa 'amalan mutaqabbalan.\"*\n*(O Allah, I ask You for beneficial knowledge, wholesome provision, and accepted deeds.)*\n\nLet me know if there is a specific prayer or situation you'd like to find words for!";
-    }
-    if (lower.includes("tahajjud") || (lower.includes("night") && lower.includes("prayer"))) {
-      return "The night prayer (Tahajjud) is one of the most serene and peaceful practices. Even praying two short Rakahs with quiet reflection in the last third of the night brings profound calm. Are you planning to wake up for it tonight?";
-    }
-    if (lower.includes("quran") || lower.includes("memor") || lower.includes("hifz") || lower.includes("surah") || lower.includes("tajweed")) {
-      return "Memorizing and reflecting on the Quran is a step-by-step journey. The best approach is steady consistency—even reviewing just a few verses daily with deep understanding works wonders. How is your recitation practice going?";
-    }
-
-    // General Human Conversational topics
-    if (lower.includes("hello") || lower.includes("hi") || lower.includes("hey") || lower.includes("how are you") || lower.includes("what's up")) {
-      return "Hey there! I'm doing great, thanks for asking. How is your day treating you so far? I'm always down to chat about whatever is on your mind!";
-    }
-    if (lower.includes("stress") || lower.includes("tired") || lower.includes("sad") || lower.includes("overwhelm") || lower.includes("anxious") || lower.includes("hard day")) {
-      return "I hear you. Taking on a lot can definitely feel draining. Remember to give yourself permission to pause, take a deep breath, and take things one step at a time. Do you want to vent or talk through what's been weighing on you?";
-    }
-    if (lower.includes("joke") || lower.includes("funny") || lower.includes("laugh")) {
-      return "Why don't scientists trust atoms? Because they make up everything! 😄 Hope that brought a little smile to your day. What kind of humor do you enjoy?";
-    }
-    if (lower.includes("story") || lower.includes("tell me a")) {
-      return "Once, a weary traveler arrived in a mountain village looking for the secret to happiness. A local elder smiled and handed him a glass filled to the brim with water, saying: 'Carry this across the village without spilling a single drop, and you will understand.' The traveler walked with intense focus, sweating and stiff. When he returned, the elder asked, 'Did you notice the songs of the birds, the blooming wildflowers, or the children playing along the road?' The traveler confessed, 'No, I was too terrified of spilling.' The elder replied, 'Happiness is learning to carry your vessel through life while never forgetting to look up and appreciate the world around you.' What do you think of that?";
-    }
-    if (lower.includes("habit") || lower.includes("productivity") || lower.includes("focus") || lower.includes("discipline")) {
-      return "Building strong habits starts with making them small and friction-free. Focus on just 10 focused minutes of your target activity every day at the same time—consistency beats intensity every time. What habit are you looking to build?";
-    }
-
-    return "Hey! I'm right here listening. That's a great thought—tell me more about what you're thinking or experiencing, and let's explore it together!";
+    const msg = String(err?.message || "");
+    if (msg.includes("403") || msg.includes("PERMISSION_DENIED") || msg.includes("API key") || msg.includes("leaked")) return 403;
+    if (msg.includes("429") || msg.includes("RESOURCE_EXHAUSTED") || msg.includes("quota")) return 429;
+    if (msg.includes("400") || msg.includes("INVALID_ARGUMENT")) return 400;
+    if (msg.includes("503") || msg.includes("UNAVAILABLE")) return 503;
+    return 502;
   }
 
-  // Gemini API Proxy with Resilient Fallback
+  function isTransientGeminiError(err: any): boolean {
+    const status = extractUpstreamStatusCode(err);
+    const msg = String(err?.message || "").toLowerCase();
+    return (
+      status === 429 ||
+      status === 500 ||
+      status === 503 ||
+      msg.includes("timeout") ||
+      msg.includes("econnreset") ||
+      msg.includes("fetch failed")
+    );
+  }
+
+  const unavailableModelUntil = new Map<string, number>();
+
+  // Server-side Islamic AI Chat Proxy (supports Short & Long modes)
   app.post("/api/ai/chat", async (req, res) => {
     try {
-      const { contents, systemInstruction } = req.body;
-      const apiKey = process.env.GEMINI_API_KEY;
+      const { contents, systemInstruction, responseLength } = req.body || {};
+      const apiKey = process.env.GEMINI_API_KEY?.trim();
 
-      // Extract user's latest text prompt for smart fallback if needed
+      if (!apiKey) {
+        return res.status(503).json({
+          error: "Aliyah AI is waiting for GEMINI_API_KEY to be configured on the server.",
+          code: "MISSING_API_KEY"
+        });
+      }
+
+      const lengthMode: "short" | "long" = responseLength === "long" ? "long" : "short";
+
+      // Inspect last user prompt to detect strict JSON modes (e.g., Tajweed Audit / Bio generator)
       let lastUserMessage = "";
       if (Array.isArray(contents)) {
         const userItems = contents.filter((c: any) => c.role === "user" || !c.role);
@@ -1905,144 +2178,204 @@ async function startServer() {
       } else if (typeof contents === "string") {
         lastUserMessage = contents;
       }
-      const isTajweedRequest = lastUserMessage.includes("Grand Master of Quranic Tajweed") || lastUserMessage.includes("Tajweed Audit");
+      const isStructuredJsonPrompt =
+        lastUserMessage.includes("Return ONLY valid JSON") ||
+        lastUserMessage.includes("Grand Master of Quranic Tajweed") ||
+        lastUserMessage.includes("Tajweed Audit") ||
+        lastUserMessage.includes("Return only the bio text");
 
-      if (!apiKey || apiKey.trim() === "") {
-        const fallbackText = generateContextualChatFallback(lastUserMessage, isTajweedRequest);
-        return res.json({ text: fallbackText });
+      const client = new GoogleGenAI({
+        apiKey,
+        httpOptions: {
+          headers: {
+            "User-Agent": "aistudio-build"
+          }
+        }
+      });
+
+      let baseInstruction =
+        "You are Aliyah, Habibi Sanctuary's warm, knowledgeable Islamic AI Companion grounded in the Holy Quran and authentic Sunnah. Offer compassionate, balanced, trustworthy Islamic guidance for faith, worship, character, and everyday life.";
+      if (typeof systemInstruction === "string" && systemInstruction.trim()) {
+        baseInstruction = systemInstruction.trim();
+      } else if (systemInstruction?.parts?.[0]?.text) {
+        baseInstruction = String(systemInstruction.parts[0].text).trim();
       }
 
+      const lengthGuidance = isStructuredJsonPrompt
+        ? ""
+        : lengthMode === "long"
+          ? `\n\nRESPONSE FORMAT (LONG ISLAMIC ANSWER):\nProvide a rich, well-structured Markdown answer with:\n1. **Direct Answer & Wisdom (Hikmah)** — clear, warm answer first.\n2. **Quran & Sunnah Evidence** — cite an authentic Quranic ayah (Arabic + translation & Surah:Ayah) and/or authentic Hadith (collection name) when applicable.\n3. **Practical Action Steps** — concrete everyday Sunnah steps.\n4. **Brief Dua** (Arabic + transliteration + meaning) when helpful.\nNote: If a Fiqh question has valid scholarly differences across Madhabs, mention them respectfully without harshness.`
+          : `\n\nRESPONSE FORMAT (SHORT ISLAMIC ANSWER):\nProvide a concise, warm, direct Islamic answer in 2 to 4 crisp sentences (roughly 45-90 words max). Include one brief Quranic verse, authentic Hadith reference, or short practical takeaway where helpful. Keep it clear, friendly, and easy to read on mobile.`;
+
+      const sysInstructionStr = `${baseInstruction}${lengthGuidance}`;
+
+      // Normalize and sanitize contents for multi-turn chat
+      let normalizedContents: any = contents;
+      if (Array.isArray(contents)) {
+        const cleaned: any[] = [];
+        for (const item of contents) {
+          const role = item.role === "model" ? "model" : "user";
+          const validParts = (item.parts || []).filter((p: any) => {
+            if (p.text && typeof p.text === "string" && p.text.trim().length > 0) return true;
+            if (p.inlineData && p.inlineData.data) return true;
+            return false;
+          });
+          if (validParts.length > 0) {
+            cleaned.push({ role, parts: validParts });
+          }
+        }
+
+        while (cleaned.length > 0 && cleaned[0].role === "model") {
+          cleaned.shift();
+        }
+
+        if (cleaned.length === 0) {
+          cleaned.push({ role: "user", parts: [{ text: "Assalamu Alaikum!" }] });
+        }
+
+        const merged: any[] = [];
+        for (const turn of cleaned) {
+          if (merged.length > 0 && merged[merged.length - 1].role === turn.role) {
+            merged[merged.length - 1].parts.push(...turn.parts);
+          } else {
+            merged.push(turn);
+          }
+        }
+        normalizedContents = merged;
+      } else if (typeof contents === "string") {
+        normalizedContents = [{ role: "user", parts: [{ text: contents }] }];
+      }
+
+      const candidateModels: Array<{ name: string; thinkingLevel?: ThinkingLevel }> = [
+        {
+          name: "gemini-4-hydrogen",
+          thinkingLevel: lengthMode === "long" ? ThinkingLevel.MEDIUM : ThinkingLevel.LOW
+        },
+        {
+          name: "gemini-3.5-flash-lite"
+        }
+      ];
+
       let responseText: string | null = null;
+      let usedModel = "";
       let lastErr: any = null;
+      const nowMs = Date.now();
 
-      try {
-        const client = new GoogleGenAI({ 
-          apiKey,
-          httpOptions: {
-            headers: {
-              'User-Agent': 'aistudio-build',
-            }
-          }
-        });
-
-        // Normalize system instruction string
-        let sysInstructionStr = "You are Aliyah, an authentic, intelligent, warm, witty, and deeply empathetic AI Talk Pal. You respond naturally, conversationally, and emotionally like a real, supportive human being to ANY conversation topic. You DO NOT force or root conversations into a religious context unless the user specifically asks about Islam, Quran, or spirituality.";
-        if (typeof systemInstruction === "string" && systemInstruction.trim()) {
-          sysInstructionStr = systemInstruction.trim();
-        } else if (systemInstruction?.parts?.[0]?.text) {
-          sysInstructionStr = systemInstruction.parts[0].text;
+      for (const candidate of candidateModels) {
+        const blockedUntil = unavailableModelUntil.get(candidate.name) || 0;
+        if (blockedUntil > nowMs && candidate.name !== "gemini-3.5-flash-lite") {
+          continue;
         }
 
-        // Normalize and sanitize contents for multi-turn chat
-        let normalizedContents: any = contents;
-        if (Array.isArray(contents)) {
-          const cleaned: any[] = [];
-          for (const item of contents) {
-            const role = item.role === "model" ? "model" : "user";
-            const validParts = (item.parts || []).filter((p: any) => {
-              if (p.text && typeof p.text === "string" && p.text.trim().length > 0) return true;
-              if (p.inlineData && p.inlineData.data) return true;
-              return false;
-            });
-            if (validParts.length > 0) {
-              cleaned.push({ role, parts: validParts });
-            }
-          }
-
-          // Ensure conversation begins with 'user'
-          while (cleaned.length > 0 && cleaned[0].role === "model") {
-            cleaned.shift();
-          }
-
-          if (cleaned.length === 0) {
-            cleaned.push({ role: "user", parts: [{ text: "Hello!" }] });
-          }
-
-          // Merge consecutive turns with the same role
-          const merged: any[] = [];
-          for (const turn of cleaned) {
-            if (merged.length > 0 && merged[merged.length - 1].role === turn.role) {
-              merged[merged.length - 1].parts.push(...turn.parts);
-            } else {
-              merged.push(turn);
-            }
-          }
-          normalizedContents = merged;
-        } else if (typeof contents === "string") {
-          normalizedContents = [{ role: "user", parts: [{ text: contents }] }];
-        }
-        
-        const candidateModels = ["gemini-2.5-flash", "gemini-2.5-flash-lite", "gemini-1.5-flash", "gemini-2.5-pro"];
-
-        for (const modelName of candidateModels) {
+        const maxAttempts = 2;
+        for (let attempt = 1; attempt <= maxAttempts; attempt++) {
           try {
+            const config: Record<string, any> = {
+              systemInstruction: sysInstructionStr
+            };
+            if (candidate.thinkingLevel !== undefined) {
+              config.thinkingConfig = { thinkingLevel: candidate.thinkingLevel };
+            }
+
             const resp = await client.models.generateContent({
-              model: modelName,
+              model: candidate.name,
               contents: normalizedContents,
-              config: {
-                systemInstruction: sysInstructionStr
-              }
+              config
             });
-            if (resp && resp.text) {
-              responseText = resp.text;
+
+            if (resp && resp.text && resp.text.trim()) {
+              responseText = resp.text.trim();
+              usedModel = candidate.name;
               break;
             }
+            lastErr = new Error(`Model ${candidate.name} returned an empty response.`);
           } catch (err: any) {
             lastErr = err;
-            // If the key is leaked/unauthorized (403), break immediately to fallback
-            if (err?.message?.includes("leaked") || err?.message?.includes("403") || err?.status === "PERMISSION_DENIED") {
+            const status = extractUpstreamStatusCode(err);
+            const msg = String(err?.message || "").toLowerCase();
+            if (status === 404 || msg.includes("not found") || msg.includes("not supported")) {
+              unavailableModelUntil.set(candidate.name, Date.now() + 5 * 60 * 1000);
               break;
             }
+            if (status === 403 || status === 400) {
+              break;
+            }
+            if (attempt < maxAttempts && isTransientGeminiError(err)) {
+              await sleepMs(600);
+              continue;
+            }
+            break;
           }
         }
-      } catch (clientErr: any) {
-        lastErr = clientErr;
+        if (responseText) break;
+        const fatalStatus = extractUpstreamStatusCode(lastErr);
+        if (fatalStatus === 403 || fatalStatus === 400) break;
       }
 
       if (!responseText) {
-        responseText = generateContextualChatFallback(lastUserMessage, isTajweedRequest);
+        const statusCode = extractUpstreamStatusCode(lastErr);
+        const errorMessage =
+          lastErr?.message || "Aliyah could not reach the Gemini AI service right now.";
+        console.error("/api/ai/chat upstream error:", statusCode, errorMessage);
+        return res.status(statusCode).json({
+          error: errorMessage,
+          code: statusCode === 403 ? "API_KEY_INVALID" : statusCode === 429 ? "RATE_LIMITED" : "AI_UPSTREAM_ERROR"
+        });
       }
 
-      res.json({ text: responseText });
+      return res.json({
+        text: responseText,
+        model: usedModel,
+        responseLength: lengthMode
+      });
     } catch (error: any) {
-      const fallbackText = "I'm right here with you! Tell me more about what's on your mind and let's explore it together.";
-      res.json({ text: fallbackText });
+      console.error("/api/ai/chat unexpected error:", error);
+      return res.status(500).json({
+        error: error?.message || "Internal AI service error",
+        code: "INTERNAL_AI_ERROR"
+      });
     }
   });
 
-  // Voice Reflection Analysis and Verse Suggestion Endpoint with Resilient Fallback
+  // Voice Reflection Analysis and Verse Suggestion Endpoint
   app.post("/api/ai/reflection", async (req, res) => {
     try {
-      const { text } = req.body;
-      const apiKey = process.env.GEMINI_API_KEY;
+      const { text } = req.body || {};
+      const apiKey = process.env.GEMINI_API_KEY?.trim();
 
       if (!text || !text.trim()) {
         return res.status(400).json({ error: "Reflection text is required" });
       }
 
+      if (!apiKey) {
+        return res.status(503).json({
+          error: "GEMINI_API_KEY is not configured on the server.",
+          code: "MISSING_API_KEY"
+        });
+      }
+
+      const client = new GoogleGenAI({
+        apiKey,
+        httpOptions: {
+          headers: {
+            "User-Agent": "aistudio-build"
+          }
+        }
+      });
+
+      const prompt = `Here is my reflection about my day: "${text}"\n\nPlease find 3-4 comforting, guiding Quranic verses for me.`;
+      const candidateModels = [
+        { name: "gemini-4-hydrogen", thinkingLevel: ThinkingLevel.LOW as ThinkingLevel | undefined },
+        { name: "gemini-3.5-flash-lite", thinkingLevel: undefined }
+      ];
+
       let parsedVerses: any[] = [];
+      let lastErr: any = null;
 
-      if (apiKey && apiKey.trim() !== "") {
+      for (const candidate of candidateModels) {
         try {
-          const client = new GoogleGenAI({ 
-            apiKey,
-            httpOptions: {
-              headers: {
-                'User-Agent': 'aistudio-build',
-              }
-            }
-          });
-
-          const prompt = `Here is my reflection about my day: "${text}"\n\nPlease find 3-4 comforting, guiding Quranic verses for me.`;
-          const candidateModels = ["gemini-2.5-flash", "gemini-2.5-flash-lite", "gemini-1.5-flash", "gemini-2.5-pro"];
-
-          for (const modelName of candidateModels) {
-            try {
-              const response = await client.models.generateContent({
-                model: modelName,
-                contents: prompt,
-                config: {
-                  systemInstruction: `You are a compassionate, scholarly Quranic counseling advisor.
+          const config: Record<string, any> = {
+            systemInstruction: `You are a compassionate, scholarly Quranic counseling advisor.
 Given a user's personal reflection about their day, you must identify 3-4 highly relevant Quranic verses that address their feelings, thoughts, or situations (such as patience, gratitude, comfort, hope, struggle, anxiety, or success).
 For each verse, you MUST return a structured JSON object containing:
 - "surah": the Surah number (integer)
@@ -2053,37 +2386,46 @@ For each verse, you MUST return a structured JSON object containing:
 - "relevance": a beautifully written, comforting, and spiritually uplifting explanation (2-3 sentences) of why this verse is relevant to their specific reflection and how they can apply it in their daily life.
 
 Your output MUST be a valid JSON array of these objects. Do not include markdown blocks, conversational preamble, or code block backticks. Only return the raw JSON array.`,
-                  responseMimeType: "application/json"
-                }
-              });
+            responseMimeType: "application/json"
+          };
+          if (candidate.thinkingLevel !== undefined) {
+            config.thinkingConfig = { thinkingLevel: candidate.thinkingLevel };
+          }
 
-              if (response && response.text) {
-                const cleaned = response.text.replace(/```json/g, "").replace(/```/g, "").trim();
-                parsedVerses = JSON.parse(cleaned);
-                if (Array.isArray(parsedVerses) && parsedVerses.length > 0) {
-                  break;
-                }
-              }
-            } catch (err: any) {
-              if (err?.message?.includes("leaked") || err?.message?.includes("403") || err?.status === "PERMISSION_DENIED") {
-                break;
-              }
+          const response = await client.models.generateContent({
+            model: candidate.name,
+            contents: prompt,
+            config
+          });
+
+          if (response && response.text) {
+            const cleaned = response.text.replace(/```json/g, "").replace(/```/g, "").trim();
+            parsedVerses = JSON.parse(cleaned);
+            if (Array.isArray(parsedVerses) && parsedVerses.length > 0) {
+              break;
             }
           }
-        } catch (apiErr) {
-          // Graceful fallback
+        } catch (err: any) {
+          lastErr = err;
+          const status = extractUpstreamStatusCode(err);
+          if (status === 403 || status === 400) break;
         }
       }
 
-      // If remote Gemini is unavailable or failed, supply curated matching Quranic verses
       if (!Array.isArray(parsedVerses) || parsedVerses.length === 0) {
-        parsedVerses = getFallbackVerses(text);
+        const statusCode = extractUpstreamStatusCode(lastErr);
+        return res.status(statusCode).json({
+          error: lastErr?.message || "Failed to generate Quranic reflection suggestions.",
+          code: "AI_REFLECTION_FAILED"
+        });
       }
 
-      res.json({ verses: parsedVerses });
+      return res.json({ verses: parsedVerses });
     } catch (error: any) {
-      const fallback = getFallbackVerses("peace");
-      res.json({ verses: fallback });
+      console.error("/api/ai/reflection unexpected error:", error);
+      return res.status(500).json({
+        error: error?.message || "Failed to analyze reflection"
+      });
     }
   });
 
@@ -2137,9 +2479,8 @@ Your output MUST be a valid JSON array of these objects. Do not include markdown
       const images = THEME_IMAGE_MAP[category] || THEME_IMAGE_MAP.mercy;
       const imageUrl = images[(variation + attributeId) % images.length];
 
-      // Optional AI reflection enhancement using Gemini
       let aiReflection = "Embody this divine light in every action and thought throughout your day.";
-      const apiKey = process.env.GEMINI_API_KEY;
+      const apiKey = process.env.GEMINI_API_KEY?.trim();
 
       if (apiKey) {
         try {
@@ -2149,15 +2490,18 @@ Your output MUST be a valid JSON array of these objects. Do not include markdown
           });
 
           const resp = await client.models.generateContent({
-            model: "gemini-2.5-flash",
+            model: "gemini-4-hydrogen",
             contents: `Write a brief, inspirational 1-sentence spiritual meditation (max 18 words) for today reflecting the Divine Name #${attributeId} (category: ${category}). Date: ${dateStr}. Focus on peace, hope, and connection to Allah.`,
+            config: {
+              thinkingConfig: { thinkingLevel: ThinkingLevel.LOW }
+            }
           });
 
           if (resp && resp.text) {
             aiReflection = resp.text.trim().replace(/^["']|["']$/g, '');
           }
         } catch (e) {
-          // fallback gracefully
+          // Optional enhancement skipped if upstream unavailable
         }
       }
 
@@ -2557,7 +2901,14 @@ Your output MUST be a valid JSON array of these objects. Do not include markdown
     }
   });
 
-  const ALLOWED_MAP_TILE_STYLES = new Set(["roadmap", "dark", "terrain", "satellite"]);
+  const ALLOWED_MAP_TILE_STYLES = new Set([
+    "roadmap",
+    "dark",
+    "terrain",
+    "satellite",
+    "satellite-labels",
+    "hybrid",
+  ]);
   const mapTileCache = new Map<string, { buffer: Buffer; contentType: string }>();
 
   app.get("/api/proxy/map-tiles/:style/:z/:x/:yFile", async (req, res) => {
@@ -2573,6 +2924,8 @@ Your output MUST be a valid JSON array of these objects. Do not include markdown
         return res.status(400).json({ error: "Invalid tile parameters" });
       }
 
+      const zoomNum = Number(z);
+      const shard = (Number(x) + Number(y)) % 4;
       const cacheKey = `${style}:${z}:${x}:${y}`;
       const cached = mapTileCache.get(cacheKey);
       if (cached) {
@@ -2582,31 +2935,44 @@ Your output MUST be a valid JSON array of these objects. Do not include markdown
         return res.send(cached.buffer);
       }
 
-      const candidates =
-        style === "satellite"
-          ? [
-              `https://server.arcgisonline.com/ArcGIS/rest/services/World_Imagery/MapServer/tile/${z}/${y}/${x}`,
-              `https://services.arcgisonline.com/ArcGIS/rest/services/World_Street_Map/MapServer/tile/${z}/${y}/${x}`,
-            ]
-          : style === "terrain"
-          ? [
-              `https://services.arcgisonline.com/ArcGIS/rest/services/World_Topo_Map/MapServer/tile/${z}/${y}/${x}`,
-              `https://tile.opentopomap.org/${z}/${x}/${y}.png`,
-            ]
-          : [
-              `https://services.arcgisonline.com/ArcGIS/rest/services/World_Street_Map/MapServer/tile/${z}/${y}/${x}`,
-              `https://tile.openstreetmap.org/${z}/${x}/${y}.png`,
-            ];
+      const isSatelliteStyle = style === "satellite" || style === "hybrid";
+      const candidates = isSatelliteStyle
+        ? [
+            `https://mt${shard}.google.com/vt/lyrs=y&hl=en&x=${x}&y=${y}&z=${z}`,
+            `https://server.arcgisonline.com/ArcGIS/rest/services/World_Imagery/MapServer/tile/${z}/${y}/${x}`,
+            `https://services.arcgisonline.com/ArcGIS/rest/services/World_Imagery/MapServer/tile/${z}/${y}/${x}`,
+            `https://mt${(shard + 1) % 4}.google.com/vt/lyrs=s&x=${x}&y=${y}&z=${z}`,
+          ]
+        : style === "satellite-labels"
+        ? [
+            `https://services.arcgisonline.com/ArcGIS/rest/services/Reference/World_Boundaries_and_Places/MapServer/tile/${z}/${y}/${x}`,
+            `https://server.arcgisonline.com/ArcGIS/rest/services/Reference/World_Boundaries_and_Places/MapServer/tile/${z}/${y}/${x}`,
+          ]
+        : style === "terrain"
+        ? [
+            `https://services.arcgisonline.com/ArcGIS/rest/services/World_Topo_Map/MapServer/tile/${z}/${y}/${x}`,
+            `https://tile.opentopomap.org/${z}/${x}/${y}.png`,
+          ]
+        : [
+            `https://services.arcgisonline.com/ArcGIS/rest/services/World_Street_Map/MapServer/tile/${z}/${y}/${x}`,
+            `https://tile.openstreetmap.org/${z}/${x}/${y}.png`,
+          ];
 
-      const isValidRasterTile = (buf: Buffer): boolean => {
-        if (buf.length < 250) return false;
+      const isValidRasterTile = (buf: Buffer, url: string): boolean => {
+        const minBytes = style === "satellite-labels" ? 90 : 250;
+        if (buf.length < minBytes) return false;
         const isPng =
           buf[0] === 0x89 && buf[1] === 0x50 && buf[2] === 0x4e && buf[3] === 0x47;
         const isJpeg = buf[0] === 0xff && buf[1] === 0xd8 && buf[2] === 0xff;
         const isWebp =
           buf.subarray(0, 4).toString("ascii") === "RIFF" &&
           buf.subarray(8, 12).toString("ascii") === "WEBP";
-        return isPng || isJpeg || isWebp;
+        if (!isPng && !isJpeg && !isWebp) return false;
+        // Skip Esri's known 2521-byte grey "Map data not yet available" JPEG tile at high zoom
+        if (isSatelliteStyle && url.includes("arcgisonline.com") && zoomNum >= 17 && buf.length >= 2490 && buf.length <= 2560) {
+          return false;
+        }
+        return true;
       };
 
       for (const upstreamUrl of candidates) {
@@ -2616,7 +2982,7 @@ Your output MUST be a valid JSON array of these objects. Do not include markdown
           const upstreamRes = await fetch(upstreamUrl, {
             signal: controller.signal,
             headers: {
-              "User-Agent": "HabibiSanctuary/2.0 (+https://habibisanctuary.com)",
+              "User-Agent": "Mozilla/5.0 (Linux; Android 14) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/126.0.0.0 Mobile Safari/537.36",
               Accept: "image/avif,image/webp,image/png,image/jpeg,image/*;q=0.8",
             },
           });
@@ -2628,9 +2994,9 @@ Your output MUST be a valid JSON array of these objects. Do not include markdown
 
           const buf = Buffer.from(await upstreamRes.arrayBuffer());
           // Reject empty, placeholder watermark, or malformed non-raster error blobs
-          if (!isValidRasterTile(buf)) continue;
+          if (!isValidRasterTile(buf, upstreamUrl)) continue;
 
-          if (mapTileCache.size >= 400) {
+          if (mapTileCache.size >= 1600) {
             const firstKey = mapTileCache.keys().next().value;
             if (firstKey) mapTileCache.delete(firstKey);
           }
@@ -2936,6 +3302,7 @@ Your output MUST be a valid JSON array of these objects. Do not include markdown
     uid?: string;
     email?: string;
     platform: "apk" | "web";
+    returnOrigin?: string;
     status: "pending" | "paid" | "cancelled" | "failed";
     transactionId?: string;
     activatedAt?: string;
@@ -3157,11 +3524,13 @@ Your output MUST be a valid JSON array of these objects. Do not include markdown
 
   app.post("/api/payments/checkout-session", async (req, res) => {
     try {
-      const { checkoutToken, planId, amount, uid, email, platform } = req.body || {};
+      const { checkoutToken, planId, amount, uid, email, platform, returnOrigin } = req.body || {};
       if (!checkoutToken || typeof checkoutToken !== "string") {
         return res.status(400).json({ error: "checkoutToken is required" });
       }
       const plan = resolveCheckoutPlan(amount, planId);
+      const safeReturnOrigin =
+        sanitizeWebReturnOrigin(returnOrigin) || sanitizeWebReturnOrigin(req.headers.origin) || undefined;
       const record: CheckoutSessionRecord = {
         checkoutToken: checkoutToken.slice(0, 128),
         planId: plan.planId,
@@ -3172,6 +3541,7 @@ Your output MUST be a valid JSON array of these objects. Do not include markdown
         uid: typeof uid === "string" ? uid : undefined,
         email: typeof email === "string" ? email.toLowerCase() : undefined,
         platform: platform === "apk" ? "apk" : "web",
+        returnOrigin: safeReturnOrigin,
         status: "pending",
         createdAt: Date.now(),
         updatedAt: Date.now(),
@@ -3439,7 +3809,7 @@ Your output MUST be a valid JSON array of these objects. Do not include markdown
           transaction_id: session?.transactionId || txnRef,
         }).toString();
         const deepLinkUrl = `sanctuary://payment-return?${deepLinkParams}`;
-        const intentUrl = `intent://payment-return?${deepLinkParams}#Intent;scheme=sanctuary;package=com.base6972dcae305936a313eddb67.app;end`;
+        const intentUrl = `intent://payment-return?${deepLinkParams}#Intent;scheme=sanctuary;package=com.habibisanctuary.app;end`;
         const safeDeepLink = escapeHtml(deepLinkUrl);
         const safeIntentUrl = escapeHtml(intentUrl);
         const heading =
@@ -3492,6 +3862,8 @@ Your output MUST be a valid JSON array of these objects. Do not include markdown
 </html>`);
       }
 
+      const safeReturnOrigin =
+        sanitizeWebReturnOrigin(q.return_origin) || sanitizeWebReturnOrigin(session?.returnOrigin);
       const webRedirectParams = new URLSearchParams({
         payment_callback: "1",
         checkout_token: checkoutToken,
@@ -3500,9 +3872,11 @@ Your output MUST be a valid JSON array of these objects. Do not include markdown
         amount: String(session?.amount || plan.amount),
         transaction_id: session?.transactionId || txnRef,
       }).toString();
-      return res.redirect(302, `/?${webRedirectParams}`);
+      const targetUrl = safeReturnOrigin ? `${safeReturnOrigin}/?${webRedirectParams}` : `/?${webRedirectParams}`;
+      return res.redirect(302, targetUrl);
     } catch (err: any) {
-      return res.redirect(302, "/premium");
+      const fallbackOrigin = sanitizeWebReturnOrigin((req.query as Record<string, any>)?.return_origin);
+      return res.redirect(302, fallbackOrigin ? `${fallbackOrigin}/premium` : "/premium");
     }
   };
 
@@ -3698,6 +4072,691 @@ Your output MUST be a valid JSON array of these objects. Do not include markdown
   app.post("/api/payments/webhook", handlePaytrustWebhook);
   app.post("/api/payments/paytrust-webhook", handlePaytrustWebhook);
 
+  // ==================== GOOGLE PLAY BILLING V3 SERVER-SIDE RECEIPT VERIFICATION ====================
+  const GOOGLE_PLAY_DEFAULT_PACKAGE = "com.habibisanctuary.app";
+  const GOOGLE_PLAY_OAUTH_TOKEN_URL = "https://oauth2.googleapis.com/token";
+  const GOOGLE_PLAY_PUBLISHER_ORIGIN = "https://androidpublisher.googleapis.com";
+  const GOOGLE_PLAY_SCOPE = "https://www.googleapis.com/auth/androidpublisher";
+  const playBillingRateBuckets = new Map<string, number[]>();
+  const inFlightPlayVerifications = new Map<string, { uid: string; promise: Promise<any> }>();
+
+  type GooglePlayCatalogEntry =
+    | {
+        kind: "subscription";
+        productId: string;
+        planId: "standard" | "vip";
+        tier: string;
+        amountUsd: number;
+        daysGranted: number;
+        hasanatBonus: number;
+        label: string;
+      }
+    | {
+        kind: "coins";
+        productId: string;
+        packId: string;
+        amountUsd: number;
+        coinsGranted: number;
+        label: string;
+      };
+
+  const GOOGLE_PLAY_CATALOG: Record<string, GooglePlayCatalogEntry> = {
+    habibi_standard_monthly: {
+      kind: "subscription",
+      productId: "habibi_standard_monthly",
+      planId: "standard",
+      tier: "standard_monthly",
+      amountUsd: 3.0,
+      daysGranted: 30,
+      hasanatBonus: 1000,
+      label: "Standard Sanctuary Pass (30 Days)",
+    },
+    habibi_vip_yearly: {
+      kind: "subscription",
+      productId: "habibi_vip_yearly",
+      planId: "vip",
+      tier: "vip_yearly",
+      amountUsd: 21.0,
+      daysGranted: 365,
+      hasanatBonus: 7500,
+      label: "VIP All-Access Pass (365 Days)",
+    },
+    habibi_weekly_pass: {
+      kind: "subscription",
+      productId: "habibi_weekly_pass",
+      planId: "standard",
+      tier: "standard_weekly",
+      amountUsd: 1.0,
+      daysGranted: 7,
+      hasanatBonus: 250,
+      label: "Weekly Sanctuary Pass (7 Days)",
+    },
+    habibi_coins_250: {
+      kind: "coins",
+      productId: "habibi_coins_250",
+      packId: "m1",
+      amountUsd: 1.99,
+      coinsGranted: 250,
+      label: "Starter Coin Sack (250 Noor Coins)",
+    },
+    habibi_coins_875: {
+      kind: "coins",
+      productId: "habibi_coins_875",
+      packId: "m2",
+      amountUsd: 4.99,
+      coinsGranted: 875,
+      label: "Spiritual Trader Cache (875 Noor Coins)",
+    },
+    habibi_coins_2250: {
+      kind: "coins",
+      productId: "habibi_coins_2250",
+      packId: "m3",
+      amountUsd: 9.99,
+      coinsGranted: 2250,
+      label: "Sultan Gold Treasury (2,250 Noor Coins)",
+    },
+    habibi_coins_6000: {
+      kind: "coins",
+      productId: "habibi_coins_6000",
+      packId: "m4",
+      amountUsd: 19.99,
+      coinsGranted: 6000,
+      label: "Grand Ummah Vault (6,000 Noor Coins)",
+    },
+  };
+
+  let cachedPlayOAuthToken: { accessToken: string; expiresAtMs: number } | null = null;
+
+  const getGooglePlayPackageName = (): string => {
+    const raw = String(process.env.GOOGLE_PLAY_PACKAGE_NAME || GOOGLE_PLAY_DEFAULT_PACKAGE).trim();
+    return /^[a-zA-Z][a-zA-Z0-9_]*(\.[a-zA-Z][a-zA-Z0-9_]*)+$/.test(raw) ? raw : GOOGLE_PLAY_DEFAULT_PACKAGE;
+  };
+
+  const getGooglePlayServiceAccount = (): { clientEmail: string; privateKey: string } | null => {
+    const rawJson = String(process.env.GOOGLE_PLAY_SERVICE_ACCOUNT_JSON || "").trim();
+    if (rawJson) {
+      try {
+        const parsed = JSON.parse(rawJson);
+        const clientEmail = typeof parsed?.client_email === "string" ? parsed.client_email.trim() : "";
+        const privateKey = typeof parsed?.private_key === "string" ? parsed.private_key.replace(/\\n/g, "\n").trim() : "";
+        if (clientEmail && privateKey.includes("BEGIN PRIVATE KEY")) {
+          return { clientEmail, privateKey };
+        }
+      } catch {
+        // invalid JSON ignored safely without logging secret contents
+      }
+    }
+    const clientEmail = String(process.env.GOOGLE_PLAY_CLIENT_EMAIL || "").trim();
+    const privateKey = String(process.env.GOOGLE_PLAY_PRIVATE_KEY || "").replace(/\\n/g, "\n").trim();
+    if (clientEmail && privateKey.includes("BEGIN PRIVATE KEY")) {
+      return { clientEmail, privateKey };
+    }
+    return null;
+  };
+
+  const getGooglePlayAccessToken = async (): Promise<string> => {
+    if (cachedPlayOAuthToken && cachedPlayOAuthToken.expiresAtMs - Date.now() > 60_000) {
+      return cachedPlayOAuthToken.accessToken;
+    }
+    const creds = getGooglePlayServiceAccount();
+    if (!creds) {
+      throw new Error("BILLING_NOT_CONFIGURED");
+    }
+    const nowSec = Math.floor(Date.now() / 1000);
+    const header = Buffer.from(JSON.stringify({ alg: "RS256", typ: "JWT" })).toString("base64url");
+    const claimSet = Buffer.from(
+      JSON.stringify({
+        iss: creds.clientEmail,
+        scope: GOOGLE_PLAY_SCOPE,
+        aud: GOOGLE_PLAY_OAUTH_TOKEN_URL,
+        iat: nowSec,
+        exp: nowSec + 3600,
+      })
+    ).toString("base64url");
+    const unsigned = `${header}.${claimSet}`;
+    const signer = crypto.createSign("RSA-SHA256");
+    signer.update(unsigned);
+    signer.end();
+    const signature = signer.sign(creds.privateKey, "base64url");
+    const assertion = `${unsigned}.${signature}`;
+
+    const body = new URLSearchParams({
+      grant_type: "urn:ietf:params:oauth:grant-type:jwt-bearer",
+      assertion,
+    });
+    const resp = await fetch(GOOGLE_PLAY_OAUTH_TOKEN_URL, {
+      method: "POST",
+      headers: { "Content-Type": "application/x-www-form-urlencoded" },
+      body: body.toString(),
+    });
+    if (!resp.ok) {
+      throw new Error(`Google Play OAuth failed (HTTP ${resp.status})`);
+    }
+    const data: any = await resp.json();
+    if (!data?.access_token) {
+      throw new Error("Google Play OAuth response missing access token");
+    }
+    const expiresInSec = Math.max(120, Math.min(3600, Number(data.expires_in) || 3500));
+    cachedPlayOAuthToken = {
+      accessToken: String(data.access_token),
+      expiresAtMs: Date.now() + expiresInSec * 1000,
+    };
+    return cachedPlayOAuthToken.accessToken;
+  };
+
+  const checkPlayBillingRateLimit = (req: express.Request, uid: string): boolean => {
+    const ip = String(req.ip || req.socket?.remoteAddress || "unknown").slice(0, 64);
+    const key = `${uid.slice(0, 64)}:${ip}`;
+    const now = Date.now();
+    const windowMs = 15 * 60 * 1000;
+    const recent = (playBillingRateBuckets.get(key) || []).filter((ts) => now - ts < windowMs);
+    if (recent.length >= 25) return false;
+    recent.push(now);
+    playBillingRateBuckets.set(key, recent);
+    if (playBillingRateBuckets.size > 500) {
+      for (const [k, stamps] of playBillingRateBuckets.entries()) {
+        if (stamps.every((ts) => now - ts >= windowMs)) playBillingRateBuckets.delete(k);
+      }
+    }
+    return true;
+  };
+
+  const fetchGooglePlayWithRetry = async (
+    url: string,
+    init?: { method?: string; body?: string; contentType?: string }
+  ): Promise<globalThis.Response> => {
+    let refreshedOAuth = false;
+    let transientRetried = false;
+    while (true) {
+      const accessToken = await getGooglePlayAccessToken();
+      const headers: Record<string, string> = {
+        Authorization: `Bearer ${accessToken}`,
+        Accept: "application/json",
+      };
+      if (init?.contentType) {
+        headers["Content-Type"] = init.contentType;
+      }
+      try {
+        const resp = await fetch(url, {
+          method: init?.method || "GET",
+          headers,
+          body: init?.body,
+        });
+        if (resp.status === 401 && !refreshedOAuth) {
+          refreshedOAuth = true;
+          cachedPlayOAuthToken = null;
+          continue;
+        }
+        if (resp.status >= 500 && !transientRetried) {
+          transientRetried = true;
+          await new Promise((r) => setTimeout(r, 450));
+          continue;
+        }
+        return resp;
+      } catch (err) {
+        if (!transientRetried) {
+          transientRetried = true;
+          await new Promise((r) => setTimeout(r, 450));
+          continue;
+        }
+        throw err;
+      }
+    }
+  };
+
+  const executeSingleGooglePlayVerification = async (
+    params: {
+      uid: string;
+      email: string;
+      displayName?: string;
+      productId: string;
+      productType: "subs" | "inapp";
+      purchaseToken: string;
+      clientOrderId?: string;
+    },
+    catalogEntry: GooglePlayCatalogEntry,
+    tokenHash: string
+  ) => {
+    const { uid, email, displayName, purchaseToken, clientOrderId } = params;
+    const existingRecord = await sanctuaryDb.getKvRecord<Record<string, any>>("_internal_billing_tokens", tokenHash);
+    if (existingRecord && existingRecord.uid && existingRecord.uid !== uid) {
+      return {
+        ok: false,
+        status: 409,
+        code: "TOKEN_OWNED_BY_OTHER_ACCOUNT",
+        error: "This Google Play purchase is already linked to a different Habibi Sanctuary account.",
+      };
+    }
+
+    if (catalogEntry.kind === "coins" && existingRecord?.credited === true) {
+      return {
+        ok: true,
+        status: 200,
+        verified: true,
+        alreadyProcessed: true,
+        shouldConsume: true,
+        shouldAcknowledge: false,
+        kind: "coins",
+        productId: catalogEntry.productId,
+        packId: catalogEntry.packId,
+        coinsGranted: 0,
+        orderId: existingRecord.orderId || clientOrderId || "",
+      };
+    }
+
+    const pkg = getGooglePlayPackageName();
+    let resolvedEntry: GooglePlayCatalogEntry = catalogEntry;
+    let verifiedOrderId = (clientOrderId || "").slice(0, 128);
+    let expiresAtIso: string | undefined;
+    let needsAck = false;
+    let resolvedType: "subs" | "inapp" = catalogEntry.kind === "coins" ? "inapp" : params.productType;
+
+    const verifyAsOneTimeProduct = async () => {
+      const url = `${GOOGLE_PLAY_PUBLISHER_ORIGIN}/androidpublisher/v3/applications/${encodeURIComponent(pkg)}/purchases/products/${encodeURIComponent(catalogEntry.productId)}/tokens/${encodeURIComponent(purchaseToken)}`;
+      const resp = await fetchGooglePlayWithRetry(url);
+      if (!resp.ok) {
+        return { found: resp.status !== 404, valid: false, pending: false, status: resp.status, data: null as any };
+      }
+      const data: any = await resp.json();
+      const pState = Number(data?.purchaseState);
+      if (pState === 4) {
+        return { found: true, valid: false, pending: true, status: 200, data };
+      }
+      if (pState !== 0) {
+        return { found: true, valid: false, pending: false, status: 200, data };
+      }
+      return { found: true, valid: true, pending: false, status: 200, data };
+    };
+
+    if (catalogEntry.kind === "subscription") {
+      const subUrl = `${GOOGLE_PLAY_PUBLISHER_ORIGIN}/androidpublisher/v3/applications/${encodeURIComponent(pkg)}/purchases/subscriptionsv2/tokens/${encodeURIComponent(purchaseToken)}`;
+      const subResp = await fetchGooglePlayWithRetry(subUrl);
+      if (subResp.ok) {
+        const subData: any = await subResp.json();
+        const subState = String(subData?.subscriptionState || "");
+        if (subState === "SUBSCRIPTION_STATE_PENDING") {
+          return {
+            ok: false,
+            status: 202,
+            pending: true,
+            code: "PURCHASE_PENDING",
+            error: "Your Google Play payment is waiting for confirmation (for example, Mobile Money approval). Access unlocks automatically once confirmed.",
+          };
+        }
+        const activeStates = new Set(["SUBSCRIPTION_STATE_ACTIVE", "SUBSCRIPTION_STATE_IN_GRACE_PERIOD"]);
+        const lineItems: any[] = Array.isArray(subData?.lineItems) ? subData.lineItems : [];
+        const matchedLine = lineItems.find((li) => li?.productId && GOOGLE_PLAY_CATALOG[String(li.productId)]) || lineItems[0];
+        const authoritativeId = String(matchedLine?.productId || "");
+        const expiryMs = matchedLine?.expiryTime ? Date.parse(String(matchedLine.expiryTime)) : 0;
+        const canceledWithPaidTimeLeft = subState === "SUBSCRIPTION_STATE_CANCELED" && expiryMs > Date.now();
+        const isCurrentlyActive = activeStates.has(subState) && (expiryMs === 0 || expiryMs > Date.now());
+        if (!isCurrentlyActive && !canceledWithPaidTimeLeft) {
+          return {
+            ok: false,
+            status: 400,
+            code: "SUBSCRIPTION_INACTIVE",
+            error: "This Google Play subscription is expired, cancelled, or on hold.",
+          };
+        }
+        if (authoritativeId && GOOGLE_PLAY_CATALOG[authoritativeId]) {
+          resolvedEntry = GOOGLE_PLAY_CATALOG[authoritativeId];
+        }
+        verifiedOrderId = String(subData?.latestOrderId || verifiedOrderId || "").slice(0, 128);
+        expiresAtIso =
+          expiryMs > Date.now()
+            ? new Date(expiryMs).toISOString()
+            : new Date(Date.now() + (resolvedEntry.kind === "subscription" ? resolvedEntry.daysGranted : 30) * 86_400_000).toISOString();
+        needsAck = String(subData?.acknowledgementState || "") !== "ACKNOWLEDGEMENT_STATE_ACKNOWLEDGED";
+        resolvedType = "subs";
+
+        if (needsAck) {
+          const ackUrl = `${GOOGLE_PLAY_PUBLISHER_ORIGIN}/androidpublisher/v3/applications/${encodeURIComponent(pkg)}/purchases/subscriptions/${encodeURIComponent(resolvedEntry.productId)}/tokens/${encodeURIComponent(purchaseToken)}:acknowledge`;
+          const ackResp = await fetchGooglePlayWithRetry(ackUrl, {
+            method: "POST",
+            contentType: "application/json",
+            body: JSON.stringify({ developerPayload: uid.slice(0, 64) }),
+          }).catch(() => null);
+          if (ackResp?.ok) {
+            needsAck = false;
+          }
+        }
+      } else if (subResp.status === 404 || subResp.status === 400) {
+        // Fallback when owner configured the pass SKU as a one-time In-App Product in Play Console
+        const oneTime = await verifyAsOneTimeProduct();
+        if (oneTime.pending) {
+          return {
+            ok: false,
+            status: 202,
+            pending: true,
+            code: "PURCHASE_PENDING",
+            error: "Your Google Play payment is pending confirmation.",
+          };
+        }
+        if (!oneTime.valid) {
+          return {
+            ok: false,
+            status: oneTime.status >= 500 ? 503 : 400,
+            code: oneTime.status >= 500 ? "PLAY_UPSTREAM_ERROR" : "INVALID_PURCHASE",
+            error: "Google Play could not verify an active purchase for this token.",
+          };
+        }
+        verifiedOrderId = String(oneTime.data?.orderId || verifiedOrderId || "").slice(0, 128);
+        const purchaseMs = Number(oneTime.data?.purchaseTimeMillis) || Date.now();
+        const computedExpiry = purchaseMs + catalogEntry.daysGranted * 86_400_000;
+        if (computedExpiry <= Date.now()) {
+          return { ok: false, status: 400, code: "PASS_EXPIRED", error: "This pass has already expired." };
+        }
+        expiresAtIso = new Date(computedExpiry).toISOString();
+        needsAck = Number(oneTime.data?.acknowledgementState) === 0;
+        resolvedType = "inapp";
+        if (needsAck) {
+          const ackUrl = `${GOOGLE_PLAY_PUBLISHER_ORIGIN}/androidpublisher/v3/applications/${encodeURIComponent(pkg)}/purchases/products/${encodeURIComponent(catalogEntry.productId)}/tokens/${encodeURIComponent(purchaseToken)}:acknowledge`;
+          const ackResp = await fetchGooglePlayWithRetry(ackUrl, {
+            method: "POST",
+            contentType: "application/json",
+            body: JSON.stringify({}),
+          }).catch(() => null);
+          if (ackResp?.ok) {
+            needsAck = false;
+          }
+        }
+      } else {
+        return {
+          ok: false,
+          status: subResp.status >= 500 ? 503 : 400,
+          code: subResp.status >= 500 ? "PLAY_UPSTREAM_ERROR" : "PLAY_VERIFY_FAILED",
+          error: `Google Play rejected purchase verification (HTTP ${subResp.status}).`,
+        };
+      }
+    } else {
+      const oneTime = await verifyAsOneTimeProduct();
+      if (oneTime.pending) {
+        return {
+          ok: false,
+          status: 202,
+          pending: true,
+          code: "PURCHASE_PENDING",
+          error: "Your Google Play payment is pending confirmation.",
+        };
+      }
+      if (!oneTime.valid) {
+        return {
+          ok: false,
+          status: oneTime.status >= 500 ? 503 : 400,
+          code: oneTime.status >= 500 ? "PLAY_UPSTREAM_ERROR" : "INVALID_PURCHASE",
+          error: "Google Play could not verify this Noor Coins purchase.",
+        };
+      }
+      if (Number(oneTime.data?.consumptionState) === 1) {
+        return {
+          ok: true,
+          status: 200,
+          verified: true,
+          alreadyProcessed: true,
+          shouldConsume: false,
+          shouldAcknowledge: false,
+          kind: "coins",
+          productId: catalogEntry.productId,
+          packId: catalogEntry.packId,
+          coinsGranted: 0,
+          orderId: String(oneTime.data?.orderId || verifiedOrderId || ""),
+        };
+      }
+      verifiedOrderId = String(oneTime.data?.orderId || verifiedOrderId || "").slice(0, 128);
+      resolvedType = "inapp";
+    }
+
+    const nowIso = new Date().toISOString();
+
+    if (resolvedEntry.kind === "subscription") {
+      const previousOrderId = String(existingRecord?.lastOrderId || existingRecord?.orderId || "");
+      const isRenewal = Boolean(existingRecord?.credited && verifiedOrderId && previousOrderId && previousOrderId !== verifiedOrderId);
+      const grantBonus = !existingRecord?.credited || isRenewal;
+      const finalExpiresAt =
+        expiresAtIso || new Date(Date.now() + resolvedEntry.daysGranted * 86_400_000).toISOString();
+
+      await sanctuaryDb.putKvRecord("_internal_billing_tokens", tokenHash, {
+        id: tokenHash,
+        uid,
+        email,
+        kind: "subscription",
+        productId: resolvedEntry.productId,
+        productType: resolvedType,
+        orderId: verifiedOrderId || previousOrderId,
+        lastOrderId: verifiedOrderId || previousOrderId,
+        expiresAt: finalExpiresAt,
+        credited: true,
+        firstVerifiedAt: existingRecord?.firstVerifiedAt || nowIso,
+        updatedAt: nowIso,
+      });
+
+      try {
+        let targetUser = (await sanctuaryDb.getUserByUid(uid)) || (email ? await sanctuaryDb.getUserByEmail(email) : null);
+        if (!targetUser) {
+          targetUser = await sanctuaryDb.upsertExternalUser({
+            uid,
+            email: email || `${uid}@firebase.habibisanctuary.local`,
+            displayName: displayName || (email ? email.split("@")[0] : "Sanctuary Member"),
+          });
+        }
+        if (targetUser) {
+          const existingExp = targetUser.premiumExpiresAt ? Date.parse(targetUser.premiumExpiresAt) : 0;
+          const nextExp = Math.max(existingExp, Date.parse(finalExpiresAt) || 0);
+          await sanctuaryDb.syncUserByUid(targetUser.uid, {
+            isPremium: true,
+            subscriptionTier: resolvedEntry.tier,
+            premiumExpiresAt: new Date(nextExp || Date.now() + resolvedEntry.daysGranted * 86_400_000).toISOString(),
+            hasanat: targetUser.hasanat + (grantBonus ? resolvedEntry.hasanatBonus : 0),
+          });
+        }
+      } catch (syncErr) {
+        console.warn("Google Play user entitlement sync warning:", syncErr);
+      }
+
+      return {
+        ok: true,
+        status: 200,
+        verified: true,
+        alreadyProcessed: !grantBonus,
+        shouldAcknowledge: needsAck,
+        shouldConsume: false,
+        kind: "subscription",
+        productId: resolvedEntry.productId,
+        planId: resolvedEntry.planId,
+        tier: resolvedEntry.tier,
+        amountUsd: resolvedEntry.amountUsd,
+        daysGranted: resolvedEntry.daysGranted,
+        hasanatBonus: grantBonus ? resolvedEntry.hasanatBonus : 0,
+        expiresAt: finalExpiresAt,
+        activatedAt: existingRecord?.firstVerifiedAt || nowIso,
+        orderId: verifiedOrderId || previousOrderId,
+      };
+    }
+
+    // Consumable Noor Coins grant (strictly one-time per tokenHash)
+    await sanctuaryDb.putKvRecord("_internal_billing_tokens", tokenHash, {
+      id: tokenHash,
+      uid,
+      email,
+      kind: "coins",
+      productId: resolvedEntry.productId,
+      packId: resolvedEntry.packId,
+      productType: "inapp",
+      orderId: verifiedOrderId,
+      coinsGranted: resolvedEntry.coinsGranted,
+      credited: true,
+      firstVerifiedAt: nowIso,
+      updatedAt: nowIso,
+    });
+
+    return {
+      ok: true,
+      status: 200,
+      verified: true,
+      alreadyProcessed: false,
+      shouldAcknowledge: false,
+      shouldConsume: true,
+      kind: "coins",
+      productId: resolvedEntry.productId,
+      packId: resolvedEntry.packId,
+      coinsGranted: resolvedEntry.coinsGranted,
+      orderId: verifiedOrderId,
+    };
+  };
+
+  const verifySingleGooglePlayPurchase = async (params: {
+    uid: string;
+    email: string;
+    displayName?: string;
+    productId: string;
+    productType: "subs" | "inapp";
+    purchaseToken: string;
+    clientOrderId?: string;
+  }) => {
+    const catalogEntry = GOOGLE_PLAY_CATALOG[params.productId];
+    if (!catalogEntry) {
+      return { ok: false, status: 400, code: "UNKNOWN_PRODUCT", error: "Unrecognized Google Play product ID." };
+    }
+    if (!/^[a-zA-Z0-9._:+/=-]{16,1200}$/.test(params.purchaseToken)) {
+      return { ok: false, status: 400, code: "INVALID_TOKEN", error: "Invalid Google Play purchase token format." };
+    }
+    if (!getGooglePlayServiceAccount()) {
+      return {
+        ok: false,
+        status: 503,
+        code: "BILLING_NOT_CONFIGURED",
+        error:
+          "Google Play receipt verification is not yet configured on the server. Add GOOGLE_PLAY_SERVICE_ACCOUNT_JSON (or GOOGLE_PLAY_CLIENT_EMAIL and GOOGLE_PLAY_PRIVATE_KEY) in server secrets to activate live purchases.",
+      };
+    }
+
+    const tokenHash = crypto.createHash("sha256").update(params.purchaseToken).digest("hex");
+    const existingFlight = inFlightPlayVerifications.get(tokenHash);
+    if (existingFlight) {
+      if (existingFlight.uid !== params.uid) {
+        return {
+          ok: false,
+          status: 409,
+          code: "TOKEN_OWNED_BY_OTHER_ACCOUNT",
+          error: "This Google Play purchase is already being verified for a different account.",
+        };
+      }
+      return existingFlight.promise;
+    }
+    const promise = executeSingleGooglePlayVerification(params, catalogEntry, tokenHash).finally(() => {
+      inFlightPlayVerifications.delete(tokenHash);
+    });
+    inFlightPlayVerifications.set(tokenHash, { uid: params.uid, promise });
+    return promise;
+  };
+
+  app.get("/api/payments/google-play/status", (_req, res) => {
+    return res.json({
+      configured: Boolean(getGooglePlayServiceAccount()),
+      packageName: getGooglePlayPackageName(),
+      products: Object.values(GOOGLE_PLAY_CATALOG).map((p) => ({
+        productId: p.productId,
+        kind: p.kind,
+        amountUsd: p.amountUsd,
+        label: p.label,
+      })),
+    });
+  });
+
+  app.post("/api/payments/google-play/verify", async (req, res) => {
+    applyRestrictedAuthCors(req, res);
+    const caller = await verifyCaller(req).catch(() => null);
+    if (!caller?.uid) {
+      return res.status(401).json({ verified: false, error: "Please sign in to verify your Google Play purchase." });
+    }
+    if (!checkPlayBillingRateLimit(req, caller.uid)) {
+      return res.status(429).json({ verified: false, error: "Too many verification attempts. Please try again shortly." });
+    }
+    try {
+      const productId = typeof req.body?.productId === "string" ? req.body.productId.trim() : "";
+      const productType: "subs" | "inapp" = req.body?.productType === "inapp" ? "inapp" : "subs";
+      const purchaseToken = typeof req.body?.purchaseToken === "string" ? req.body.purchaseToken.trim() : "";
+      const orderId = typeof req.body?.orderId === "string" ? req.body.orderId.trim() : "";
+      const result = await verifySingleGooglePlayPurchase({
+        uid: caller.uid,
+        email: caller.email || "",
+        displayName: caller.displayName || "",
+        productId,
+        productType,
+        purchaseToken,
+        clientOrderId: orderId,
+      });
+      return res.status(result.status).json(result);
+    } catch (err: any) {
+      const isUnset = err?.message === "BILLING_NOT_CONFIGURED";
+      return res.status(isUnset ? 503 : 500).json({
+        verified: false,
+        code: isUnset ? "BILLING_NOT_CONFIGURED" : "VERIFY_ERROR",
+        error: isUnset ? "Google Play verification is not configured on the server yet." : "Could not verify purchase right now.",
+      });
+    }
+  });
+
+  app.post("/api/payments/google-play/restore", async (req, res) => {
+    applyRestrictedAuthCors(req, res);
+    const caller = await verifyCaller(req).catch(() => null);
+    if (!caller?.uid) {
+      return res.status(401).json({ restored: false, error: "Please sign in to restore Google Play purchases." });
+    }
+    if (!checkPlayBillingRateLimit(req, caller.uid)) {
+      return res.status(429).json({ restored: false, error: "Too many restore attempts. Please try again shortly." });
+    }
+    const rawList = Array.isArray(req.body?.purchases) ? req.body.purchases.slice(0, 20) : [];
+    if (rawList.length === 0) {
+      return res.json({ restored: false, activeSubscription: null, coinsGranted: 0, results: [] });
+    }
+    if (!getGooglePlayServiceAccount()) {
+      return res.status(503).json({
+        restored: false,
+        code: "BILLING_NOT_CONFIGURED",
+        error: "Google Play receipt verification is not yet configured on the server.",
+      });
+    }
+    try {
+      const results: any[] = [];
+      let bestSub: any = null;
+      let totalCoins = 0;
+      for (const item of rawList) {
+        const productId = typeof item?.productId === "string" ? item.productId.trim() : "";
+        const purchaseToken = typeof item?.purchaseToken === "string" ? item.purchaseToken.trim() : "";
+        const productType: "subs" | "inapp" = item?.productType === "inapp" ? "inapp" : "subs";
+        if (!productId || !purchaseToken || !GOOGLE_PLAY_CATALOG[productId]) continue;
+        const r: any = await verifySingleGooglePlayPurchase({
+          uid: caller.uid,
+          email: caller.email || "",
+          displayName: caller.displayName || "",
+          productId,
+          productType,
+          purchaseToken,
+          clientOrderId: typeof item?.orderId === "string" ? item.orderId.trim() : "",
+        });
+        results.push({ productId, purchaseToken, ...r });
+        if (r.verified && r.kind === "subscription") {
+          const curExp = r.expiresAt ? Date.parse(r.expiresAt) : 0;
+          const bestExp = bestSub?.expiresAt ? Date.parse(bestSub.expiresAt) : 0;
+          if (!bestSub || curExp > bestExp || (r.planId === "vip" && bestSub.planId !== "vip")) {
+            bestSub = r;
+          }
+        } else if (r.verified && r.kind === "coins" && r.coinsGranted > 0) {
+          totalCoins += r.coinsGranted;
+        }
+      }
+      return res.json({
+        restored: Boolean(bestSub || totalCoins > 0),
+        activeSubscription: bestSub,
+        coinsGranted: totalCoins,
+        results,
+      });
+    } catch {
+      return res.status(500).json({ restored: false, error: "Could not restore purchases right now." });
+    }
+  });
+
   // ==================== WEB PUSH VAPID LOCK-SCREEN & BACKGROUND NOTIFICATION ENGINE ====================
   const VAPID_FILE = path.join(process.cwd(), ".sanctuary_vapid.json");
   const PUSH_SUBS_FILE = path.join(process.cwd(), ".sanctuary_push_subs.json");
@@ -3887,14 +4946,2162 @@ Your output MUST be a valid JSON array of these objects. Do not include markdown
     }
   });
 
+  const userPushRateBuckets = new Map<string, number[]>();
+  const ALLOWED_USER_PUSH_TYPES = new Set([
+    "feed_new_post",
+    "feed_follow",
+    "feed_follow_back",
+    "feed_comment",
+    "feed_reply",
+    "post_like",
+    "noortalk",
+    "feed",
+    "community",
+    "chat",
+    "chat_message",
+    "chat_request",
+    "chat_request_accepted",
+    "friend_request",
+    "khatam",
+    "khatam_video",
+    "premium",
+    "system",
+  ]);
+
+  const sanitizeInternalActionUrl = (raw: unknown, fallback = "/#/notifications"): string => {
+    if (typeof raw !== "string") return fallback;
+    const trimmed = raw.trim().slice(0, 300);
+    if (!trimmed.startsWith("/") || trimmed.startsWith("//") || trimmed.startsWith("/\\")) {
+      return fallback;
+    }
+    if (/[\r\n\0]/.test(trimmed) || /javascript:|data:|vbscript:/i.test(trimmed)) {
+      return fallback;
+    }
+    return trimmed;
+  };
+
+  app.post("/api/push/notify-users", async (req, res) => {
+    try {
+      const caller = await verifyCaller(req);
+      if (!caller?.uid) {
+        return res.status(401).json({ error: "Authentication required" });
+      }
+
+      const now = Date.now();
+      const windowMs = 60 * 1000;
+      const recentCalls = (userPushRateBuckets.get(caller.uid) || []).filter((ts) => now - ts < windowMs);
+      if (recentCalls.length >= 30) {
+        return res.status(429).json({ error: "Too many notification requests. Please wait a moment." });
+      }
+      recentCalls.push(now);
+      userPushRateBuckets.set(caller.uid, recentCalls);
+      if (userPushRateBuckets.size > 500) {
+        for (const [uidKey, stamps] of userPushRateBuckets.entries()) {
+          if (stamps.every((ts) => now - ts >= windowMs)) userPushRateBuckets.delete(uidKey);
+        }
+      }
+
+      const rawRecipients = req.body?.recipientIds;
+      if (!Array.isArray(rawRecipients) || rawRecipients.length === 0) {
+        return res.status(400).json({ error: "recipientIds array is required" });
+      }
+
+      const cleanRecipientSet = new Set<string>();
+      for (const entry of rawRecipients) {
+        if (typeof entry !== "string") continue;
+        const trimmed = entry.trim();
+        if (!trimmed || trimmed.length > 128 || trimmed === caller.uid) continue;
+        cleanRecipientSet.add(trimmed);
+        if (cleanRecipientSet.size >= 100) break;
+      }
+
+      if (cleanRecipientSet.size === 0) {
+        return res.json({ success: true, targeted: 0 });
+      }
+
+      const rawType = typeof req.body?.type === "string" ? req.body.type.trim().toLowerCase() : "feed";
+      const safeType = ALLOWED_USER_PUSH_TYPES.has(rawType) ? rawType : "feed";
+      const safeTitle =
+        typeof req.body?.title === "string" && req.body.title.trim()
+          ? req.body.title.trim().slice(0, 160)
+          : "✨ Habibi Sanctuary Update";
+      const safeBody =
+        typeof req.body?.body === "string" && req.body.body.trim()
+          ? req.body.body.trim().slice(0, 400)
+          : "You have a new update on Habibi Sanctuary.";
+      const safeActionUrl = sanitizeInternalActionUrl(req.body?.actionUrl, "/#/feed");
+      const safePostId =
+        typeof req.body?.postId === "string" ? req.body.postId.trim().slice(0, 128) : "";
+      const safeVideoId =
+        typeof req.body?.videoId === "string" ? req.body.videoId.trim().slice(0, 128) : "";
+      const safeTag =
+        typeof req.body?.tag === "string" ? req.body.tag.trim().slice(0, 128) : "";
+
+      const targets = Array.from(cleanRecipientSet);
+      dispatchWebPushToUsers(targets, {
+        title: safeTitle,
+        body: safeBody,
+        type: safeType,
+        actionUrl: safeActionUrl,
+        excludeUserId: caller.uid,
+        ...(safePostId ? { postId: safePostId } : {}),
+        ...(safeVideoId ? { videoId: safeVideoId } : {}),
+        ...(safeTag ? { tag: safeTag } : {}),
+      });
+
+      return res.json({ success: true, targeted: targets.length });
+    } catch (err: any) {
+      return res.status(500).json({ error: err?.message || "Failed to dispatch user notifications" });
+    }
+  });
+
+  const applyRestrictedAuthCors = (req: express.Request, res: express.Response) => {
+    const origin = typeof req.headers.origin === "string" ? req.headers.origin.trim() : "";
+    const host = typeof req.headers.host === "string" ? req.headers.host.trim() : "";
+    const rawForwardedHost = typeof req.headers["x-forwarded-host"] === "string" ? req.headers["x-forwarded-host"] : "";
+    const forwardedHost = rawForwardedHost.split(",")[0]?.trim() || "";
+    const configuredAppUrl = String(process.env.APP_URL || "").trim().replace(/\/+$/, "");
+    const allowedOrigins = new Set<string>([
+      "https://localhost",
+      "http://localhost",
+      "http://localhost:3000",
+      "capacitor://localhost",
+      "ionic://localhost",
+    ]);
+    if (host) {
+      allowedOrigins.add(`https://${host}`);
+      allowedOrigins.add(`http://${host}`);
+    }
+    if (forwardedHost) {
+      allowedOrigins.add(`https://${forwardedHost}`);
+      allowedOrigins.add(`http://${forwardedHost}`);
+    }
+    if (configuredAppUrl) {
+      allowedOrigins.add(configuredAppUrl);
+    }
+    const matchedGlobal = isAllowedCorsOrigin(origin);
+    if (origin && (allowedOrigins.has(origin) || matchedGlobal)) {
+      res.setHeader("Access-Control-Allow-Origin", matchedGlobal || origin);
+      res.setHeader("Vary", "Origin");
+    } else {
+      res.removeHeader("Access-Control-Allow-Origin");
+    }
+  };
+
+  // ==================== PERSISTENT KILLED-APP ANDROID PUSH QUEUE & SYNC API ====================
+  const ANDROID_DEVICES_FILE = path.join(process.cwd(), ".sanctuary_android_devices.json");
+  const ANDROID_QUEUE_FILE = path.join(process.cwd(), ".sanctuary_push_queue.json");
+  const ANDROID_QUEUE_MAX_ITEMS = 1500;
+  const ANDROID_QUEUE_TTL_MS = 7 * 24 * 60 * 60 * 1000;
+
+  interface AndroidDevicePushRecord {
+    tokenHash: string;
+    uid: string;
+    deviceId: string;
+    lastSeq: number;
+    updatedAt: number;
+  }
+
+  interface QueuedAndroidPushItem {
+    seq: number;
+    targets: "ALL" | string[];
+    excludeUserId?: string;
+    title: string;
+    body: string;
+    type: string;
+    channelId: string;
+    actionUrl: string;
+    tag?: string;
+    videoId?: string;
+    postId?: string;
+    createdAt: number;
+  }
+
+  const androidDevicesByHash = new Map<string, AndroidDevicePushRecord>();
+  let androidPushQueue: QueuedAndroidPushItem[] = [];
+  let androidQueueSeq = 0;
+
+  const sha256Hex = (value: string): string => crypto.createHash("sha256").update(value, "utf8").digest("hex");
+
+  const timingSafeStringEqual = (a: string, b: string): boolean => {
+    const bufA = Buffer.from(a, "utf8");
+    const bufB = Buffer.from(b, "utf8");
+    if (bufA.length !== bufB.length) return false;
+    return crypto.timingSafeEqual(bufA, bufB);
+  };
+
+  const normalizeServerPushChannel = (rawType?: string): string => {
+    const t = String(rawType || "community").trim().toLowerCase();
+    if (t.endsWith("_v2")) return t;
+    switch (t) {
+      case "ramadan":
+        return "ramadan_v2";
+      case "tahajjud":
+        return "tahajjud_v2";
+      case "whitedays":
+        return "whitedays_v2";
+      case "khatam":
+      case "khatam_video":
+      case "video":
+        return "khatam_v2";
+      case "premium":
+      case "billing":
+      case "subscription":
+        return "premium_v2";
+      case "noortalk":
+      case "feed":
+      case "feed_new_post":
+      case "feed_follow":
+      case "feed_follow_back":
+      case "feed_comment":
+      case "feed_reply":
+      case "post_like":
+      case "follow":
+        return "noortalk_v2";
+      case "adhkar":
+      case "hadith":
+        return "adhkar_v2";
+      case "community":
+      case "market":
+      case "chat":
+      case "chat_message":
+      case "chat_request":
+      case "chat_request_accepted":
+      case "friend_request":
+        return "community_v2";
+      case "system":
+      case "updates":
+      case "rewards":
+        return "system_v2";
+      case "prayer":
+      default:
+        return "prayer_v2";
+    }
+  };
+
+  const loadAndroidPushState = () => {
+    try {
+      if (fs.existsSync(ANDROID_DEVICES_FILE)) {
+        const list: AndroidDevicePushRecord[] = JSON.parse(fs.readFileSync(ANDROID_DEVICES_FILE, "utf-8"));
+        if (Array.isArray(list)) {
+          for (const rec of list) {
+            if (rec?.tokenHash && rec?.uid) {
+              androidDevicesByHash.set(rec.tokenHash, {
+                tokenHash: String(rec.tokenHash),
+                uid: String(rec.uid),
+                deviceId: String(rec.deviceId || ""),
+                lastSeq: Math.max(0, Number(rec.lastSeq) || 0),
+                updatedAt: Number(rec.updatedAt) || Date.now(),
+              });
+            }
+          }
+        }
+      }
+      if (fs.existsSync(ANDROID_QUEUE_FILE)) {
+        const parsed = JSON.parse(fs.readFileSync(ANDROID_QUEUE_FILE, "utf-8"));
+        const cutoff = Date.now() - ANDROID_QUEUE_TTL_MS;
+        const rawItems: QueuedAndroidPushItem[] = Array.isArray(parsed?.items) ? parsed.items : [];
+        androidPushQueue = rawItems
+          .filter((item) => item && typeof item.seq === "number" && item.createdAt >= cutoff)
+          .slice(-ANDROID_QUEUE_MAX_ITEMS);
+        const maxItemSeq = androidPushQueue.reduce((max, item) => Math.max(max, item.seq), 0);
+        androidQueueSeq = Math.max(Number(parsed?.seq) || 0, maxItemSeq);
+      }
+    } catch {}
+  };
+  loadAndroidPushState();
+
+  const persistAndroidDevices = () => {
+    try {
+      const staleCutoff = Date.now() - 90 * 24 * 60 * 60 * 1000;
+      const active = Array.from(androidDevicesByHash.values()).filter((d) => d.updatedAt >= staleCutoff);
+      fs.writeFileSync(ANDROID_DEVICES_FILE, JSON.stringify(active), "utf-8");
+    } catch {}
+  };
+
+  const persistAndroidQueue = () => {
+    try {
+      const cutoff = Date.now() - ANDROID_QUEUE_TTL_MS;
+      androidPushQueue = androidPushQueue.filter((item) => item.createdAt >= cutoff).slice(-ANDROID_QUEUE_MAX_ITEMS);
+      fs.writeFileSync(
+        ANDROID_QUEUE_FILE,
+        JSON.stringify({ seq: androidQueueSeq, items: androidPushQueue }),
+        "utf-8"
+      );
+    } catch {}
+  };
+
+  const enqueueAndroidPush = (
+    targets: string[] | "ALL",
+    payload: {
+      title: string;
+      body: string;
+      type?: string;
+      actionUrl?: string;
+      excludeUserId?: string;
+      postId?: string;
+      videoId?: string;
+      tag?: string;
+    }
+  ) => {
+    const cleanTargets: "ALL" | string[] =
+      targets === "ALL"
+        ? "ALL"
+        : Array.from(new Set(targets.map((t) => String(t || "").trim()).filter(Boolean))).slice(0, 500);
+    if (cleanTargets !== "ALL" && cleanTargets.length === 0) return;
+
+    androidQueueSeq += 1;
+    const safeType = String(payload.type || "community").trim().toLowerCase() || "community";
+    androidPushQueue.push({
+      seq: androidQueueSeq,
+      targets: cleanTargets,
+      ...(payload.excludeUserId ? { excludeUserId: String(payload.excludeUserId) } : {}),
+      title: String(payload.title || "Habibi Sanctuary").slice(0, 160),
+      body: String(payload.body || "New update from Habibi Sanctuary").slice(0, 400),
+      type: safeType,
+      channelId: normalizeServerPushChannel(safeType),
+      actionUrl: sanitizeInternalActionUrl(payload.actionUrl, "/#/notifications"),
+      ...(payload.tag ? { tag: String(payload.tag).slice(0, 128) } : {}),
+      ...(payload.videoId ? { videoId: String(payload.videoId).slice(0, 128) } : {}),
+      ...(payload.postId ? { postId: String(payload.postId).slice(0, 128) } : {}),
+      createdAt: Date.now(),
+    });
+    persistAndroidQueue();
+  };
+
+  const authenticateAndroidDevice = (req: express.Request): AndroidDevicePushRecord | null => {
+    const authHeader = typeof req.headers.authorization === "string" ? req.headers.authorization.trim() : "";
+    if (!authHeader.startsWith("Bearer ")) return null;
+    const rawToken = authHeader.slice(7).trim();
+    if (rawToken.length < 32 || rawToken.length > 256) return null;
+    const candidateHash = sha256Hex(rawToken);
+    const direct = androidDevicesByHash.get(candidateHash);
+    if (!direct) return null;
+    if (!timingSafeStringEqual(direct.tokenHash, candidateHash)) return null;
+    return direct;
+  };
+
+  app.post("/api/push/register-android-device", async (req, res) => {
+    applyRestrictedAuthCors(req, res);
+    try {
+      const caller = await verifyCaller(req);
+      if (!caller?.uid) {
+        return res.status(401).json({ error: "Authentication required" });
+      }
+      const rawDeviceId = typeof req.body?.deviceId === "string" ? req.body.deviceId.trim() : "";
+      const deviceId = rawDeviceId.replace(/[^a-zA-Z0-9._-]/g, "").slice(0, 120) || `android_${caller.uid.slice(0, 16)}`;
+
+      let preservedSeq: number | null = null;
+      for (const [hash, existing] of androidDevicesByHash.entries()) {
+        if (existing.uid === caller.uid && existing.deviceId === deviceId) {
+          preservedSeq = preservedSeq === null ? existing.lastSeq : Math.max(preservedSeq, existing.lastSeq);
+          androidDevicesByHash.delete(hash);
+        }
+      }
+
+      const deviceToken = crypto.randomBytes(32).toString("hex");
+      const tokenHash = sha256Hex(deviceToken);
+      const initialSeq = preservedSeq !== null ? preservedSeq : androidQueueSeq;
+
+      androidDevicesByHash.set(tokenHash, {
+        tokenHash,
+        uid: caller.uid,
+        deviceId,
+        lastSeq: initialSeq,
+        updatedAt: Date.now(),
+      });
+      persistAndroidDevices();
+
+      return res.json({ success: true, deviceToken, latestSeq: initialSeq });
+    } catch (err: any) {
+      return res.status(500).json({ error: err?.message || "Failed to register Android background sync" });
+    }
+  });
+
+  app.post("/api/push/unregister-android-device", async (req, res) => {
+    applyRestrictedAuthCors(req, res);
+    try {
+      const deviceRec = authenticateAndroidDevice(req);
+      if (deviceRec) {
+        androidDevicesByHash.delete(deviceRec.tokenHash);
+        persistAndroidDevices();
+        return res.json({ success: true });
+      }
+      const caller = await verifyCaller(req);
+      if (!caller?.uid) {
+        return res.status(401).json({ error: "Authentication required" });
+      }
+      const rawDeviceId = typeof req.body?.deviceId === "string" ? req.body.deviceId.trim() : "";
+      const deviceId = rawDeviceId.replace(/[^a-zA-Z0-9._-]/g, "").slice(0, 120);
+      let removed = false;
+      for (const [hash, existing] of androidDevicesByHash.entries()) {
+        if (existing.uid === caller.uid && (!deviceId || existing.deviceId === deviceId)) {
+          androidDevicesByHash.delete(hash);
+          removed = true;
+        }
+      }
+      if (removed) persistAndroidDevices();
+      return res.json({ success: true });
+    } catch (err: any) {
+      return res.status(500).json({ error: err?.message || "Failed to unregister Android device" });
+    }
+  });
+
+  app.get("/api/push/android-pending", (req, res) => {
+    applyRestrictedAuthCors(req, res);
+    const device = authenticateAndroidDevice(req);
+    if (!device) {
+      return res.status(401).json({ error: "Invalid or expired device token" });
+    }
+
+    const rawSince = Number(req.query?.since);
+    const parsedSince = Number.isFinite(rawSince) && rawSince >= 0 ? Math.floor(rawSince) : device.lastSeq;
+    const effectiveSince = Math.max(device.lastSeq, parsedSince);
+
+    const matching: QueuedAndroidPushItem[] = [];
+    for (const item of androidPushQueue) {
+      if (item.seq <= effectiveSince) continue;
+      if (item.excludeUserId && item.excludeUserId === device.uid) continue;
+      if (item.targets !== "ALL" && !item.targets.includes(device.uid)) continue;
+      matching.push(item);
+      if (matching.length >= 25) break;
+    }
+
+    const latestSeq = matching.length === 25 ? matching[matching.length - 1].seq : androidQueueSeq;
+    if (effectiveSince > device.lastSeq || Date.now() - device.updatedAt > 5 * 60 * 1000) {
+      device.lastSeq = Math.max(device.lastSeq, effectiveSince);
+      device.updatedAt = Date.now();
+      persistAndroidDevices();
+    }
+
+    return res.json({
+      items: matching.map(({ seq, title, body, type, channelId, actionUrl, tag, videoId, postId, createdAt }) => ({
+        seq,
+        title,
+        body,
+        type,
+        channelId,
+        actionUrl,
+        ...(tag ? { tag } : {}),
+        ...(videoId ? { videoId } : {}),
+        ...(postId ? { postId } : {}),
+        createdAt,
+      })),
+      latestSeq,
+    });
+  });
+
+  // ==================== FIRDAUS CHARITY QUICK-MANAGER (HIDDEN SHORTCUT) API ====================
+  const FIRDAUS_TOKEN_SECRET = process.env.SESSION_SECRET || crypto.randomBytes(32).toString("hex");
+  const FIRDAUS_DEFAULT_PAYTRUST_URL = "https://paytrust.wrst.app/pay/ASL9AOBWVA";
+  const FIRDAUS_ALLOWED_CATEGORIES = new Set(["water", "orphans", "food", "education", "medical", "mosque"]);
+  const FIRDAUS_ALLOWED_STATUSES = new Set(["active", "paused", "completed"]);
+  const firdausAuthRateBuckets = new Map<string, number[]>();
+
+  const FIRDAUS_ALLOWED_CURRENCIES = new Set(["USD", "UGX", "GBP", "EUR", "KES"]);
+  const FIRDAUS_ALLOWED_INTENTIONS = new Set(["sadaqah", "zakat", "jariyah", "lillah"]);
+  const FIRDAUS_ALLOWED_FREQUENCIES = new Set(["one_time", "monthly"]);
+  const FIRDAUS_ALLOWED_PAYMENT_METHODS = new Set([
+    "paytrust",
+    "mobile_money_mtn",
+    "mobile_money_airtel",
+    "mobile_money",
+    "bank_transfer",
+    "pledge",
+    "noor_coins",
+    "cash",
+  ]);
+  const FIRDAUS_ALLOWED_SUB_ROLES = new Set(["lead_admin", "moderator", "finance"]);
+  const FIRDAUS_ALLOWED_SLOW_MODE = new Set([0, 15, 30, 60, 300]);
+  const FIRDAUS_CURRENCY_PER_USD: Record<string, number> = {
+    USD: 1,
+    UGX: 3700,
+    GBP: 0.79,
+    EUR: 0.92,
+    KES: 129,
+  };
+  const firdausDonationRateBuckets = new Map<string, number[]>();
+
+  const DEFAULT_FIRDAUS_SERVER_CONFIG = {
+    groupTitle: "Firdaus Charity Organisation",
+    tagline: "Empowering Lives, Shaping Futures",
+    description:
+      "Official Strategic Humanitarian Partner Hub — verified relief initiatives, clean water boreholes, orphan education sponsorship, Ramadan food packs, and masjid construction led in partnership with Habibi Islamic Sanctuary.",
+    bannerAnnouncement:
+      "Active Drive: Solar Clean Water Boreholes & Orphan Education — Donate directly via PayTrust, Mobile Money, Bank Transfer, or Noor Coins.",
+    isVerified: true,
+    isPaused: false,
+    chatLocked: false,
+    contactEmail: "muslimhabibi06@gmail.com",
+    contactPhone: "+256 700 412 890",
+    whatsappLink: "https://wa.me/256700412890",
+    donationUrl: FIRDAUS_DEFAULT_PAYTRUST_URL,
+    mtnMomoNumber: "+256 770 412 890",
+    mtnMomoName: "Firdaus Charity Organisation",
+    mtnMerchantCode: "",
+    airtelMoneyNumber: "+256 700 412 890",
+    airtelMoneyName: "Firdaus Charity Organisation",
+    airtelMerchantCode: "",
+    bankName: "",
+    bankAccountName: "Firdaus Charity Organisation",
+    bankAccountNumber: "",
+    bankSwiftCode: "",
+    bankBranch: "Kampala, Uganda",
+    acceptedCurrencies: ["USD", "UGX", "GBP", "EUR", "KES"],
+    paymentInstructions:
+      "Donate securely online via PayTrust (https://paytrust.wrst.app/pay/ASL9AOBWVA) or send via Mobile Money / Bank Transfer using your generated FRD reference so the Firdaus team can verify your Sadaqah promptly.",
+    donationMethods: [
+      "PayTrust Online Donation",
+      "Noor Coin Sadaqah",
+      "Mobile Money (MTN / Airtel)",
+      "Bank / SWIFT Transfer",
+    ],
+    totalRaisedUsd: 18450,
+    totalGoalUsd: 35000,
+    totalCoinsDonated: 42500,
+    beneficiariesCount: 3200,
+    deletedDefaultIds: [] as string[],
+    slowModeSeconds: 0,
+    welcomeMessage: "Assalamu Alaikum! Welcome to the official Firdaus Charity Organisation community group.",
+    groupRules:
+      "1. Keep discussions respectful and focused on charity, Sadaqah, and community welfare.\n2. Never post unverified external fundraising links or solicit personal money transfers.\n3. Share official donation references privately or via the Firdaus Charity Hub.",
+    blockedWords: [] as string[],
+    allowMediaInChat: true,
+  };
+
+  const DEFAULT_FIRDAUS_SERVER_CAMPAIGNS = [
+    {
+      id: "camp_water_uganda",
+      title: "Solar Clean Water Borehole — Rural Communities",
+      category: "water",
+      summary:
+        "Drilling deep solar-powered boreholes to deliver clean, safe drinking water for over 900 villagers and students daily.",
+      location: "Eastern Uganda",
+      goalUsd: 8500,
+      raisedUsd: 5400,
+      coinsContributed: 14200,
+      donorsCount: 84,
+      status: "active",
+      featured: true,
+      isDefaultSeed: true,
+    },
+    {
+      id: "camp_orphans_edu",
+      title: "Orphan Tuition, Uniforms & Warm Meals Sponsorship",
+      category: "orphans",
+      summary:
+        "Full annual academic sponsorship, daily nutritious meals, Quran literacy books, and healthcare checkups for orphans.",
+      location: "Kampala & Jinja Districts",
+      goalUsd: 12000,
+      raisedUsd: 7900,
+      coinsContributed: 18500,
+      donorsCount: 112,
+      status: "active",
+      featured: true,
+      isDefaultSeed: true,
+    },
+    {
+      id: "camp_masjid_roof",
+      title: "Community Masjid & Quran Madrasah Expansion",
+      category: "mosque",
+      summary:
+        "Expanding prayer hall capacity, solar lighting, wudu stations, and classrooms for evening Hifz students.",
+      location: "East Africa Region",
+      goalUsd: 14500,
+      raisedUsd: 5150,
+      coinsContributed: 9800,
+      donorsCount: 59,
+      status: "active",
+      featured: false,
+      isDefaultSeed: true,
+    },
+  ];
+
+  interface FirdausClaimedAuthRecord {
+    username: string;
+    salt: string;
+    passwordHash: string;
+    claimedAt: string;
+  }
+
+  const getEnvFirdausCredentials = (): { username: string; password: string } | null => {
+    const u = String(process.env.FIRDAUS_MANAGER_USERNAME || "").trim();
+    const p = String(process.env.FIRDAUS_MANAGER_PASSWORD || "");
+    if (u.length >= 1 && p.length >= 1) {
+      return { username: u, password: p };
+    }
+    return null;
+  };
+
+  const hashScryptPassword = (password: string): { salt: string; hash: string } => {
+    const salt = crypto.randomBytes(16).toString("hex");
+    const derived = crypto.scryptSync(password, salt, 64).toString("hex");
+    return { salt, hash: derived };
+  };
+
+  const verifyScryptPassword = (password: string, salt: string, expectedHash: string): boolean => {
+    if (!salt || !expectedHash) return false;
+    const derived = crypto.scryptSync(password, salt, 64).toString("hex");
+    return timingSafeStringEqual(derived, expectedHash);
+  };
+
+  const signFirdausManagerToken = (username: string): string => {
+    const payloadObj = {
+      typ: "firdaus_manager",
+      sub: username.slice(0, 64),
+      iat: Date.now(),
+      exp: Date.now() + 8 * 60 * 60 * 1000,
+    };
+    const encoded = Buffer.from(JSON.stringify(payloadObj), "utf8").toString("base64url");
+    const sig = crypto.createHmac("sha256", FIRDAUS_TOKEN_SECRET).update(encoded).digest("base64url");
+    return `${encoded}.${sig}`;
+  };
+
+  const verifyFirdausManagerToken = (rawToken: string): { sub: string } | null => {
+    const parts = rawToken.split(".");
+    if (parts.length !== 2) return null;
+    const [encoded, sig] = parts;
+    if (!encoded || !sig) return null;
+    const expectedSig = crypto.createHmac("sha256", FIRDAUS_TOKEN_SECRET).update(encoded).digest("base64url");
+    if (!timingSafeStringEqual(sig, expectedSig)) return null;
+    try {
+      const parsed = JSON.parse(Buffer.from(encoded, "base64url").toString("utf8"));
+      if (parsed?.typ !== "firdaus_manager") return null;
+      if (typeof parsed?.exp !== "number" || parsed.exp <= Date.now()) return null;
+      return { sub: String(parsed?.sub || "manager") };
+    } catch {
+      return null;
+    }
+  };
+
+  const checkFirdausAuthRateLimit = (req: express.Request): boolean => {
+    const ip = String(req.ip || req.socket?.remoteAddress || "unknown").slice(0, 80);
+    const now = Date.now();
+    const windowMs = 15 * 60 * 1000;
+    const recent = (firdausAuthRateBuckets.get(ip) || []).filter((ts) => now - ts < windowMs);
+    if (recent.length >= 10) return false;
+    recent.push(now);
+    firdausAuthRateBuckets.set(ip, recent);
+    if (firdausAuthRateBuckets.size > 500) {
+      for (const [k, stamps] of firdausAuthRateBuckets.entries()) {
+        if (stamps.every((ts) => now - ts >= windowMs)) firdausAuthRateBuckets.delete(k);
+      }
+    }
+    return true;
+  };
+
+  type FirdausSubRole = "lead_admin" | "moderator" | "finance";
+  type FirdausCapability =
+    | "drives_write"
+    | "drives_delete"
+    | "donations_manage"
+    | "payments_write"
+    | "org_write"
+    | "group_moderate"
+    | "updates_write"
+    | "team_manage_staff";
+
+  interface FirdausGroupAdminRecord {
+    uid: string;
+    email: string;
+    displayName: string;
+    subRole: FirdausSubRole;
+    assignedAt: string;
+    assignedBy: string;
+  }
+
+  interface FirdausModeratedMemberRecord {
+    key: string;
+    uid?: string;
+    email?: string;
+    displayName?: string;
+    reason?: string;
+    by?: string;
+    createdAt: string;
+  }
+
+  interface FirdausAuditRecord {
+    id: string;
+    action: string;
+    summary: string;
+    actor: string;
+    role: string;
+    createdAt: string;
+  }
+
+  type FirdausManagerAuthContext = {
+    actor: string;
+    role: "portal_manager" | "group_admin" | "app_admin";
+    subRole: FirdausSubRole;
+    uid?: string;
+    email?: string;
+  };
+
+  const normalizeFirdausSubRole = (raw: unknown): FirdausSubRole => {
+    const val = typeof raw === "string" ? raw.trim().toLowerCase() : "";
+    if (FIRDAUS_ALLOWED_SUB_ROLES.has(val)) return val as FirdausSubRole;
+    return "lead_admin";
+  };
+
+  const hashFirdausEmail = (email: string): string =>
+    crypto.createHash("sha256").update(email.trim().toLowerCase()).digest("hex").slice(0, 24);
+
+  const canFirdausPerform = (ctx: FirdausManagerAuthContext, cap: FirdausCapability): boolean => {
+    if (ctx.role === "app_admin" || ctx.role === "portal_manager" || ctx.subRole === "lead_admin") {
+      return true;
+    }
+    if (ctx.subRole === "finance") {
+      return cap === "drives_write" || cap === "donations_manage" || cap === "payments_write";
+    }
+    if (ctx.subRole === "moderator") {
+      return cap === "group_moderate" || cap === "updates_write";
+    }
+    return false;
+  };
+
+  const checkFirdausDonationRateLimit = (req: express.Request): boolean => {
+    const ip = String(req.ip || req.socket?.remoteAddress || "unknown").slice(0, 80);
+    const now = Date.now();
+    const windowMs = 15 * 60 * 1000;
+    const recent = (firdausDonationRateBuckets.get(ip) || []).filter((ts) => now - ts < windowMs);
+    if (recent.length >= 20) return false;
+    recent.push(now);
+    firdausDonationRateBuckets.set(ip, recent);
+    if (firdausDonationRateBuckets.size > 500) {
+      for (const [k, stamps] of firdausDonationRateBuckets.entries()) {
+        if (stamps.every((ts) => now - ts >= windowMs)) firdausDonationRateBuckets.delete(k);
+      }
+    }
+    return true;
+  };
+
+  const readFirdausGroupAdmins = async (): Promise<FirdausGroupAdminRecord[]> => {
+    const rec = await sanctuaryDb.getKvRecord<{ admins?: FirdausGroupAdminRecord[] }>(
+      "_internal_auth",
+      "firdaus_group_admins"
+    );
+    if (!Array.isArray(rec?.admins)) return [];
+    return rec.admins
+      .filter((a) => a && (typeof a.email === "string" || typeof a.uid === "string"))
+      .map((a) => ({
+        uid: typeof a.uid === "string" ? a.uid.trim().slice(0, 128) : "",
+        email: typeof a.email === "string" ? a.email.trim().toLowerCase().slice(0, 140) : "",
+        displayName: typeof a.displayName === "string" ? a.displayName.trim().slice(0, 120) : "",
+        subRole: normalizeFirdausSubRole((a as any).subRole),
+        assignedAt: typeof a.assignedAt === "string" ? a.assignedAt : "",
+        assignedBy: typeof a.assignedBy === "string" ? a.assignedBy.slice(0, 140) : "",
+      }))
+      .filter((a) => a.email || a.uid);
+  };
+
+  const writeFirdausGroupAdmins = async (admins: FirdausGroupAdminRecord[]): Promise<void> => {
+    await sanctuaryDb.putKvRecord("_internal_auth", "firdaus_group_admins", {
+      id: "firdaus_group_admins",
+      admins: admins.slice(0, 50),
+      updatedAt: new Date().toISOString(),
+    });
+  };
+
+  const readFirdausModeration = async (): Promise<{
+    mutedMembers: FirdausModeratedMemberRecord[];
+    bannedMembers: FirdausModeratedMemberRecord[];
+  }> => {
+    const rec = await sanctuaryDb.getKvRecord<{
+      mutedMembers?: FirdausModeratedMemberRecord[];
+      bannedMembers?: FirdausModeratedMemberRecord[];
+    }>("_internal_auth", "firdaus_group_moderation");
+    const cleanList = (arr: unknown): FirdausModeratedMemberRecord[] =>
+      Array.isArray(arr)
+        ? arr
+            .filter((item: any) => item && typeof item.key === "string" && item.key.trim())
+            .map((item: any) => ({
+              key: String(item.key).trim().toLowerCase().slice(0, 140),
+              uid: typeof item.uid === "string" ? item.uid.trim().slice(0, 128) : undefined,
+              email: typeof item.email === "string" ? item.email.trim().toLowerCase().slice(0, 140) : undefined,
+              displayName: typeof item.displayName === "string" ? item.displayName.trim().slice(0, 120) : undefined,
+              reason: typeof item.reason === "string" ? item.reason.trim().slice(0, 240) : undefined,
+              by: typeof item.by === "string" ? item.by.trim().slice(0, 140) : undefined,
+              createdAt: typeof item.createdAt === "string" ? item.createdAt : new Date().toISOString(),
+            }))
+            .slice(0, 200)
+        : [];
+    return {
+      mutedMembers: cleanList(rec?.mutedMembers),
+      bannedMembers: cleanList(rec?.bannedMembers),
+    };
+  };
+
+  const writeFirdausModeration = async (data: {
+    mutedMembers: FirdausModeratedMemberRecord[];
+    bannedMembers: FirdausModeratedMemberRecord[];
+  }): Promise<void> => {
+    await sanctuaryDb.putKvRecord("_internal_auth", "firdaus_group_moderation", {
+      id: "firdaus_group_moderation",
+      mutedMembers: data.mutedMembers.slice(0, 200),
+      bannedMembers: data.bannedMembers.slice(0, 200),
+      updatedAt: new Date().toISOString(),
+    });
+  };
+
+  const readFirdausAudit = async (maxRows = 60): Promise<FirdausAuditRecord[]> => {
+    const rec = await sanctuaryDb.getKvRecord<{ entries?: FirdausAuditRecord[] }>(
+      "_internal_auth",
+      "firdaus_audit_log"
+    );
+    if (!Array.isArray(rec?.entries)) return [];
+    return rec.entries.slice(0, maxRows);
+  };
+
+  const appendFirdausAudit = async (
+    authCtx: { actor: string; role: string; subRole?: string },
+    action: string,
+    summary: string
+  ): Promise<void> => {
+    try {
+      const existing = await readFirdausAudit(100);
+      const entry: FirdausAuditRecord = {
+        id: `aud_${Date.now()}_${crypto.randomBytes(2).toString("hex")}`,
+        action: action.slice(0, 40),
+        summary: summary.slice(0, 260),
+        actor: String(authCtx.actor || "system").slice(0, 140),
+        role: authCtx.role === "group_admin" && authCtx.subRole ? authCtx.subRole : authCtx.role,
+        createdAt: new Date().toISOString(),
+      };
+      await sanctuaryDb.putKvRecord("_internal_auth", "firdaus_audit_log", {
+        id: "firdaus_audit_log",
+        entries: [entry, ...existing].slice(0, 100),
+        updatedAt: entry.createdAt,
+      });
+    } catch {}
+  };
+
+  const unwrapKvList = (rows: any[]): Record<string, any>[] => {
+    const list: Record<string, any>[] = [];
+    for (const row of rows) {
+      const id = typeof row?.id === "string" ? row.id.trim() : "";
+      if (!id) continue;
+      const body = row?.data && typeof row.data === "object" ? { ...row.data, id } : { ...row, id };
+      list.push(body);
+    }
+    return list;
+  };
+
+  const listFirdausUpdates = async (maxRows = 30): Promise<Record<string, any>[]> => {
+    const rows = await sanctuaryDb.listKvCollection<Record<string, any>>("firdaus_charity_updates", 100);
+    return unwrapKvList(rows as any[])
+      .sort((a, b) => Date.parse(String(b.createdAt || 0)) - Date.parse(String(a.createdAt || 0)))
+      .slice(0, maxRows);
+  };
+
+  const listFirdausDonations = async (maxRows = 300): Promise<Record<string, any>[]> => {
+    const rows = await sanctuaryDb.listKvCollection<Record<string, any>>("firdaus_charity_donations", 400);
+    return unwrapKvList(rows as any[])
+      .sort((a, b) => Date.parse(String(b.createdAt || 0)) - Date.parse(String(a.createdAt || 0)))
+      .slice(0, maxRows);
+  };
+
+  const findDelegatedFirdausGroupAdmin = async (caller: {
+    uid?: string;
+    email?: string;
+  }): Promise<FirdausGroupAdminRecord | null> => {
+    const uid = typeof caller.uid === "string" ? caller.uid.trim() : "";
+    const email = typeof caller.email === "string" ? caller.email.trim().toLowerCase() : "";
+    if (!uid && !email) return null;
+    const admins = await readFirdausGroupAdmins().catch(() => []);
+    return (
+      admins.find((a) => (uid && a.uid && a.uid === uid) || (email && a.email && a.email === email)) || null
+    );
+  };
+
+  const authorizeFirdausManager = async (req: express.Request): Promise<FirdausManagerAuthContext | null> => {
+    const authHeader = typeof req.headers.authorization === "string" ? req.headers.authorization.trim() : "";
+    if (authHeader.startsWith("Bearer ")) {
+      const verified = verifyFirdausManagerToken(authHeader.slice(7).trim());
+      if (verified) return { actor: verified.sub, role: "portal_manager", subRole: "lead_admin" };
+    }
+    const caller = await verifyCaller(req).catch(() => null);
+    if (!caller) return null;
+    if (await isAdminCaller(caller).catch(() => false)) {
+      return {
+        actor: caller.email || caller.uid,
+        role: "app_admin",
+        subRole: "lead_admin",
+        uid: caller.uid,
+        email: caller.email,
+      };
+    }
+    const delegated = await findDelegatedFirdausGroupAdmin(caller);
+    if (delegated) {
+      return {
+        actor: caller.email || caller.uid,
+        role: "group_admin",
+        subRole: delegated.subRole || "lead_admin",
+        uid: caller.uid,
+        email: caller.email,
+      };
+    }
+    return null;
+  };
+
+  const getFirdausServerSnapshot = async (includeModerationPii = false) => {
+    const [storedConfig, moderation] = await Promise.all([
+      sanctuaryDb.getKvRecord<Record<string, any>>("firdaus_charity_config", "main"),
+      readFirdausModeration().catch(() => ({ mutedMembers: [], bannedMembers: [] })),
+    ]);
+    const hasConfigOverride = Boolean(storedConfig) || moderation.mutedMembers.length > 0 || moderation.bannedMembers.length > 0;
+    const mergedCurrencies = Array.isArray(storedConfig?.acceptedCurrencies)
+      ? storedConfig.acceptedCurrencies
+          .map((c: any) => String(c || "").toUpperCase())
+          .filter((c: string) => FIRDAUS_ALLOWED_CURRENCIES.has(c))
+      : [];
+    const mutedUids = moderation.mutedMembers.map((m) => m.uid).filter((v): v is string => Boolean(v));
+    const bannedUids = moderation.bannedMembers.map((m) => m.uid).filter((v): v is string => Boolean(v));
+    const mutedEmailHashes = moderation.mutedMembers
+      .map((m) => (m.email ? hashFirdausEmail(m.email) : ""))
+      .filter(Boolean);
+    const bannedEmailHashes = moderation.bannedMembers
+      .map((m) => (m.email ? hashFirdausEmail(m.email) : ""))
+      .filter(Boolean);
+    const rawSlowMode = Number(storedConfig?.slowModeSeconds ?? 0);
+    const mergedConfig: Record<string, any> = {
+      ...DEFAULT_FIRDAUS_SERVER_CONFIG,
+      ...(storedConfig || {}),
+      donationUrl:
+        typeof storedConfig?.donationUrl === "string" && storedConfig.donationUrl.trim().startsWith("https://")
+          ? storedConfig.donationUrl.trim()
+          : FIRDAUS_DEFAULT_PAYTRUST_URL,
+      acceptedCurrencies: mergedCurrencies.length > 0 ? mergedCurrencies : DEFAULT_FIRDAUS_SERVER_CONFIG.acceptedCurrencies,
+      deletedDefaultIds: Array.isArray(storedConfig?.deletedDefaultIds)
+        ? storedConfig.deletedDefaultIds.map((id: any) => String(id))
+        : [],
+      slowModeSeconds: FIRDAUS_ALLOWED_SLOW_MODE.has(rawSlowMode) ? rawSlowMode : 0,
+      blockedWords: Array.isArray(storedConfig?.blockedWords)
+        ? storedConfig.blockedWords.map((w: any) => String(w || "").trim().toLowerCase()).filter(Boolean).slice(0, 40)
+        : [],
+      allowMediaInChat: storedConfig?.allowMediaInChat !== false,
+      mutedUids,
+      bannedUids,
+      mutedEmailHashes,
+      bannedEmailHashes,
+      ...(includeModerationPii
+        ? { mutedMembers: moderation.mutedMembers, bannedMembers: moderation.bannedMembers }
+        : {}),
+    };
+    if (!includeModerationPii) {
+      delete mergedConfig.mutedMembers;
+      delete mergedConfig.bannedMembers;
+    }
+    const deletedSet = new Set<string>(mergedConfig.deletedDefaultIds);
+    const storedRows = await sanctuaryDb.listKvCollection<Record<string, any>>("firdaus_charity_campaigns", 300);
+    const normalizedOverrides = unwrapKvList(storedRows as any[]);
+    const overrideMap = new Map<string, Record<string, any>>();
+    for (const body of normalizedOverrides) {
+      overrideMap.set(body.id, body);
+    }
+    const campaigns: Record<string, any>[] = [];
+    for (const seed of DEFAULT_FIRDAUS_SERVER_CAMPAIGNS) {
+      if (deletedSet.has(seed.id)) continue;
+      const override = overrideMap.get(seed.id);
+      campaigns.push(override ? { ...seed, ...override, id: seed.id } : seed);
+      overrideMap.delete(seed.id);
+    }
+    for (const custom of overrideMap.values()) {
+      if (!deletedSet.has(custom.id)) campaigns.push(custom);
+    }
+    campaigns.sort((a, b) => Number(Boolean(b.featured)) - Number(Boolean(a.featured)));
+    const updates = await listFirdausUpdates(20).catch(() => []);
+
+    return {
+      hasServerChanges: hasConfigOverride || normalizedOverrides.length > 0 || updates.length > 0,
+      config: mergedConfig,
+      campaigns,
+      updates,
+      rawCampaignOverrides: normalizedOverrides,
+      rawConfigOverride: storedConfig || null,
+    };
+  };
+
+  let firdausClaimInFlight = false;
+
+  app.get("/api/firdaus/public", async (_req, res) => {
+    try {
+      const snap = await getFirdausServerSnapshot();
+      return res.json(snap);
+    } catch (err: any) {
+      return res.status(500).json({ error: err?.message || "Failed to load charity drives" });
+    }
+  });
+
+  app.get("/api/firdaus/manager/status", async (req, res) => {
+    applyRestrictedAuthCors(req, res);
+    try {
+      let configured = false;
+      let source: "env" | "claimed" | "unset" = "unset";
+      if (getEnvFirdausCredentials()) {
+        configured = true;
+        source = "env";
+      } else {
+        const claimed = await sanctuaryDb.getKvRecord<FirdausClaimedAuthRecord>("_internal_auth", "firdaus_manager");
+        if (claimed?.username && claimed?.passwordHash && claimed?.salt) {
+          configured = true;
+          source = "claimed";
+        }
+      }
+
+      let canAccessDirectly = false;
+      let accessRole: "app_admin" | "group_admin" | null = null;
+      let subRole: FirdausSubRole | null = null;
+      let actorName: string | null = null;
+      const caller = await verifyCaller(req).catch(() => null);
+      if (caller) {
+        if (await isAdminCaller(caller).catch(() => false)) {
+          canAccessDirectly = true;
+          accessRole = "app_admin";
+          subRole = "lead_admin";
+          actorName = caller.email || caller.uid;
+        } else {
+          const delegated = await findDelegatedFirdausGroupAdmin(caller);
+          if (delegated) {
+            canAccessDirectly = true;
+            accessRole = "group_admin";
+            subRole = delegated.subRole || "lead_admin";
+            actorName = caller.email || caller.uid;
+          }
+        }
+      }
+
+      return res.json({ configured, source, canAccessDirectly, accessRole, subRole, actorName });
+    } catch {
+      return res.json({ configured: true, source: "unknown", canAccessDirectly: false, accessRole: null, subRole: null, actorName: null });
+    }
+  });
+
+  // Main Sanctuary Admin only: delegate Firdaus Group Admins & manage standalone portal credentials
+  app.get("/api/firdaus/admin/group-admins", async (req, res) => {
+    applyRestrictedAuthCors(req, res);
+    const caller = await verifyCaller(req).catch(() => null);
+    if (!caller) return res.status(401).json({ error: "Unauthorized" });
+    if (!(await isAdminCaller(caller).catch(() => false))) {
+      return res.status(403).json({ error: "Only the main Sanctuary administrator can manage group admins." });
+    }
+    try {
+      const [groupAdmins, auditLog, moderation] = await Promise.all([
+        readFirdausGroupAdmins(),
+        readFirdausAudit(40).catch(() => []),
+        readFirdausModeration().catch(() => ({ mutedMembers: [], bannedMembers: [] })),
+      ]);
+      const envSet = Boolean(getEnvFirdausCredentials());
+      const claimed = envSet
+        ? null
+        : await sanctuaryDb.getKvRecord<FirdausClaimedAuthRecord>("_internal_auth", "firdaus_manager");
+      const credentialSource = envSet ? "env" : claimed?.passwordHash ? "claimed" : "unset";
+      return res.json({
+        groupAdmins,
+        auditLog,
+        moderation,
+        credentialConfigured: credentialSource !== "unset",
+        credentialSource,
+      });
+    } catch (err: any) {
+      return res.status(500).json({ error: err?.message || "Failed to load group admins" });
+    }
+  });
+
+  app.post("/api/firdaus/admin/group-admins", async (req, res) => {
+    applyRestrictedAuthCors(req, res);
+    const caller = await verifyCaller(req).catch(() => null);
+    if (!caller) return res.status(401).json({ error: "Unauthorized" });
+    if (!(await isAdminCaller(caller).catch(() => false))) {
+      return res.status(403).json({ error: "Only the main Sanctuary administrator can appoint group admins." });
+    }
+    try {
+      const email = typeof req.body?.email === "string" ? req.body.email.trim().toLowerCase().slice(0, 140) : "";
+      const uid =
+        typeof req.body?.uid === "string" ? req.body.uid.trim().replace(/[^a-zA-Z0-9_.:-]/g, "").slice(0, 128) : "";
+      const displayName =
+        typeof req.body?.displayName === "string" ? req.body.displayName.trim().slice(0, 120) : "";
+      const subRole = normalizeFirdausSubRole(req.body?.subRole);
+      if (!email || !/^[^\s@]+@[^\s@]+\.[^\s@]{2,}$/.test(email)) {
+        return res.status(400).json({ error: "Please provide a valid email address for the group admin." });
+      }
+      const existing = await readFirdausGroupAdmins();
+      if (existing.length >= 50 && !existing.some((a) => a.email === email || (uid && a.uid === uid))) {
+        return res.status(400).json({ error: "Maximum of 50 Firdaus group admins reached." });
+      }
+      const nextEntry: FirdausGroupAdminRecord = {
+        uid,
+        email,
+        displayName: displayName || email.split("@")[0] || "Group Admin",
+        subRole,
+        assignedAt: new Date().toISOString(),
+        assignedBy: caller.email || caller.uid,
+      };
+      const filtered = existing.filter((a) => a.email !== email && (!uid || a.uid !== uid));
+      const updated = [nextEntry, ...filtered];
+      await writeFirdausGroupAdmins(updated);
+      await appendFirdausAudit(
+        { actor: caller.email || caller.uid, role: "app_admin" },
+        "team_assign",
+        `Appointed ${nextEntry.displayName} (${email}) as ${subRole.replace("_", " ")}`
+      );
+      return res.status(201).json({ success: true, admin: nextEntry, groupAdmins: updated });
+    } catch (err: any) {
+      return res.status(500).json({ error: err?.message || "Failed to assign group admin" });
+    }
+  });
+
+  app.delete("/api/firdaus/admin/group-admins", async (req, res) => {
+    applyRestrictedAuthCors(req, res);
+    const caller = await verifyCaller(req).catch(() => null);
+    if (!caller) return res.status(401).json({ error: "Unauthorized" });
+    if (!(await isAdminCaller(caller).catch(() => false))) {
+      return res.status(403).json({ error: "Only the main Sanctuary administrator can remove group admins." });
+    }
+    try {
+      const rawEmail =
+        typeof req.query?.email === "string"
+          ? req.query.email
+          : typeof req.body?.email === "string"
+            ? req.body.email
+            : "";
+      const rawUid =
+        typeof req.query?.uid === "string"
+          ? req.query.uid
+          : typeof req.body?.uid === "string"
+            ? req.body.uid
+            : "";
+      const email = rawEmail.trim().toLowerCase().slice(0, 140);
+      const uid = rawUid.trim().slice(0, 128);
+      if (!email && !uid) {
+        return res.status(400).json({ error: "Specify email or uid to remove." });
+      }
+      const existing = await readFirdausGroupAdmins();
+      const updated = existing.filter((a) => {
+        if (email && a.email === email) return false;
+        if (uid && a.uid === uid) return false;
+        return true;
+      });
+      await writeFirdausGroupAdmins(updated);
+      return res.json({ success: true, groupAdmins: updated });
+    } catch (err: any) {
+      return res.status(500).json({ error: err?.message || "Failed to remove group admin" });
+    }
+  });
+
+  app.post("/api/firdaus/admin/set-credentials", async (req, res) => {
+    applyRestrictedAuthCors(req, res);
+    const caller = await verifyCaller(req).catch(() => null);
+    if (!caller) return res.status(401).json({ error: "Unauthorized" });
+    if (!(await isAdminCaller(caller).catch(() => false))) {
+      return res.status(403).json({ error: "Only the main Sanctuary administrator can update portal credentials." });
+    }
+    try {
+      const username = typeof req.body?.username === "string" ? req.body.username.trim() : "";
+      const password = typeof req.body?.password === "string" ? req.body.password : "";
+      if (username.length < 2 || username.length > 64) {
+        return res.status(400).json({ error: "Username must be between 2 and 64 characters." });
+      }
+      if (password.length < 4 || password.length > 128) {
+        return res.status(400).json({ error: "Password must be between 4 and 128 characters." });
+      }
+      const { salt, hash } = hashScryptPassword(password);
+      await sanctuaryDb.putKvRecord("_internal_auth", "firdaus_manager", {
+        id: "firdaus_manager",
+        username,
+        salt,
+        passwordHash: hash,
+        claimedAt: new Date().toISOString(),
+        updatedBy: caller.email || caller.uid,
+      });
+      const overriddenByEnv = Boolean(getEnvFirdausCredentials());
+      return res.json({ success: true, overriddenByEnv });
+    } catch (err: any) {
+      return res.status(500).json({ error: err?.message || "Failed to update portal credentials" });
+    }
+  });
+
+  app.post("/api/firdaus/manager/setup", async (req, res) => {
+    applyRestrictedAuthCors(req, res);
+    if (!checkFirdausAuthRateLimit(req)) {
+      return res.status(429).json({ error: "Too many attempts. Please wait a few minutes." });
+    }
+    if (firdausClaimInFlight) {
+      return res.status(409).json({ error: "Quick manager access is already being configured." });
+    }
+    firdausClaimInFlight = true;
+    try {
+      if (getEnvFirdausCredentials()) {
+        return res.status(409).json({ error: "Quick manager credentials are already configured on the server." });
+      }
+      const existing = await sanctuaryDb.getKvRecord<FirdausClaimedAuthRecord>("_internal_auth", "firdaus_manager");
+      if (existing?.passwordHash) {
+        return res.status(409).json({ error: "Quick manager access has already been set up. Please sign in." });
+      }
+      const username = typeof req.body?.username === "string" ? req.body.username.trim() : "";
+      const password = typeof req.body?.password === "string" ? req.body.password : "";
+      if (username.length < 2 || username.length > 64) {
+        return res.status(400).json({ error: "Username must be between 2 and 64 characters." });
+      }
+      if (password.length < 4 || password.length > 128) {
+        return res.status(400).json({ error: "Password must be between 4 and 128 characters." });
+      }
+      const { salt, hash } = hashScryptPassword(password);
+      await sanctuaryDb.putKvRecord("_internal_auth", "firdaus_manager", {
+        id: "firdaus_manager",
+        username,
+        salt,
+        passwordHash: hash,
+        claimedAt: new Date().toISOString(),
+      });
+      const token = signFirdausManagerToken(username);
+      return res.status(201).json({ success: true, token });
+    } catch (err: any) {
+      return res.status(500).json({ error: err?.message || "Failed to save manager credentials" });
+    } finally {
+      firdausClaimInFlight = false;
+    }
+  });
+
+  app.post("/api/firdaus/manager/login", async (req, res) => {
+    applyRestrictedAuthCors(req, res);
+    if (!checkFirdausAuthRateLimit(req)) {
+      return res.status(429).json({ error: "Too many sign-in attempts. Please wait 15 minutes." });
+    }
+    try {
+      const username = typeof req.body?.username === "string" ? req.body.username.trim() : "";
+      const password = typeof req.body?.password === "string" ? req.body.password : "";
+      if (!username || !password || username.length > 64 || password.length > 128) {
+        return res.status(401).json({ error: "Invalid username or password." });
+      }
+
+      const envCreds = getEnvFirdausCredentials();
+      if (envCreds) {
+        const userOk = timingSafeStringEqual(username.toLowerCase(), envCreds.username.toLowerCase());
+        const passOk = timingSafeStringEqual(password, envCreds.password);
+        if (!userOk || !passOk) {
+          return res.status(401).json({ error: "Invalid username or password." });
+        }
+        return res.json({ success: true, token: signFirdausManagerToken(envCreds.username) });
+      }
+
+      const claimed = await sanctuaryDb.getKvRecord<FirdausClaimedAuthRecord>("_internal_auth", "firdaus_manager");
+      if (!claimed?.username || !claimed?.passwordHash || !claimed?.salt) {
+        return res.status(400).json({ error: "Quick manager access is not configured yet." });
+      }
+      const userOk = timingSafeStringEqual(username.toLowerCase(), claimed.username.toLowerCase());
+      const passOk = verifyScryptPassword(password, claimed.salt, claimed.passwordHash);
+      if (!userOk || !passOk) {
+        return res.status(401).json({ error: "Invalid username or password." });
+      }
+      return res.json({ success: true, token: signFirdausManagerToken(claimed.username) });
+    } catch {
+      return res.status(500).json({ error: "Authentication error" });
+    }
+  });
+
+  app.get("/api/firdaus/manager/state", async (req, res) => {
+    applyRestrictedAuthCors(req, res);
+    const authCtx = await authorizeFirdausManager(req);
+    if (!authCtx) {
+      return res.status(401).json({ error: "Unauthorized" });
+    }
+    try {
+      const [snap, donations, groupAdmins, auditLog] = await Promise.all([
+        getFirdausServerSnapshot(true),
+        listFirdausDonations(300).catch(() => []),
+        readFirdausGroupAdmins().catch(() => []),
+        readFirdausAudit(80).catch(() => []),
+      ]);
+      return res.json({
+        ...snap,
+        actor: authCtx.actor,
+        accessRole: authCtx.role,
+        subRole: authCtx.subRole,
+        donations,
+        groupAdmins,
+        auditLog,
+      });
+    } catch (err: any) {
+      return res.status(500).json({ error: err?.message || "Failed to load manager state" });
+    }
+  });
+
+  app.post("/api/firdaus/manager/campaigns", async (req, res) => {
+    applyRestrictedAuthCors(req, res);
+    const authCtx = await authorizeFirdausManager(req);
+    if (!authCtx) {
+      return res.status(401).json({ error: "Unauthorized" });
+    }
+    if (!canFirdausPerform(authCtx, "drives_write")) {
+      return res.status(403).json({ error: "Your Firdaus role cannot create or edit humanitarian drives." });
+    }
+    try {
+      const rawId = typeof req.body?.id === "string" ? req.body.id.trim() : "";
+      const campaignId = rawId
+        ? rawId.replace(/[^a-zA-Z0-9_-]/g, "").slice(0, 80)
+        : `camp_${Date.now()}_${crypto.randomBytes(3).toString("hex")}`;
+      if (!campaignId) {
+        return res.status(400).json({ error: "Invalid campaign id" });
+      }
+
+      const title = typeof req.body?.title === "string" ? req.body.title.trim().slice(0, 160) : "";
+      if (title.length < 2) {
+        return res.status(400).json({ error: "Drive title must be at least 2 characters." });
+      }
+      const rawCategory = typeof req.body?.category === "string" ? req.body.category.trim().toLowerCase() : "water";
+      const category = FIRDAUS_ALLOWED_CATEGORIES.has(rawCategory) ? rawCategory : "water";
+      const rawStatus = typeof req.body?.status === "string" ? req.body.status.trim().toLowerCase() : "active";
+      const status = FIRDAUS_ALLOWED_STATUSES.has(rawStatus) ? rawStatus : "active";
+      const location = typeof req.body?.location === "string" ? req.body.location.trim().slice(0, 160) : "";
+      const summary = typeof req.body?.summary === "string" ? req.body.summary.trim().slice(0, 1000) : "";
+
+      const rawImage = typeof req.body?.imageUrl === "string" ? req.body.imageUrl.trim().slice(0, 600) : "";
+      let imageUrl = "";
+      if (rawImage) {
+        if (
+          (rawImage.startsWith("https://") || (rawImage.startsWith("/") && !rawImage.startsWith("//"))) &&
+          !/[\r\n\0]/.test(rawImage) &&
+          !/javascript:|data:|vbscript:/i.test(rawImage)
+        ) {
+          imageUrl = rawImage;
+        } else {
+          return res.status(400).json({ error: "Image URL must start with https:// or /." });
+        }
+      }
+
+      const goalUsd = Math.max(10, Math.min(100_000_000, Number(req.body?.goalUsd) || 1000));
+      const raisedUsd = Math.max(0, Math.min(100_000_000, Number(req.body?.raisedUsd) || 0));
+      const existing = await sanctuaryDb.getKvRecord<Record<string, any>>("firdaus_charity_campaigns", campaignId);
+      const seedMatch = DEFAULT_FIRDAUS_SERVER_CAMPAIGNS.find((s) => s.id === campaignId);
+      const nowIso = new Date().toISOString();
+
+      const impactNote = typeof req.body?.impactNote === "string" ? req.body.impactNote.trim().slice(0, 160) : (existing?.impactNote || "");
+
+      const record = {
+        id: campaignId,
+        title,
+        category,
+        location,
+        summary,
+        impactNote,
+        imageUrl,
+        goalUsd,
+        raisedUsd,
+        coinsContributed: Math.max(
+          0,
+          Number(req.body?.coinsContributed ?? existing?.coinsContributed ?? seedMatch?.coinsContributed ?? 0) || 0
+        ),
+        donorsCount: Math.max(
+          0,
+          Number(req.body?.donorsCount ?? existing?.donorsCount ?? seedMatch?.donorsCount ?? 0) || 0
+        ),
+        status,
+        featured: Boolean(req.body?.featured),
+        isDefaultSeed: Boolean(seedMatch),
+        createdBy: existing?.createdBy || authCtx.actor,
+        createdAt: existing?.createdAt || nowIso,
+        updatedAt: nowIso,
+      };
+
+      await sanctuaryDb.putKvRecord("firdaus_charity_campaigns", campaignId, record);
+
+      // If recreating a previously deleted seed id, remove it from deletedDefaultIds
+      if (seedMatch) {
+        const cfg = (await sanctuaryDb.getKvRecord<Record<string, any>>("firdaus_charity_config", "main")) || {};
+        if (Array.isArray(cfg.deletedDefaultIds) && cfg.deletedDefaultIds.includes(campaignId)) {
+          await sanctuaryDb.putKvRecord("firdaus_charity_config", "main", {
+            ...DEFAULT_FIRDAUS_SERVER_CONFIG,
+            ...cfg,
+            deletedDefaultIds: cfg.deletedDefaultIds.filter((id: string) => id !== campaignId),
+            updatedAt: nowIso,
+            updatedBy: authCtx.actor,
+          });
+        }
+      }
+
+      emitStoreEvent("firdaus_charity_campaigns", "firdaus_charity_campaigns", { id: campaignId });
+      const snap = await getFirdausServerSnapshot();
+      return res.json({ success: true, campaign: record, ...snap });
+    } catch (err: any) {
+      return res.status(500).json({ error: err?.message || "Failed to save humanitarian drive" });
+    }
+  });
+
+  app.delete("/api/firdaus/manager/campaigns/:id", async (req, res) => {
+    applyRestrictedAuthCors(req, res);
+    const authCtx = await authorizeFirdausManager(req);
+    if (!authCtx) {
+      return res.status(401).json({ error: "Unauthorized" });
+    }
+    if (!canFirdausPerform(authCtx, "drives_delete")) {
+      return res.status(403).json({ error: "Only Lead Group Admins or Managers can delete drives." });
+    }
+    try {
+      const rawId = String(req.params?.id || "").trim();
+      if (!/^[a-zA-Z0-9_-]{1,80}$/.test(rawId)) {
+        return res.status(400).json({ error: "Invalid campaign id" });
+      }
+      await sanctuaryDb.deleteKvRecord("firdaus_charity_campaigns", rawId);
+
+      const isSeed = DEFAULT_FIRDAUS_SERVER_CAMPAIGNS.some((s) => s.id === rawId);
+      if (isSeed) {
+        const existingCfg =
+          (await sanctuaryDb.getKvRecord<Record<string, any>>("firdaus_charity_config", "main")) || {};
+        const deleted = Array.from(
+          new Set([...(Array.isArray(existingCfg.deletedDefaultIds) ? existingCfg.deletedDefaultIds : []), rawId])
+        );
+        await sanctuaryDb.putKvRecord("firdaus_charity_config", "main", {
+          ...DEFAULT_FIRDAUS_SERVER_CONFIG,
+          ...existingCfg,
+          deletedDefaultIds: deleted,
+          updatedAt: new Date().toISOString(),
+          updatedBy: authCtx.actor,
+        });
+      }
+
+      emitStoreEvent("firdaus_charity_campaigns", "firdaus_charity_campaigns", { id: rawId, deleted: true });
+      const snap = await getFirdausServerSnapshot();
+      return res.json({ success: true, ...snap });
+    } catch (err: any) {
+      return res.status(500).json({ error: err?.message || "Failed to delete humanitarian drive" });
+    }
+  });
+
+  app.patch("/api/firdaus/manager/config", async (req, res) => {
+    applyRestrictedAuthCors(req, res);
+    const authCtx = await authorizeFirdausManager(req);
+    if (!authCtx) {
+      return res.status(401).json({ error: "Unauthorized" });
+    }
+    try {
+      const existingCfg =
+        (await sanctuaryDb.getKvRecord<Record<string, any>>("firdaus_charity_config", "main")) || {};
+      const patch: Record<string, any> = {};
+
+      const setTrimmed = (key: string, maxLen: number, minLen = 0) => {
+        if (typeof req.body?.[key] === "string") {
+          const val = req.body[key].trim().slice(0, maxLen);
+          if (val.length >= minLen) patch[key] = val;
+        }
+      };
+
+      setTrimmed("groupTitle", 120, 2);
+      setTrimmed("tagline", 160);
+      setTrimmed("description", 1200);
+      setTrimmed("bannerAnnouncement", 500);
+      setTrimmed("paymentInstructions", 1000);
+      setTrimmed("contactEmail", 140);
+      setTrimmed("contactPhone", 60);
+      setTrimmed("mtnMomoNumber", 40);
+      setTrimmed("mtnMomoName", 120);
+      setTrimmed("mtnMerchantCode", 40);
+      setTrimmed("airtelMoneyNumber", 40);
+      setTrimmed("airtelMoneyName", 120);
+      setTrimmed("airtelMerchantCode", 40);
+      setTrimmed("bankName", 120);
+      setTrimmed("bankAccountName", 120);
+      setTrimmed("bankAccountNumber", 60);
+      setTrimmed("bankSwiftCode", 32);
+      setTrimmed("bankBranch", 120);
+
+      if (typeof req.body?.whatsappLink === "string") {
+        const cleanWa = req.body.whatsappLink.trim().slice(0, 300);
+        if (cleanWa === "") {
+          patch.whatsappLink = "";
+        } else if (cleanWa.startsWith("https://") && !/[\r\n\0]/.test(cleanWa)) {
+          patch.whatsappLink = cleanWa;
+        } else {
+          return res.status(400).json({ error: "WhatsApp link must start with https:// or be blank." });
+        }
+      }
+      if (typeof req.body?.donationUrl === "string") {
+        const cleanUrl = req.body.donationUrl.trim().slice(0, 400);
+        if (!cleanUrl.startsWith("https://") || /[\r\n\0]/.test(cleanUrl)) {
+          return res.status(400).json({ error: "Donation URL must use https://." });
+        }
+        patch.donationUrl = cleanUrl;
+      }
+      if (typeof req.body?.isPaused === "boolean") patch.isPaused = req.body.isPaused;
+      if (typeof req.body?.chatLocked === "boolean") patch.chatLocked = req.body.chatLocked;
+      if (typeof req.body?.isVerified === "boolean") patch.isVerified = req.body.isVerified;
+
+      const setClampedNumber = (key: string, min: number, max: number) => {
+        if (req.body?.[key] !== undefined && req.body?.[key] !== null && req.body?.[key] !== "") {
+          const n = Number(req.body[key]);
+          if (Number.isFinite(n)) patch[key] = Math.max(min, Math.min(max, n));
+        }
+      };
+      setClampedNumber("totalRaisedUsd", 0, 500_000_000);
+      setClampedNumber("totalGoalUsd", 10, 500_000_000);
+      setClampedNumber("beneficiariesCount", 0, 500_000_000);
+      setClampedNumber("totalCoinsDonated", 0, 5_000_000_000);
+
+      if (Array.isArray(req.body?.acceptedCurrencies)) {
+        const cleaned = Array.from(
+          new Set(
+            req.body.acceptedCurrencies
+              .map((c: any) => String(c || "").toUpperCase())
+              .filter((c: string) => FIRDAUS_ALLOWED_CURRENCIES.has(c))
+          )
+        );
+        if (cleaned.length > 0) patch.acceptedCurrencies = cleaned;
+      }
+
+      const paymentKeys = [
+        "donationUrl",
+        "mtnMomoNumber",
+        "mtnMomoName",
+        "mtnMerchantCode",
+        "airtelMoneyNumber",
+        "airtelMoneyName",
+        "airtelMerchantCode",
+        "bankName",
+        "bankAccountName",
+        "bankAccountNumber",
+        "bankSwiftCode",
+        "bankBranch",
+        "acceptedCurrencies",
+        "paymentInstructions",
+      ];
+      const groupModKeys = [
+        "chatLocked",
+        "slowModeSeconds",
+        "welcomeMessage",
+        "groupRules",
+        "blockedWords",
+        "allowMediaInChat",
+        "bannerAnnouncement",
+      ];
+      const orgKeys = [
+        "groupTitle",
+        "tagline",
+        "description",
+        "isPaused",
+        "isVerified",
+        "totalRaisedUsd",
+        "totalGoalUsd",
+        "beneficiariesCount",
+        "totalCoinsDonated",
+        "contactEmail",
+        "contactPhone",
+        "whatsappLink",
+      ];
+      const bodyKeys = Object.keys(req.body || {});
+      if (bodyKeys.some((k) => paymentKeys.includes(k)) && !canFirdausPerform(authCtx, "payments_write")) {
+        return res.status(403).json({ error: "Your Firdaus role cannot modify payment accounts." });
+      }
+      if (bodyKeys.some((k) => orgKeys.includes(k)) && !canFirdausPerform(authCtx, "org_write")) {
+        return res.status(403).json({ error: "Only Lead Group Admins or Managers can update organisation profile & counters." });
+      }
+      if (bodyKeys.some((k) => groupModKeys.includes(k)) && !canFirdausPerform(authCtx, "group_moderate") && !canFirdausPerform(authCtx, "org_write")) {
+        return res.status(403).json({ error: "Your Firdaus role cannot modify group chat settings." });
+      }
+
+      if (typeof req.body?.welcomeMessage === "string") {
+        patch.welcomeMessage = req.body.welcomeMessage.trim().slice(0, 400);
+      }
+      if (typeof req.body?.groupRules === "string") {
+        patch.groupRules = req.body.groupRules.trim().slice(0, 1200);
+      }
+      if (req.body?.slowModeSeconds !== undefined && req.body?.slowModeSeconds !== null) {
+        const secs = Number(req.body.slowModeSeconds);
+        if (!FIRDAUS_ALLOWED_SLOW_MODE.has(secs)) {
+          return res.status(400).json({ error: "Slow mode must be 0, 15, 30, 60, or 300 seconds." });
+        }
+        patch.slowModeSeconds = secs;
+      }
+      if (typeof req.body?.allowMediaInChat === "boolean") {
+        patch.allowMediaInChat = req.body.allowMediaInChat;
+      }
+      if (Array.isArray(req.body?.blockedWords)) {
+        patch.blockedWords = Array.from(
+          new Set(
+            req.body.blockedWords
+              .map((w: any) => String(w || "").trim().toLowerCase().slice(0, 32))
+              .filter((w: string) => w.length >= 2)
+          )
+        ).slice(0, 40);
+      }
+
+      const nextCfg = {
+        ...DEFAULT_FIRDAUS_SERVER_CONFIG,
+        ...existingCfg,
+        ...patch,
+        updatedAt: new Date().toISOString(),
+        updatedBy: authCtx.actor,
+      };
+      await sanctuaryDb.putKvRecord("firdaus_charity_config", "main", nextCfg);
+      emitStoreEvent("firdaus_charity_config", "firdaus_charity_config", { id: "main" });
+      await appendFirdausAudit(authCtx, "config_update", `Updated settings: ${Object.keys(patch).join(", ") || "profile"}`);
+      const [snap, auditLog] = await Promise.all([getFirdausServerSnapshot(true), readFirdausAudit(80).catch(() => [])]);
+      return res.json({ success: true, ...snap, auditLog });
+    } catch (err: any) {
+      return res.status(500).json({ error: err?.message || "Failed to update Firdaus settings" });
+    }
+  });
+
+  // Public & authenticated donation logging (server enforces initial status)
+  app.post("/api/firdaus/donations", async (req, res) => {
+    if (!checkFirdausDonationRateLimit(req)) {
+      return res.status(429).json({ error: "Too many donation submissions. Please try again shortly." });
+    }
+    try {
+      const caller = await verifyCaller(req).catch(() => null);
+      const rawMethod = typeof req.body?.paymentMethod === "string" ? req.body.paymentMethod.trim().toLowerCase() : "paytrust";
+      const paymentMethod = FIRDAUS_ALLOWED_PAYMENT_METHODS.has(rawMethod) ? rawMethod : "paytrust";
+      const rawCurrency = typeof req.body?.currency === "string" ? req.body.currency.trim().toUpperCase() : "USD";
+      const currency = FIRDAUS_ALLOWED_CURRENCIES.has(rawCurrency) ? rawCurrency : "USD";
+      const rawIntention = typeof req.body?.intention === "string" ? req.body.intention.trim().toLowerCase() : "sadaqah";
+      const intention = FIRDAUS_ALLOWED_INTENTIONS.has(rawIntention) ? rawIntention : "sadaqah";
+      const rawFreq = typeof req.body?.frequency === "string" ? req.body.frequency.trim().toLowerCase() : "one_time";
+      const frequency = FIRDAUS_ALLOWED_FREQUENCIES.has(rawFreq) ? rawFreq : "one_time";
+
+      const coinsAmountRaw = Math.floor(Number(req.body?.coinsAmount) || 0);
+      const isVerifiedCoinGift =
+        paymentMethod === "noor_coins" && Boolean(caller?.uid) && coinsAmountRaw >= 10 && coinsAmountRaw <= 10_000_000;
+
+      const amountUsd = isVerifiedCoinGift
+        ? Number((coinsAmountRaw / 100).toFixed(2))
+        : Number(Number(req.body?.amountUsd || 0).toFixed(2));
+      if (!Number.isFinite(amountUsd) || amountUsd < (isVerifiedCoinGift ? 0.1 : 1) || amountUsd > 10_000_000) {
+        return res.status(400).json({ error: "Donation amount must be at least $1 USD." });
+      }
+      const displayAmountNum = Number(req.body?.displayAmount);
+      const displayAmount =
+        Number.isFinite(displayAmountNum) && displayAmountNum > 0 && displayAmountNum <= 100_000_000_000
+          ? Number(displayAmountNum.toFixed(currency === "UGX" || currency === "KES" ? 0 : 2))
+          : amountUsd;
+
+      const rawId = typeof req.body?.id === "string" ? req.body.id.trim().replace(/[^a-zA-Z0-9_-]/g, "").slice(0, 80) : "";
+      const donationId = rawId || `don_${Date.now()}_${crypto.randomBytes(3).toString("hex")}`;
+      const existing = await sanctuaryDb.getKvRecord<Record<string, any>>("firdaus_charity_donations", donationId);
+      if (existing) {
+        return res.status(200).json({ success: true, donation: existing });
+      }
+
+      const rawRef = typeof req.body?.referenceCode === "string" ? req.body.referenceCode.trim().toUpperCase() : "";
+      const referenceCode = /^FRD-[A-Z0-9-]{4,24}$/.test(rawRef)
+        ? rawRef
+        : `FRD-${new Date().getUTCFullYear()}-${crypto.randomBytes(3).toString("hex").toUpperCase()}`;
+
+      const anonymous = Boolean(req.body?.anonymous);
+      const suppliedName = typeof req.body?.donorName === "string" ? req.body.donorName.trim().slice(0, 120) : "";
+      const donorName = anonymous
+        ? "Anonymous Supporter"
+        : suppliedName || caller?.email?.split("@")[0] || "Sanctuary Supporter";
+      const donorEmail = typeof req.body?.donorEmail === "string" ? req.body.donorEmail.trim().slice(0, 140) : caller?.email || "";
+      const donorPhone = typeof req.body?.donorPhone === "string" ? req.body.donorPhone.trim().slice(0, 48) : "";
+      const campaignId =
+        typeof req.body?.campaignId === "string"
+          ? req.body.campaignId.trim().replace(/[^a-zA-Z0-9_-]/g, "").slice(0, 80) || "general_fund"
+          : "general_fund";
+      const campaignTitle =
+        typeof req.body?.campaignTitle === "string" && req.body.campaignTitle.trim()
+          ? req.body.campaignTitle.trim().slice(0, 180)
+          : "Where Most Needed — General Relief Fund";
+      const transactionRef = typeof req.body?.transactionRef === "string" ? req.body.transactionRef.trim().slice(0, 100) : "";
+      const note = typeof req.body?.note === "string" ? req.body.note.trim().slice(0, 500) : "";
+      const nowIso = new Date().toISOString();
+
+      const donation = {
+        id: donationId,
+        referenceCode,
+        campaignId,
+        campaignTitle,
+        donorId: caller?.uid || "guest",
+        donorName,
+        donorEmail,
+        donorPhone,
+        anonymous,
+        amountUsd,
+        displayAmount,
+        currency,
+        coinsAmount: isVerifiedCoinGift ? coinsAmountRaw : 0,
+        intention,
+        frequency,
+        paymentMethod,
+        transactionRef,
+        note,
+        status: isVerifiedCoinGift ? "verified" : "pending",
+        createdAt: nowIso,
+        updatedAt: nowIso,
+      };
+
+      await sanctuaryDb.putKvRecord("firdaus_charity_donations", donationId, donation);
+      emitStoreEvent("firdaus_charity_donations", "firdaus_charity_donations", { id: donationId });
+      return res.status(201).json({ success: true, donation });
+    } catch (err: any) {
+      return res.status(500).json({ error: err?.message || "Failed to log donation" });
+    }
+  });
+
+  app.get("/api/firdaus/my-donations", async (req, res) => {
+    applyRestrictedAuthCors(req, res);
+    const caller = await verifyCaller(req).catch(() => null);
+    if (!caller) return res.status(401).json({ error: "Unauthorized" });
+    try {
+      const all = await listFirdausDonations(300);
+      const mine = all.filter((d) => d.donorId === caller.uid).slice(0, 50);
+      return res.json({ donations: mine });
+    } catch (err: any) {
+      return res.status(500).json({ error: err?.message || "Failed to load contributions" });
+    }
+  });
+
+  app.get("/api/firdaus/manager/donations", async (req, res) => {
+    applyRestrictedAuthCors(req, res);
+    const authCtx = await authorizeFirdausManager(req);
+    if (!authCtx) return res.status(401).json({ error: "Unauthorized" });
+    try {
+      const donations = await listFirdausDonations(300);
+      return res.json({ donations });
+    } catch (err: any) {
+      return res.status(500).json({ error: err?.message || "Failed to load donations" });
+    }
+  });
+
+  app.patch("/api/firdaus/manager/donations/:id", async (req, res) => {
+    applyRestrictedAuthCors(req, res);
+    const authCtx = await authorizeFirdausManager(req);
+    if (!authCtx) return res.status(401).json({ error: "Unauthorized" });
+    if (!canFirdausPerform(authCtx, "donations_manage")) {
+      return res.status(403).json({ error: "Your Firdaus role cannot verify or reject donations." });
+    }
+    try {
+      const rawId = String(req.params?.id || "").trim();
+      if (!/^[a-zA-Z0-9_-]{1,80}$/.test(rawId)) {
+        return res.status(400).json({ error: "Invalid donation id" });
+      }
+      const nextStatus = req.body?.status === "verified" ? "verified" : req.body?.status === "rejected" ? "rejected" : null;
+      if (!nextStatus) {
+        return res.status(400).json({ error: "Status must be verified or rejected." });
+      }
+      const existing = await sanctuaryDb.getKvRecord<Record<string, any>>("firdaus_charity_donations", rawId);
+      if (!existing) {
+        return res.status(404).json({ error: "Donation record not found." });
+      }
+      const prevStatus = existing.status;
+      const nowIso = new Date().toISOString();
+      const updated = {
+        ...existing,
+        id: rawId,
+        status: nextStatus,
+        reviewedBy: authCtx.actor,
+        reviewedAt: nowIso,
+        updatedAt: nowIso,
+      };
+      await sanctuaryDb.putKvRecord("firdaus_charity_donations", rawId, updated);
+
+      if (nextStatus === "verified" && prevStatus !== "verified") {
+        const creditUsd = Math.max(0, Number(existing.amountUsd) || 0);
+        const targetCampId = typeof existing.campaignId === "string" ? existing.campaignId.trim() : "";
+        if (targetCampId && targetCampId !== "general_fund" && creditUsd > 0) {
+          const existingCamp = await sanctuaryDb.getKvRecord<Record<string, any>>(
+            "firdaus_charity_campaigns",
+            targetCampId
+          );
+          const seedCamp = DEFAULT_FIRDAUS_SERVER_CAMPAIGNS.find((s) => s.id === targetCampId);
+          const baseCamp = existingCamp || seedCamp;
+          if (baseCamp) {
+            await sanctuaryDb.putKvRecord("firdaus_charity_campaigns", targetCampId, {
+              ...baseCamp,
+              id: targetCampId,
+              raisedUsd: Number(((Number(baseCamp.raisedUsd) || 0) + creditUsd).toFixed(2)),
+              donorsCount: (Number(baseCamp.donorsCount) || 0) + 1,
+              updatedAt: nowIso,
+            });
+            emitStoreEvent("firdaus_charity_campaigns", "firdaus_charity_campaigns", { id: targetCampId });
+          }
+        }
+        if (creditUsd > 0) {
+          const existingCfg =
+            (await sanctuaryDb.getKvRecord<Record<string, any>>("firdaus_charity_config", "main")) || {};
+          const currentTotal = Number(existingCfg.totalRaisedUsd ?? DEFAULT_FIRDAUS_SERVER_CONFIG.totalRaisedUsd) || 0;
+          await sanctuaryDb.putKvRecord("firdaus_charity_config", "main", {
+            ...DEFAULT_FIRDAUS_SERVER_CONFIG,
+            ...existingCfg,
+            totalRaisedUsd: Number((currentTotal + creditUsd).toFixed(2)),
+            updatedAt: nowIso,
+            updatedBy: authCtx.actor,
+          });
+          emitStoreEvent("firdaus_charity_config", "firdaus_charity_config", { id: "main" });
+        }
+      }
+
+      emitStoreEvent("firdaus_charity_donations", "firdaus_charity_donations", { id: rawId });
+      const [donations, snap] = await Promise.all([listFirdausDonations(300), getFirdausServerSnapshot()]);
+      return res.json({ success: true, donation: updated, donations, ...snap });
+    } catch (err: any) {
+      return res.status(500).json({ error: err?.message || "Failed to update donation status" });
+    }
+  });
+
+  // Field Updates (visible across the Firdaus Charity Hub)
+  app.post("/api/firdaus/manager/updates", async (req, res) => {
+    applyRestrictedAuthCors(req, res);
+    const authCtx = await authorizeFirdausManager(req);
+    if (!authCtx) return res.status(401).json({ error: "Unauthorized" });
+    if (!canFirdausPerform(authCtx, "updates_write")) {
+      return res.status(403).json({ error: "Your Firdaus role cannot publish field updates." });
+    }
+    try {
+      const title = typeof req.body?.title === "string" ? req.body.title.trim().slice(0, 140) : "";
+      const body = typeof req.body?.body === "string" ? req.body.body.trim().slice(0, 1500) : "";
+      const location = typeof req.body?.location === "string" ? req.body.location.trim().slice(0, 120) : "";
+      const pinToBanner = Boolean(req.body?.pinToBanner);
+      if (title.length < 2 || body.length < 2) {
+        return res.status(400).json({ error: "Update title and message are required." });
+      }
+      const id = `upd_${Date.now()}_${crypto.randomBytes(3).toString("hex")}`;
+      const nowIso = new Date().toISOString();
+      const record = {
+        id,
+        title,
+        body,
+        location,
+        pinned: pinToBanner,
+        author: authCtx.actor,
+        createdAt: nowIso,
+      };
+      await sanctuaryDb.putKvRecord("firdaus_charity_updates", id, record);
+      if (pinToBanner) {
+        const existingCfg =
+          (await sanctuaryDb.getKvRecord<Record<string, any>>("firdaus_charity_config", "main")) || {};
+        await sanctuaryDb.putKvRecord("firdaus_charity_config", "main", {
+          ...DEFAULT_FIRDAUS_SERVER_CONFIG,
+          ...existingCfg,
+          bannerAnnouncement: `${title} — ${body}`.slice(0, 320),
+          updatedAt: nowIso,
+          updatedBy: authCtx.actor,
+        });
+        emitStoreEvent("firdaus_charity_config", "firdaus_charity_config", { id: "main" });
+      }
+      emitStoreEvent("firdaus_charity_updates", "firdaus_charity_updates", { id });
+      await appendFirdausAudit(authCtx, "update_publish", `Published field update: ${title}`);
+      const [snap, auditLog] = await Promise.all([
+        getFirdausServerSnapshot(true),
+        readFirdausAudit(80).catch(() => []),
+      ]);
+      return res.status(201).json({ success: true, update: record, ...snap, auditLog });
+    } catch (err: any) {
+      return res.status(500).json({ error: err?.message || "Failed to publish field update" });
+    }
+  });
+
+  app.delete("/api/firdaus/manager/updates/:id", async (req, res) => {
+    applyRestrictedAuthCors(req, res);
+    const authCtx = await authorizeFirdausManager(req);
+    if (!authCtx) return res.status(401).json({ error: "Unauthorized" });
+    if (!canFirdausPerform(authCtx, "updates_write")) {
+      return res.status(403).json({ error: "Your Firdaus role cannot remove field updates." });
+    }
+    try {
+      const rawId = String(req.params?.id || "").trim();
+      if (!/^[a-zA-Z0-9_-]{1,80}$/.test(rawId)) {
+        return res.status(400).json({ error: "Invalid update id" });
+      }
+      await sanctuaryDb.deleteKvRecord("firdaus_charity_updates", rawId);
+      emitStoreEvent("firdaus_charity_updates", "firdaus_charity_updates", { id: rawId, deleted: true });
+      const updates = await listFirdausUpdates(30);
+      await appendFirdausAudit(authCtx, "update_delete", `Removed field update (${rawId})`);
+      const auditLog = await readFirdausAudit(80).catch(() => []);
+      return res.json({ success: true, updates, auditLog });
+    } catch (err: any) {
+      return res.status(500).json({ error: err?.message || "Failed to delete field update" });
+    }
+  });
+
+  // Record a verified offline / Jummah / cash / direct bank donation
+  app.post("/api/firdaus/manager/donations/manual", async (req, res) => {
+    applyRestrictedAuthCors(req, res);
+    const authCtx = await authorizeFirdausManager(req);
+    if (!authCtx) return res.status(401).json({ error: "Unauthorized" });
+    if (!canFirdausPerform(authCtx, "donations_manage")) {
+      return res.status(403).json({ error: "Your Firdaus role cannot log offline donations." });
+    }
+    try {
+      const donorName = typeof req.body?.donorName === "string" ? req.body.donorName.trim().slice(0, 120) : "";
+      const rawCurrency = typeof req.body?.currency === "string" ? req.body.currency.trim().toUpperCase() : "USD";
+      const currency = FIRDAUS_ALLOWED_CURRENCIES.has(rawCurrency) ? rawCurrency : "USD";
+      const displayAmount = Number(req.body?.displayAmount);
+      if (!donorName || donorName.length < 2) {
+        return res.status(400).json({ error: "Please enter a donor or collection label." });
+      }
+      if (!Number.isFinite(displayAmount) || displayAmount <= 0 || displayAmount > 50_000_000) {
+        return res.status(400).json({ error: "Please enter a valid positive donation amount." });
+      }
+      const perUsd = FIRDAUS_CURRENCY_PER_USD[currency] || 1;
+      const amountUsd = Math.round((displayAmount / perUsd) * 100) / 100;
+      const rawMethod = typeof req.body?.paymentMethod === "string" ? req.body.paymentMethod.trim().toLowerCase() : "cash";
+      const paymentMethod = FIRDAUS_ALLOWED_PAYMENT_METHODS.has(rawMethod) && rawMethod !== "noor_coins" ? rawMethod : "cash";
+      const rawIntention = typeof req.body?.intention === "string" ? req.body.intention.trim().toLowerCase() : "sadaqah";
+      const intention = FIRDAUS_ALLOWED_INTENTIONS.has(rawIntention) ? rawIntention : "sadaqah";
+      const campaignId = typeof req.body?.campaignId === "string" ? req.body.campaignId.trim().replace(/[^a-zA-Z0-9_-]/g, "").slice(0, 80) : "general";
+      const transactionRef = typeof req.body?.transactionRef === "string" ? req.body.transactionRef.trim().slice(0, 80) : "";
+      const note = typeof req.body?.note === "string" ? req.body.note.trim().slice(0, 300) : "";
+
+      const snapBefore = await getFirdausServerSnapshot(false);
+      const matchedCamp = snapBefore.campaigns.find((c: any) => c.id === campaignId);
+      const nowIso = new Date().toISOString();
+      const id = `don_man_${Date.now()}_${crypto.randomBytes(3).toString("hex")}`;
+      const referenceCode = `FRD-OFF-${crypto.randomBytes(3).toString("hex").toUpperCase()}`;
+
+      const donation = {
+        id,
+        referenceCode,
+        campaignId: matchedCamp ? matchedCamp.id : "general",
+        campaignTitle: matchedCamp ? String(matchedCamp.title) : "General Firdaus Relief Fund",
+        donorId: "offline_entry",
+        donorName,
+        anonymous: Boolean(req.body?.anonymous),
+        amountUsd,
+        displayAmount,
+        currency,
+        coinsAmount: 0,
+        intention,
+        frequency: "one_time",
+        paymentMethod,
+        transactionRef: transactionRef || `Recorded by ${authCtx.actor}`,
+        note,
+        status: "verified",
+        verifiedBy: authCtx.actor,
+        createdAt: nowIso,
+        updatedAt: nowIso,
+      };
+      await sanctuaryDb.putKvRecord("firdaus_charity_donations", id, donation);
+
+      if (matchedCamp) {
+        await sanctuaryDb.putKvRecord("firdaus_charity_campaigns", matchedCamp.id, {
+          ...matchedCamp,
+          raisedUsd: Math.round((Number(matchedCamp.raisedUsd || 0) + amountUsd) * 100) / 100,
+          donorsCount: Number(matchedCamp.donorsCount || 0) + 1,
+          updatedAt: nowIso,
+        });
+        emitStoreEvent("firdaus_charity_campaigns", "firdaus_charity_campaigns", { id: matchedCamp.id });
+      }
+      const existingCfg = (await sanctuaryDb.getKvRecord<Record<string, any>>("firdaus_charity_config", "main")) || {};
+      await sanctuaryDb.putKvRecord("firdaus_charity_config", "main", {
+        ...DEFAULT_FIRDAUS_SERVER_CONFIG,
+        ...existingCfg,
+        totalRaisedUsd: Math.round((Number(existingCfg.totalRaisedUsd ?? DEFAULT_FIRDAUS_SERVER_CONFIG.totalRaisedUsd) + amountUsd) * 100) / 100,
+        updatedAt: nowIso,
+        updatedBy: authCtx.actor,
+      });
+      emitStoreEvent("firdaus_charity_config", "firdaus_charity_config", { id: "main" });
+      emitStoreEvent("firdaus_charity_donations", "firdaus_charity_donations", { id });
+      await appendFirdausAudit(
+        authCtx,
+        "manual_donation",
+        `Logged offline ${paymentMethod} donation of ${currency} ${displayAmount} (~$${amountUsd}) from ${donorName}`
+      );
+      const [snap, donations, auditLog] = await Promise.all([
+        getFirdausServerSnapshot(true),
+        listFirdausDonations(300).catch(() => []),
+        readFirdausAudit(80).catch(() => []),
+      ]);
+      return res.status(201).json({ success: true, donation, ...snap, donations, auditLog });
+    } catch (err: any) {
+      return res.status(500).json({ error: err?.message || "Failed to log offline donation" });
+    }
+  });
+
+  // Group Chat Moderation: Mute / Ban and Unmute / Unban members in the Firdaus Charity Group
+  app.post("/api/firdaus/manager/moderation", async (req, res) => {
+    applyRestrictedAuthCors(req, res);
+    const authCtx = await authorizeFirdausManager(req);
+    if (!authCtx) return res.status(401).json({ error: "Unauthorized" });
+    if (!canFirdausPerform(authCtx, "group_moderate")) {
+      return res.status(403).json({ error: "Your Firdaus role cannot moderate group members." });
+    }
+    try {
+      const action = req.body?.action === "ban" ? "ban" : "mute";
+      const email = typeof req.body?.email === "string" ? req.body.email.trim().toLowerCase().slice(0, 140) : "";
+      const uid =
+        typeof req.body?.uid === "string" ? req.body.uid.trim().replace(/[^a-zA-Z0-9_.:-]/g, "").slice(0, 128) : "";
+      const displayName = typeof req.body?.displayName === "string" ? req.body.displayName.trim().slice(0, 120) : "";
+      const reason = typeof req.body?.reason === "string" ? req.body.reason.trim().slice(0, 240) : "";
+      if (!email && !uid) {
+        return res.status(400).json({ error: "Provide a member email or user ID." });
+      }
+      if (email && !/^[^\s@]+@[^\s@]+\.[^\s@]{2,}$/.test(email)) {
+        return res.status(400).json({ error: "Invalid member email address." });
+      }
+      // Protect main app admins & appointed Firdaus admins from being muted or banned
+      const team = await readFirdausGroupAdmins().catch(() => []);
+      const isProtected =
+        (email && ADMIN_EMAILS.has(email)) ||
+        (uid && ADMIN_UIDS.has(uid)) ||
+        team.some((a) => (email && a.email === email) || (uid && a.uid === uid)) ||
+        uid === "partner_firdaus";
+      if (isProtected) {
+        return res.status(403).json({ error: "Cannot mute or restrict an administrator." });
+      }
+
+      const key = (email || uid).toLowerCase();
+      const entry: FirdausModeratedMemberRecord = {
+        key,
+        ...(uid ? { uid } : {}),
+        ...(email ? { email } : {}),
+        displayName: displayName || email || uid,
+        reason: reason || (action === "ban" ? "Removed by Firdaus group admin" : "Muted by Firdaus group admin"),
+        by: authCtx.actor,
+        createdAt: new Date().toISOString(),
+      };
+      const current = await readFirdausModeration();
+      const dropMatch = (list: FirdausModeratedMemberRecord[]) =>
+        list.filter((m) => m.key !== key && (!email || m.email !== email) && (!uid || m.uid !== uid));
+      const next =
+        action === "ban"
+          ? { mutedMembers: dropMatch(current.mutedMembers), bannedMembers: [entry, ...dropMatch(current.bannedMembers)] }
+          : { mutedMembers: [entry, ...dropMatch(current.mutedMembers)], bannedMembers: current.bannedMembers };
+      await writeFirdausModeration(next);
+      emitStoreEvent("firdaus_charity_config", "firdaus_charity_config", { id: "main" });
+      await appendFirdausAudit(
+        authCtx,
+        action === "ban" ? "member_ban" : "member_mute",
+        `${action === "ban" ? "Restricted" : "Muted"} ${entry.displayName}${reason ? ` — ${reason}` : ""}`
+      );
+      const [snap, auditLog] = await Promise.all([getFirdausServerSnapshot(true), readFirdausAudit(80).catch(() => [])]);
+      return res.json({ success: true, ...snap, auditLog });
+    } catch (err: any) {
+      return res.status(500).json({ error: err?.message || "Failed to update moderation list" });
+    }
+  });
+
+  app.delete("/api/firdaus/manager/moderation", async (req, res) => {
+    applyRestrictedAuthCors(req, res);
+    const authCtx = await authorizeFirdausManager(req);
+    if (!authCtx) return res.status(401).json({ error: "Unauthorized" });
+    if (!canFirdausPerform(authCtx, "group_moderate")) {
+      return res.status(403).json({ error: "Your Firdaus role cannot update moderation restrictions." });
+    }
+    try {
+      const action = req.query?.action === "ban" ? "ban" : req.query?.action === "mute" ? "mute" : "all";
+      const key = String(req.query?.key || req.body?.key || "").trim().toLowerCase().slice(0, 140);
+      if (!key) return res.status(400).json({ error: "Member key is required." });
+      const current = await readFirdausModeration();
+      const removeKey = (list: FirdausModeratedMemberRecord[]) =>
+        list.filter((m) => m.key !== key && (m.email || "").toLowerCase() !== key && (m.uid || "").toLowerCase() !== key);
+      const next = {
+        mutedMembers: action === "ban" ? current.mutedMembers : removeKey(current.mutedMembers),
+        bannedMembers: action === "mute" ? current.bannedMembers : removeKey(current.bannedMembers),
+      };
+      await writeFirdausModeration(next);
+      emitStoreEvent("firdaus_charity_config", "firdaus_charity_config", { id: "main" });
+      await appendFirdausAudit(authCtx, "member_restore", `Restored group chat access for ${key}`);
+      const [snap, auditLog] = await Promise.all([getFirdausServerSnapshot(true), readFirdausAudit(80).catch(() => [])]);
+      return res.json({ success: true, ...snap, auditLog });
+    } catch (err: any) {
+      return res.status(500).json({ error: err?.message || "Failed to restore member" });
+    }
+  });
+
+  // Delegated Team Management inside the standalone Firdaus Portal
+  // Lead Group Admins & Portal Managers may appoint/remove Moderators & Finance Officers; only App Admin can appoint/remove Lead Group Admins.
+  app.post("/api/firdaus/manager/team", async (req, res) => {
+    applyRestrictedAuthCors(req, res);
+    const authCtx = await authorizeFirdausManager(req);
+    if (!authCtx) return res.status(401).json({ error: "Unauthorized" });
+    if (!canFirdausPerform(authCtx, "team_manage_staff")) {
+      return res.status(403).json({ error: "Only Lead Group Admins or Managers can manage the Firdaus team." });
+    }
+    try {
+      const email = typeof req.body?.email === "string" ? req.body.email.trim().toLowerCase().slice(0, 140) : "";
+      const displayName = typeof req.body?.displayName === "string" ? req.body.displayName.trim().slice(0, 120) : "";
+      const requestedRole = normalizeFirdausSubRole(req.body?.subRole || "moderator");
+      if (requestedRole === "lead_admin" && authCtx.role !== "app_admin") {
+        return res.status(403).json({ error: "Only the main Sanctuary administrator can appoint Lead Group Admins." });
+      }
+      if (!email || !/^[^\s@]+@[^\s@]+\.[^\s@]{2,}$/.test(email)) {
+        return res.status(400).json({ error: "Enter a valid team member email address." });
+      }
+      const existing = await readFirdausGroupAdmins();
+      const prior = existing.find((a) => a.email === email);
+      if (prior && prior.subRole === "lead_admin" && authCtx.role !== "app_admin") {
+        return res.status(403).json({ error: "Only the main Sanctuary administrator can change a Lead Group Admin's role." });
+      }
+      if (existing.length >= 50 && !prior) {
+        return res.status(400).json({ error: "Maximum of 50 Firdaus team members reached." });
+      }
+      const nextEntry: FirdausGroupAdminRecord = {
+        uid: prior?.uid || "",
+        email,
+        displayName: displayName || prior?.displayName || email.split("@")[0] || "Team Member",
+        subRole: requestedRole,
+        assignedAt: new Date().toISOString(),
+        assignedBy: authCtx.actor,
+      };
+      const updated = [nextEntry, ...existing.filter((a) => a.email !== email)];
+      await writeFirdausGroupAdmins(updated);
+      await appendFirdausAudit(authCtx, "team_assign", `Added ${nextEntry.displayName} (${email}) as ${requestedRole.replace("_", " ")}`);
+      const auditLog = await readFirdausAudit(80).catch(() => []);
+      return res.status(201).json({ success: true, groupAdmins: updated, auditLog });
+    } catch (err: any) {
+      return res.status(500).json({ error: err?.message || "Failed to update Firdaus team" });
+    }
+  });
+
+  app.delete("/api/firdaus/manager/team", async (req, res) => {
+    applyRestrictedAuthCors(req, res);
+    const authCtx = await authorizeFirdausManager(req);
+    if (!authCtx) return res.status(401).json({ error: "Unauthorized" });
+    if (!canFirdausPerform(authCtx, "team_manage_staff")) {
+      return res.status(403).json({ error: "Only Lead Group Admins or Managers can remove team members." });
+    }
+    try {
+      const email = String(req.query?.email || req.body?.email || "").trim().toLowerCase().slice(0, 140);
+      if (!email) return res.status(400).json({ error: "Team member email is required." });
+      const existing = await readFirdausGroupAdmins();
+      const target = existing.find((a) => a.email === email);
+      if (!target) return res.json({ success: true, groupAdmins: existing });
+      if (target.subRole === "lead_admin" && authCtx.role !== "app_admin") {
+        return res.status(403).json({ error: "Only the main Sanctuary administrator can remove a Lead Group Admin." });
+      }
+      const updated = existing.filter((a) => a.email !== email);
+      await writeFirdausGroupAdmins(updated);
+      await appendFirdausAudit(authCtx, "team_remove", `Removed ${target.displayName} (${email}) from Firdaus team`);
+      const auditLog = await readFirdausAudit(80).catch(() => []);
+      return res.json({ success: true, groupAdmins: updated, auditLog });
+    } catch (err: any) {
+      return res.status(500).json({ error: err?.message || "Failed to remove team member" });
+    }
+  });
+
+  const recentWebPushTags = new Map<string, number>();
+
   dispatchWebPushToUsers = (targets, payload) => {
+    if (payload.tag) {
+      const now = Date.now();
+      const prevTs = recentWebPushTags.get(payload.tag) || 0;
+      if (now - prevTs < 10000) {
+        return;
+      }
+      recentWebPushTags.set(payload.tag, now);
+      if (recentWebPushTags.size > 200) {
+        for (const [k, ts] of recentWebPushTags.entries()) {
+          if (now - ts > 60000) recentWebPushTags.delete(k);
+        }
+      }
+    }
+
+    // Always persist to the native Android killed-app delivery queue even when no Web Push browser is subscribed
+    enqueueAndroidPush(targets, payload);
+
     if (!vapidKeys || pushSubscribers.size === 0) return;
+
     const targetSet = targets === "ALL" ? null : new Set(targets);
     const bodyJson = JSON.stringify({
       title: payload.title || "🕌 Habibi Sanctuary",
       body: payload.body || "New update from Habibi Sanctuary",
       type: payload.type || "community",
       actionUrl: payload.actionUrl || "/#/notifications",
+      ...(payload.postId ? { postId: payload.postId } : {}),
+      ...(payload.videoId ? { videoId: payload.videoId } : {}),
+      ...(payload.thumbnailUrl ? { thumbnailUrl: payload.thumbnailUrl } : {}),
+      ...(payload.image ? { image: payload.image } : {}),
+      ...(payload.tag ? { tag: payload.tag } : {}),
+      ...(payload.prayerName ? { prayerName: payload.prayerName } : {}),
+      ...(payload.prayerTime ? { prayerTime: payload.prayerTime } : {}),
     });
 
     let subsChanged = false;
@@ -3904,7 +7111,7 @@ Your output MUST be a valid JSON array of these objects. Do not include markdown
       if (targetSet !== null && (!subRec.userId || !targetSet.has(subRec.userId))) continue;
 
       webpush
-        .sendNotification(subRec.subscription, bodyJson, { urgency: "high", TTL: 600 })
+        .sendNotification(subRec.subscription, bodyJson, { urgency: "high", TTL: 86400 })
         .catch((pushErr: any) => {
           if (pushErr?.statusCode === 404 || pushErr?.statusCode === 410) {
             pushSubscribers.delete(sid);
@@ -3916,9 +7123,9 @@ Your output MUST be a valid JSON array of these objects. Do not include markdown
     if (subsChanged) persistPushSubscribers();
   };
 
-  // Check and deliver due lock-screen Web Push alerts every 30 seconds
+  // Check and deliver due lock-screen Web Push & Android queued alerts every 30 seconds
   setInterval(async () => {
-    if (!vapidKeys || scheduledPushAlerts.size === 0) return;
+    if (scheduledPushAlerts.size === 0) return;
     const now = Date.now();
     let dirty = false;
 
@@ -3938,7 +7145,16 @@ Your output MUST be a valid JSON array of these objects. Do not include markdown
         alert.dispatched = true;
         dirty = true;
         const subRecord = pushSubscribers.get(alert.subscriberId);
-        if (subRecord?.subscription) {
+        if (subRecord?.userId) {
+          enqueueAndroidPush([subRecord.userId], {
+            title: alert.title,
+            body: alert.body,
+            type: alert.type,
+            actionUrl: alert.actionUrl || "/#/prayers",
+            tag: `sched-${alert.id}`,
+          });
+        }
+        if (vapidKeys && subRecord?.subscription) {
           const payload = JSON.stringify({
             title: alert.title,
             body: alert.body,
@@ -3948,7 +7164,7 @@ Your output MUST be a valid JSON array of these objects. Do not include markdown
             actionUrl: alert.actionUrl || "/#/prayers",
           });
           webpush
-            .sendNotification(subRecord.subscription, payload, { urgency: "high", TTL: 900 })
+            .sendNotification(subRecord.subscription, payload, { urgency: "high", TTL: 86400 })
             .catch((pushErr: any) => {
               if (pushErr?.statusCode === 404 || pushErr?.statusCode === 410) {
                 pushSubscribers.delete(alert.subscriberId);
@@ -3962,6 +7178,22 @@ Your output MUST be a valid JSON array of these objects. Do not include markdown
 
     if (dirty) persistPushAlerts();
   }, 30 * 1000);
+
+  // Automatic 24-hour story cleanup in SQL store (startup + every 15 minutes)
+  const runExpiredStoriesCleanup = async () => {
+    try {
+      const deleted = await sanctuaryDb.deleteExpiredStories();
+      if (deleted > 0) {
+        emitStoreEvent("stories", "stories", { deletedExpired: deleted });
+      }
+    } catch (storyCleanupErr) {
+      console.warn("[Story Cleanup] Warning:", storyCleanupErr);
+    }
+  };
+  void runExpiredStoriesCleanup();
+  setInterval(() => {
+    void runExpiredStoriesCleanup();
+  }, 15 * 60 * 1000);
 
   // Automated background interval: runs every 12 hours
   setInterval(async () => {

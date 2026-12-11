@@ -138,16 +138,18 @@ async function resolveIpGeolocationFallback(): Promise<ResolvedGpsLocation | nul
     },
   ];
 
-  for (const ep of endpoints) {
-    try {
-      const controller = new AbortController();
-      const timer = setTimeout(() => controller.abort(), 4500);
-      const res = await fetch(ep.url, { signal: controller.signal });
-      clearTimeout(timer);
-      if (!res.ok) continue;
-      const data = await res.json();
-      const coords = ep.parse(data);
-      if (Number.isFinite(coords.lat) && Number.isFinite(coords.lng)) {
+  const controllers = endpoints.map(() => new AbortController());
+  const timers = controllers.map((c) => setTimeout(() => c.abort(), 2800));
+  try {
+    const winner = await Promise.any(
+      endpoints.map(async (ep, idx) => {
+        const res = await fetch(ep.url, { signal: controllers[idx].signal });
+        if (!res.ok) throw new Error('IP geo HTTP error');
+        const data = await res.json();
+        const coords = ep.parse(data);
+        if (!Number.isFinite(coords.lat) || !Number.isFinite(coords.lng)) {
+          throw new Error('Invalid IP geo coordinates');
+        }
         const result: ResolvedGpsLocation = {
           lat: coords.lat,
           lng: coords.lng,
@@ -157,11 +159,18 @@ async function resolveIpGeolocationFallback(): Promise<ResolvedGpsLocation | nul
           source: 'ip',
         };
         saveGpsLocation(result);
+        controllers.forEach((c, i) => {
+          if (i !== idx) c.abort();
+        });
         return result;
-      }
-    } catch {}
+      })
+    );
+    return winner;
+  } catch {
+    return null;
+  } finally {
+    timers.forEach((t) => clearTimeout(t));
   }
-  return null;
 }
 
 /**
@@ -179,7 +188,7 @@ export async function resolveCurrentLocation(options?: {
   allowMakkahFallback?: boolean;
   promptPermissionIfNeeded?: boolean;
 }): Promise<ResolvedGpsLocation | null> {
-  const timeoutMs = options?.timeoutMs ?? 9000;
+  const timeoutMs = options?.timeoutMs ?? 5000;
   const enableHighAccuracy = options?.enableHighAccuracy ?? true;
   const allowCachedFallback = options?.allowCachedFallback ?? true;
   const allowIpFallback = options?.allowIpFallback ?? true;
@@ -210,12 +219,12 @@ export async function resolveCurrentLocation(options?: {
     }
 
     if (enableHighAccuracy) {
-      const highAcc = await requestBrowserGeolocation(true, Math.min(timeoutMs, 8500), 60000);
+      const highAcc = await requestBrowserGeolocation(true, Math.min(timeoutMs, 4500), 120000);
       if (highAcc) return highAcc;
     }
 
     // Fast coarse / cell / Wi-Fi retry if high accuracy GPS timed out indoors
-    const coarse = await requestBrowserGeolocation(false, 5500, 300000);
+    const coarse = await requestBrowserGeolocation(false, 2500, 300000);
     if (coarse) return coarse;
   } catch {}
 

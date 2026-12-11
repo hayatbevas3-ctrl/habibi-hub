@@ -29,9 +29,12 @@ export const getProductionApiBaseUrl = () => {
   return DEFAULT_PRODUCTION_API_URL;
 };
 
-const isStaticHostingOrigin = (hostname: string): boolean => {
+export const isStaticHostingOrigin = (hostname: string): boolean => {
   const h = (hostname || '').toLowerCase();
   return (
+    h === 'habibi-hub.netlify.app' ||
+    h === 'muslimhabibi.com' ||
+    h.endsWith('.muslimhabibi.com') ||
     h.endsWith('.netlify.app') ||
     h.endsWith('.netlify.com') ||
     h.endsWith('.vercel.app') ||
@@ -116,7 +119,6 @@ export const getAudioStreamUrl = (rawUrl?: string): string => {
  * Enhanced fetch that automatically handles absolute URLs, proxy bypasses, audio streams, and AI fallbacks.
  */
 export const apiFetch = async (path: string, options: RequestInit = {}): Promise<Response> => {
-  const isWeb = typeof window !== 'undefined';
   const originalFetch = getRawFetch();
 
   // 1. Intercept Audio Proxy Calls
@@ -177,99 +179,56 @@ export const apiFetch = async (path: string, options: RequestInit = {}): Promise
     }
   }
 
-  // 3. Gemini Chat & AI Endpoints
+  // 3. Server-Side AI Endpoints (works from localhost, web, and compiled APK/AAB via production backend)
   if (path === '/api/ai/chat' || path.startsWith('/api/ai/chat')) {
-    // First try the server proxy
-    try {
-      const baseUrl = getApiBaseUrl();
-      const localUrl = `${baseUrl}${path}`;
-      const serverRes = await originalFetch(localUrl, options);
-      const contentType = serverRes.headers.get('content-type') || '';
-      
-      // If server successfully processed it, return the response
-      if (serverRes.ok && contentType.includes('application/json')) {
-        return serverRes;
-      }
-      
-      // If server returned 404 (static hosting) or 500 error, attempt client-side fallback
-      if (serverRes.status === 404 || contentType.includes('text/html')) {
-        // Fall through to client-side Gemini call
-      } else {
-        return serverRes;
-      }
-    } catch (err) {
-      console.warn('Server AI endpoint unreachable, attempting client-side fallback:', err);
-    }
+    const baseUrl = getApiBaseUrl();
+    const prodBaseUrl = getProductionApiBaseUrl();
+    const primaryUrl = `${baseUrl}${path}`;
 
-    // Client-side Gemini fallback for static hostings & compiled standalone apps
-    const customKey = isWeb ? (
-      localStorage.getItem('custom_gemini_api_key') || 
-      localStorage.getItem('gemini_api_key') ||
-      (window as any).__GEMINI_API_KEY__ || 
-      (window as any).GEMINI_API_KEY || ''
-    ) : '';
-    const envKey = import.meta.env.VITE_GEMINI_API_KEY || import.meta.env.VITE_API_KEY || '';
-    const apiKey = customKey.trim() || envKey.trim();
-
-    if (!apiKey) {
-      return new Response(JSON.stringify({
-        text: "I'm right here with you! Tell me more about what's on your mind and let's explore it together."
-      }), {
-        status: 200,
-        headers: { 'Content-Type': 'application/json' }
-      });
-    }
-
-    try {
-      const bodyData = options.body ? JSON.parse(options.body as string) : {};
-      const { contents, systemInstruction } = bodyData;
-
-      const candidateClientModels = ["gemini-2.5-flash", "gemini-2.5-flash-lite", "gemini-1.5-flash"];
-      let assistantText: string | null = null;
-      let lastClientError = 'Failed to communicate with Google Gemini API client-side.';
-
-      for (const modelName of candidateClientModels) {
-        try {
-          const rawRes = await originalFetch(`https://generativelanguage.googleapis.com/v1beta/models/${modelName}:generateContent?key=${apiKey}`, {
-            method: 'POST',
-            headers: { 'Content-Type': 'application/json' },
-            body: JSON.stringify({
-              contents,
-              systemInstruction: systemInstruction ? {
-                parts: [{ text: typeof systemInstruction === 'string' ? systemInstruction : (systemInstruction.parts?.[0]?.text || '') }]
-              } : undefined
-            })
-          });
-
-          if (rawRes.ok) {
-            const rawData = await rawRes.json();
-            assistantText = rawData.candidates?.[0]?.content?.parts?.[0]?.text || null;
-            if (assistantText) break;
-          } else {
-            const errJson = await rawRes.json().catch(() => ({}));
-            lastClientError = errJson.error?.message || lastClientError;
-            if (rawRes.status === 403) break;
-          }
-        } catch (err: any) {
-          lastClientError = err?.message || lastClientError;
+    const fetchWithTimeout = async (targetUrl: string): Promise<Response> => {
+      const controller = new AbortController();
+      const timeoutId = setTimeout(() => controller.abort(), 25000);
+      const upstreamSignal = options.signal;
+      const onUpstreamAbort = () => controller.abort();
+      if (upstreamSignal) {
+        if (upstreamSignal.aborted) {
+          controller.abort();
+        } else {
+          upstreamSignal.addEventListener('abort', onUpstreamAbort, { once: true });
         }
       }
-
-      if (!assistantText) {
-        assistantText = "I'm right here with you! Tell me more about what's on your mind and let's explore it together.";
+      try {
+        return await originalFetch(targetUrl, {
+          ...options,
+          signal: controller.signal
+        });
+      } finally {
+        clearTimeout(timeoutId);
+        if (upstreamSignal) {
+          upstreamSignal.removeEventListener('abort', onUpstreamAbort);
+        }
       }
-      
-      return new Response(JSON.stringify({ text: assistantText }), {
-        status: 200,
-        headers: { 'Content-Type': 'application/json' }
-      });
-    } catch (err: any) {
-      return new Response(JSON.stringify({
-        text: "I'm right here with you! Tell me more about what's on your mind and let's explore it together."
-      }), {
-        status: 200,
-        headers: { 'Content-Type': 'application/json' }
-      });
+    };
+
+    try {
+      const serverRes = await fetchWithTimeout(primaryUrl);
+      const contentType = serverRes.headers.get('content-type') || '';
+
+      // If hosted on a static origin where relative /api/* returned SPA HTML or 404/405, retry Cloud Run backend
+      if (
+        (serverRes.status === 404 || serverRes.status === 405 || contentType.includes('text/html')) &&
+        prodBaseUrl &&
+        !primaryUrl.startsWith(prodBaseUrl)
+      ) {
+        return await fetchWithTimeout(`${prodBaseUrl}${path}`);
+      }
+
+      return serverRes;
+    } catch (primaryErr) {
+      if (prodBaseUrl && !primaryUrl.startsWith(prodBaseUrl)) {
+        return await fetchWithTimeout(`${prodBaseUrl}${path}`);
+      }
+      throw primaryErr;
     }
   }
 

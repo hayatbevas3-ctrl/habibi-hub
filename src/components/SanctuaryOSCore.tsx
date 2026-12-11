@@ -117,16 +117,16 @@ export default function SanctuaryOSCore({ currentUser, onBack }: SanctuaryOSCore
   // Aliyah AI & Voice Recognition Variables
   const ALIYAH_VARIABLES = [
     {
-      key: 'GEMINI_API_KEY / VITE_GEMINI_API_KEY',
-      value: (import.meta as any).env.VITE_GEMINI_API_KEY ? '••••••••••••••••' : 'Configured via Server & Client Fallback',
-      purpose: 'Powers Google Gemini 2.5 Flash for Aliyah Talk Pal, Tajweed AI Deep Auditor & Spiritual Reflections',
+      key: 'GEMINI_API_KEY (Server Secret)',
+      value: 'Configured Server-Side via /api/ai/*',
+      purpose: 'Powers Gemini 4 Hydrogen for Aliyah Islamic AI, Tajweed AI Deep Auditor & Spiritual Reflections',
       requiredFor: 'Aliyah Companion, Tajweed Audit, Khatam AI',
       status: 'active'
     },
     {
-      key: 'VITE_GEMINI_MODEL',
-      value: (import.meta as any).env.VITE_GEMINI_MODEL || 'gemini-2.5-flash',
-      purpose: 'Primary LLM model identifier with multimodal audio/text capabilities',
+      key: 'GEMINI_MODEL',
+      value: 'gemini-4-hydrogen (fallback: gemini-3.5-flash-lite)',
+      purpose: 'Primary LLM model identifier with Short/Long adaptive thinking levels',
       requiredFor: 'Realtime AI Conversations',
       status: 'active'
     },
@@ -215,10 +215,8 @@ export default function SanctuaryOSCore({ currentUser, onBack }: SanctuaryOSCore
 DATABASE_URL=postgresql://user:password@host:5432/sanctuary
 DATABASE_SSL=true
 
-# 2. ALIYAH AI & COGNITIVE ENGINE (ALL ALIYAH SECTIONS)
-GEMINI_API_KEY=${(import.meta as any).env.VITE_GEMINI_API_KEY || 'AIzaSyYourGeminiApiKeyHere'}
-VITE_GEMINI_API_KEY=${(import.meta as any).env.VITE_GEMINI_API_KEY || 'AIzaSyYourGeminiApiKeyHere'}
-VITE_GEMINI_MODEL=gemini-2.5-flash
+# 2. ALIYAH AI & COGNITIVE ENGINE (SERVER PROXY + OFFLINE KNOWLEDGE)
+GEMINI_API_KEY=Set_In_Server_Secrets_Only
 VITE_SPEECH_RECOGNITION_LANG=ar-SA
 VITE_AUDIO_CDN_BASE=https://cdn.islamic.network/quran/audio/128/
 VITE_EVERYAYAH_CDN=https://everyayah.com/data/
@@ -227,13 +225,13 @@ VITE_ALADHAN_API_BASE=https://api.aladhan.com/v1/
 
 # 3. APP PACKAGING & IDENTIFIERS
 VITE_APP_NAME=Habibi Sanctuary
-VITE_APP_BUNDLE_ID=com.base6972dcae305936a313eddb67.app
+VITE_APP_BUNDLE_ID=com.habibisanctuary.app
 VITE_OFFICIAL_EMAIL=muslimhabibi06@gmail.com
 VITE_APP_VERSION=1.0.0
 `;
 
   const CAPACITOR_CONFIG_SNIPPET = `{
-  "appId": "com.base6972dcae305936a313eddb67.app",
+  "appId": "com.habibisanctuary.app",
   "appName": "Habibi Sanctuary",
   "webDir": "dist",
   "server": {

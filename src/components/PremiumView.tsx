@@ -43,7 +43,14 @@ import { notificationService } from '../services/notificationService';
 import { trialService } from '../services/trialService';
 import { DuaAudioService } from '../services/duaAudioService';
 import { NativeAudioBridge } from '../services/nativeAudioService';
-import { isVipPlanTier, redirectToPayTrust } from '../config/paymentLinks';
+import { isVipPlanTier, redirectToPayTrust, startGooglePlayCheckout } from '../config/paymentLinks';
+import {
+  PLAY_SUBSCRIPTION_SKUS,
+  PlayProductInfo,
+  fetchPlayProducts,
+  shouldUseGooglePlayBilling,
+  restorePlayPurchases,
+} from '../services/googlePlayBillingService';
 import { AdminConfigService } from '../services/adminConfigService';
 import HaramainLiveSection from './HaramainLiveSection';
 import kaabaPilgrimageBg from '../assets/images/resource_kaaba_pilgrimage_1795771955872.jpg';
@@ -100,9 +107,42 @@ export default function PremiumView({
   const [isSubscribed, setIsSubscribed] = useState<boolean>(false);
   const [currentTier, setCurrentTier] = useState<string>('free');
   const [activatedAtDate, setActivatedAtDate] = useState<Date | null>(null);
-  const [selectedPlan, setSelectedPlan] = useState<'standard' | 'vip'>('vip');
+  const [selectedPlan, setSelectedPlan] = useState<'weekly' | 'standard' | 'vip'>('vip');
   const [loading, setLoading] = useState<boolean>(false);
   const [activeSoundId, setActiveSoundId] = useState<string | null>(null);
+  const usePlayBilling = shouldUseGooglePlayBilling();
+  const [playPrices, setPlayPrices] = useState<Record<string, PlayProductInfo>>({});
+  const [restoringPlay, setRestoringPlay] = useState<boolean>(false);
+  const [playRestoreMessage, setPlayRestoreMessage] = useState<string | null>(null);
+
+  useEffect(() => {
+    if (!usePlayBilling) return;
+    let active = true;
+    void fetchPlayProducts().then((map) => {
+      if (active) setPlayPrices(map);
+    });
+    return () => {
+      active = false;
+    };
+  }, [usePlayBilling]);
+
+  const weeklyPriceLabel =
+    (usePlayBilling && playPrices[PLAY_SUBSCRIPTION_SKUS.weekly]?.formattedPrice) || '$1.00';
+  const standardPriceLabel =
+    (usePlayBilling && playPrices[PLAY_SUBSCRIPTION_SKUS.standard]?.formattedPrice) || '$3.00';
+  const vipPriceLabel =
+    (usePlayBilling && playPrices[PLAY_SUBSCRIPTION_SKUS.vip]?.formattedPrice) || '$21.00';
+
+  const handleRestorePlay = async () => {
+    setRestoringPlay(true);
+    setPlayRestoreMessage(null);
+    try {
+      const outcome = await restorePlayPurchases();
+      setPlayRestoreMessage(outcome.message);
+    } finally {
+      setRestoringPlay(false);
+    }
+  };
   const [isPlayingSound, setIsPlayingSound] = useState<boolean>(false);
   const [soundVolume, setSoundVolume] = useState<number>(0.75);
   const location = useLocation();
@@ -141,7 +181,7 @@ export default function PremiumView({
         }
 
         const status = await trialService.syncExpiration(candidateUser);
-        const isActivePaid = status.isPremium || (!!candidateUser.isHabibiKing && !status.subscriptionExpired);
+        const isActivePaid = status.isPremium;
 
         setUser(candidateUser);
         setIsSubscribed(isActivePaid);
@@ -743,8 +783,8 @@ export default function PremiumView({
             </motion.div>
           )}
 
-          {/* Complete 3-Tier Pricing Cards */}
-          <div className="grid grid-cols-1 lg:grid-cols-3 gap-6 max-w-6xl mx-auto items-stretch">
+          {/* Complete 4-Tier Pricing Cards */}
+          <div className="grid grid-cols-1 md:grid-cols-2 xl:grid-cols-4 gap-5 max-w-7xl mx-auto items-stretch">
             {/* 1. FREE PLAN */}
             <div 
               className={`p-6 sm:p-8 rounded-3xl bg-gradient-to-br from-brand-sidebar/85 via-[#081b28]/80 to-brand-depth/95 border border-white/10 shadow-xl transition-all relative space-y-6 flex flex-col justify-between ${
@@ -810,7 +850,76 @@ export default function PremiumView({
               )}
             </div>
 
-            {/* 2. STANDARD ANNUAL TIER ($3.00 USD) */}
+            {/* 2. WEEKLY SANCTUARY PASS ($1.00 USD equiv. / 7 Days — Global Google Play) */}
+            <div
+              onClick={() => setSelectedPlan('weekly')}
+              className={`card-3d p-6 rounded-3xl bg-gradient-to-br from-brand-sidebar/90 via-[#081b28]/85 to-brand-depth/95 border transition-all cursor-pointer relative space-y-6 flex flex-col justify-between shadow-xl ${
+                selectedPlan === 'weekly'
+                  ? 'border-sky-400/70'
+                  : 'border-white/10 opacity-90 hover:opacity-100'
+              }`}
+            >
+              <div className="space-y-4">
+                <div className="flex justify-between items-center">
+                  <span className="text-xs font-black uppercase tracking-wider text-sky-300">Weekly Pass</span>
+                  <div className={`w-5 h-5 rounded-full border flex items-center justify-center ${selectedPlan === 'weekly' ? 'border-sky-400 bg-sky-400 text-brand-depth' : 'border-white/20'}`}>
+                    {selectedPlan === 'weekly' && <Check size={12} />}
+                  </div>
+                </div>
+
+                <div className="space-y-1">
+                  <div className="flex items-baseline gap-1">
+                    <span className="text-4xl font-black text-white font-mono tabular-nums">{weeklyPriceLabel}</span>
+                    <span className="text-xs text-sky-300 font-bold">/ 7 days</span>
+                  </div>
+                  <p className="text-xs text-slate-400">
+                    Flexible 7-day full access in your local currency worldwide via Google Play.
+                  </p>
+                </div>
+
+                <div className="space-y-2.5 pt-3 border-t border-white/10 text-xs text-slate-300">
+                  <div className="flex items-center gap-2"><Check size={14} className="text-sky-400 shrink-0" /> <span>24/7 Haramain 4K Streams</span></div>
+                  <div className="flex items-center gap-2"><Check size={14} className="text-sky-400 shrink-0" /> <span>Sacred Soundscapes Audio</span></div>
+                  <div className="flex items-center gap-2"><Check size={14} className="text-sky-400 shrink-0" /> <span>Habibi Aliyah Voice AI</span></div>
+                  <div className="flex items-center gap-2"><Check size={14} className="text-sky-400 shrink-0" /> <span>+250 Hasanat Welcome Bonus</span></div>
+                  <div className="flex items-center gap-2"><Check size={14} className="text-sky-400 shrink-0" /> <span>7 Days Uninterrupted Focus</span></div>
+                </div>
+              </div>
+
+              <div className="space-y-2">
+                {isSubscribed && currentTier === 'standard_weekly' && (
+                  <div className="w-full py-2 rounded-xl bg-sky-500/15 border border-sky-400/30 text-sky-300 font-black text-[10px] uppercase tracking-widest text-center">
+                    Current Plan • Weekly {weeklyPriceLabel} (7 Days)
+                  </div>
+                )}
+                <button
+                  type="button"
+                  onClick={(e) => {
+                    e.stopPropagation();
+                    setSelectedPlan('weekly');
+                    void (usePlayBilling
+                      ? startGooglePlayCheckout('weekly', user)
+                      : redirectToPayTrust('weekly', user));
+                  }}
+                  className={`w-full py-3.5 rounded-xl font-black text-xs uppercase tracking-wider transition-all flex items-center justify-center gap-2 cursor-pointer ${
+                    usePlayBilling
+                      ? 'btn-3d bg-gradient-to-r from-sky-400 to-cyan-400 hover:from-sky-300 hover:to-cyan-300 text-brand-depth'
+                      : 'bg-white/10 hover:bg-white/15 border border-sky-400/30 text-sky-200'
+                  }`}
+                >
+                  <span>
+                    {usePlayBilling
+                      ? isSubscribed && currentTier === 'standard_weekly'
+                        ? `Renew ${weeklyPriceLabel} via Google Play`
+                        : `Subscribe ${weeklyPriceLabel} via Google Play`
+                      : 'Android App • Google Play'}
+                  </span>
+                  {usePlayBilling && <ArrowRight size={14} />}
+                </button>
+              </div>
+            </div>
+
+            {/* 3. STANDARD 30-DAY TIER ($3.00 USD) */}
             <div 
               onClick={() => setSelectedPlan('standard')}
               className={`card-3d p-6 sm:p-8 rounded-3xl bg-gradient-to-br from-brand-sidebar/90 via-[#081b28]/85 to-brand-depth/95 border transition-all cursor-pointer relative space-y-6 flex flex-col justify-between shadow-xl ${
@@ -829,10 +938,14 @@ export default function PremiumView({
 
                 <div className="space-y-1">
                   <div className="flex items-baseline gap-1">
-                    <span className="text-4xl font-black text-white font-mono tabular-nums">$3.00</span>
+                    <span className="text-4xl font-black text-white font-mono tabular-nums">{standardPriceLabel}</span>
                     <span className="text-xs text-amber-400 font-bold">/ 30 days</span>
                   </div>
-                  <p className="text-xs text-slate-400">Standard 30-day spiritual access across all devices. Activates immediately after PayTrust confirmation.</p>
+                  <p className="text-xs text-slate-400">
+                    {usePlayBilling
+                      ? 'Standard 30-day spiritual access across all devices. Pay with Google Play or PayTrust.'
+                      : 'Standard 30-day spiritual access across all devices. Activates immediately after PayTrust confirmation.'}
+                  </p>
                 </div>
 
                 <div className="space-y-2.5 pt-3 border-t border-white/10 text-xs text-slate-300">
@@ -845,9 +958,11 @@ export default function PremiumView({
               </div>
 
               <div className="space-y-2">
-                {isSubscribed && !isVipPlanTier(currentTier, user?.paidAmount ?? localStorage.getItem('sanctuary_paid_amount')) && (
+                {isSubscribed &&
+                  currentTier !== 'standard_weekly' &&
+                  !isVipPlanTier(currentTier, user?.paidAmount ?? localStorage.getItem('sanctuary_paid_amount')) && (
                   <div className="w-full py-2 rounded-xl bg-emerald-500/15 border border-emerald-400/30 text-emerald-300 font-black text-[10px] uppercase tracking-widest text-center">
-                    Current Plan • Standard $3.00 (30 Days)
+                    Current Plan • Standard {standardPriceLabel} (30 Days)
                   </div>
                 )}
                 <button
@@ -855,14 +970,38 @@ export default function PremiumView({
                   onClick={(e) => {
                     e.stopPropagation();
                     setSelectedPlan('standard');
-                    void redirectToPayTrust('standard', user);
+                    void (usePlayBilling
+                      ? startGooglePlayCheckout('standard', user)
+                      : redirectToPayTrust('standard', user));
                   }}
                   className="btn-3d btn-3d-aurora sheen-3d w-full py-3.5 rounded-xl bg-gradient-to-r from-amber-400 to-amber-500 hover:from-amber-300 hover:to-amber-400 text-brand-depth font-black text-xs uppercase tracking-wider transition-all flex items-center justify-center gap-2 cursor-pointer"
                 >
                   <ExternalLink size={14} />
-                  <span>{isSubscribed ? 'Renew $3.00 Standard via PayTrust' : 'Pay $3.00 via PayTrust'}</span>
+                  <span>
+                    {usePlayBilling
+                      ? isSubscribed
+                        ? `Renew ${standardPriceLabel} via Google Play`
+                        : `Subscribe ${standardPriceLabel} via Google Play`
+                      : isSubscribed
+                      ? 'Renew $3.00 Standard via PayTrust'
+                      : 'Pay $3.00 via PayTrust'}
+                  </span>
                   <ArrowRight size={14} />
                 </button>
+                {usePlayBilling && (
+                  <button
+                    type="button"
+                    onClick={(e) => {
+                      e.stopPropagation();
+                      setSelectedPlan('standard');
+                      void redirectToPayTrust('standard', user);
+                    }}
+                    className="w-full py-3 rounded-xl bg-white/10 hover:bg-white/15 border border-amber-400/35 text-amber-200 font-bold text-xs uppercase tracking-wider transition-all flex items-center justify-center gap-2 cursor-pointer"
+                  >
+                    <ExternalLink size={13} />
+                    <span>{isSubscribed ? 'Renew $3.00 via PayTrust' : 'Pay $3.00 via PayTrust'}</span>
+                  </button>
+                )}
               </div>
             </div>
 
@@ -885,10 +1024,14 @@ export default function PremiumView({
 
                 <div className="space-y-1">
                   <div className="flex items-baseline gap-1">
-                    <span className="text-4xl font-black text-amber-400 font-mono tabular-nums">$21.00</span>
+                    <span className="text-4xl font-black text-amber-400 font-mono tabular-nums">{vipPriceLabel}</span>
                     <span className="text-xs text-amber-300 font-black font-mono">/ 365 days</span>
                   </div>
-                  <p className="text-xs text-amber-300 font-bold">Comprehensive spiritual power suite · Auto-activates immediately when PayTrust confirms $21.00 USD</p>
+                  <p className="text-xs text-amber-300 font-bold">
+                    {usePlayBilling
+                      ? 'Comprehensive spiritual power suite · Pay with Google Play or PayTrust ($21.00 USD)'
+                      : 'Comprehensive spiritual power suite · Auto-activates immediately when PayTrust confirms $21.00 USD'}
+                  </p>
                 </div>
 
                 <div className="space-y-2.5 pt-3 border-t border-white/10 text-xs text-slate-300">
@@ -912,14 +1055,42 @@ export default function PremiumView({
                   onClick={(e) => {
                     e.stopPropagation();
                     setSelectedPlan('vip');
-                    void redirectToPayTrust('vip', user);
+                    void (usePlayBilling
+                      ? startGooglePlayCheckout('vip', user)
+                      : redirectToPayTrust('vip', user));
                   }}
                   className="btn-3d btn-3d-aurora sheen-3d w-full py-4 rounded-xl bg-gradient-to-r from-amber-400 via-amber-300 to-orange-500 hover:brightness-110 text-brand-depth font-black text-xs uppercase tracking-widest transition-all flex items-center justify-center gap-2 cursor-pointer"
                 >
                   <ExternalLink size={15} />
-                  <span>{isSubscribed && isVipPlanTier(currentTier, user?.paidAmount ?? localStorage.getItem('sanctuary_paid_amount')) ? 'Renew $21.00 VIP via PayTrust' : 'Pay $21.00 via PayTrust'}</span>
+                  <span>
+                    {usePlayBilling
+                      ? isSubscribed && isVipPlanTier(currentTier, user?.paidAmount ?? localStorage.getItem('sanctuary_paid_amount'))
+                        ? `Renew ${vipPriceLabel} VIP via Google Play`
+                        : `Subscribe ${vipPriceLabel} via Google Play`
+                      : isSubscribed && isVipPlanTier(currentTier, user?.paidAmount ?? localStorage.getItem('sanctuary_paid_amount'))
+                      ? 'Renew $21.00 VIP via PayTrust'
+                      : 'Pay $21.00 via PayTrust'}
+                  </span>
                   <ArrowRight size={15} />
                 </button>
+                {usePlayBilling && (
+                  <button
+                    type="button"
+                    onClick={(e) => {
+                      e.stopPropagation();
+                      setSelectedPlan('vip');
+                      void redirectToPayTrust('vip', user);
+                    }}
+                    className="w-full py-3 rounded-xl bg-white/10 hover:bg-white/15 border border-amber-400/40 text-amber-200 font-bold text-xs uppercase tracking-wider transition-all flex items-center justify-center gap-2 cursor-pointer"
+                  >
+                    <ExternalLink size={13} />
+                    <span>
+                      {isSubscribed && isVipPlanTier(currentTier, user?.paidAmount ?? localStorage.getItem('sanctuary_paid_amount'))
+                        ? 'Renew $21.00 VIP via PayTrust'
+                        : 'Pay $21.00 via PayTrust'}
+                    </span>
+                  </button>
+                )}
               </div>
             </div>
           </div>
@@ -928,18 +1099,40 @@ export default function PremiumView({
           <div className="p-6 sm:p-8 rounded-3xl bg-gradient-to-br from-brand-sidebar/85 via-[#081b28]/80 to-brand-depth/95 border border-white/10 max-w-xl mx-auto space-y-4 text-center shadow-xl">
             <div className="flex items-center justify-center gap-2 text-amber-400 text-xs font-black uppercase tracking-wider">
               <ShieldCheck size={16} className="text-emerald-400" />
-              <span>Official PayTrust Gateway (Auto-Confirmed Redirect)</span>
+              <span>
+                {usePlayBilling
+                  ? 'Google Play & Official PayTrust Gateway'
+                  : 'Official PayTrust Gateway (Auto-Confirmed Redirect)'}
+              </span>
             </div>
             <p className="text-xs text-slate-400 leading-relaxed">
-              Once PayTrust confirms your $3.00 (30-day) or $21.00 (365-day) payment and returns you to Sanctuary, your matching pass connects and unlocks automatically.
+              {usePlayBilling
+                ? 'Choose Google Play (Google Pay, cards, and local currencies worldwide) or pay directly via PayTrust ($3.00 for 30 days or $21.00 for 365 days). Your pass unlocks automatically once confirmed.'
+                : 'Once PayTrust confirms your $3.00 (30-day) or $21.00 (365-day) payment and returns you to Sanctuary, your matching pass connects and unlocks automatically.'}
             </p>
+
+            {usePlayBilling && (
+              <div className="space-y-2.5 pt-2">
+                <button
+                  type="button"
+                  disabled={restoringPlay}
+                  onClick={() => { void handleRestorePlay(); }}
+                  className="w-full py-3 px-4 rounded-2xl bg-white/10 hover:bg-white/15 border border-white/15 text-white font-bold text-xs uppercase tracking-wider transition-all cursor-pointer disabled:opacity-60"
+                >
+                  {restoringPlay ? 'Checking Google Play...' : 'Restore Google Play Purchases'}
+                </button>
+                {playRestoreMessage && (
+                  <p className="text-xs text-amber-200 font-medium">{playRestoreMessage}</p>
+                )}
+              </div>
+            )}
 
             {/* Direct PayTrust Links Quick Access */}
             <div className="grid grid-cols-1 sm:grid-cols-2 gap-4 text-left pt-2">
               <button
                 type="button"
                 onClick={() => { void redirectToPayTrust('vip', user); }}
-                className="p-3.5 rounded-2xl bg-black/30 hover:bg-black/45 flex items-center justify-between text-xs transition-all group cursor-pointer text-left"
+                className="p-3.5 rounded-2xl bg-black/30 hover:bg-black/45 border border-white/10 flex items-center justify-between text-xs transition-all group cursor-pointer text-left"
               >
                 <div>
                   <span className="font-bold text-amber-300 block text-[11px]">VIP Pass ($21.00 USD)</span>
@@ -951,7 +1144,7 @@ export default function PremiumView({
               <button
                 type="button"
                 onClick={() => { void redirectToPayTrust('standard', user); }}
-                className="p-3.5 rounded-2xl bg-black/30 hover:bg-black/45 flex items-center justify-between text-xs transition-all group cursor-pointer text-left"
+                className="p-3.5 rounded-2xl bg-black/30 hover:bg-black/45 border border-white/10 flex items-center justify-between text-xs transition-all group cursor-pointer text-left"
               >
                 <div>
                   <span className="font-bold text-white block text-[11px]">Standard Pass ($3.00 USD)</span>

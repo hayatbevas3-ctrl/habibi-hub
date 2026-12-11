@@ -1,5 +1,5 @@
 import React, { useState, useEffect, useRef, useMemo } from 'react';
-import { useParams, useNavigate } from 'react-router-dom';
+import { useParams, useNavigate, useLocation } from 'react-router-dom';
 import { motion, AnimatePresence } from 'motion/react';
 import { 
   ShoppingBag, 
@@ -193,6 +193,7 @@ export default function MarketView({
   onShowPremium
 }: MarketViewProps) {
   const navigate = useNavigate();
+  const location = useLocation();
   const { productId } = useParams<{ productId: string }>();
   const [activeTab, setActiveTab] = useState<'all' | 'my' | 'digital'>('all');
   const [selectedCategory, setSelectedCategory] = useState('All');
@@ -748,6 +749,20 @@ export default function MarketView({
     setShowCreateModal(true);
   };
 
+  useEffect(() => {
+    const params = new URLSearchParams(location.search);
+    if (params.get('openCreate') !== '1') return;
+    const latestProfile = getLocalSellerProfile(activeUser?.uid) || mySellerProfile;
+    if (latestProfile) {
+      setMySellerProfile(latestProfile);
+      setSellerProfilesMap((prev) => ({ ...prev, [latestProfile.sellerId]: latestProfile }));
+      setPurchaseSuccessToast(`Storefront "${latestProfile.storeName}" verified! You can now publish products.`);
+      setTimeout(() => setPurchaseSuccessToast(null), 4000);
+      openPrefilledCreateModal(latestProfile);
+    }
+    navigate('/market', { replace: true });
+  }, [location.search, activeUser?.uid]);
+
   // Strict Premium + Seller Onboarding Gate when trying to sell/post
   const handleBecomeSellerOrPost = () => {
     if (!isEligibleSeller) {
@@ -755,8 +770,7 @@ export default function MarketView({
       return;
     }
     if (!mySellerProfile) {
-      setPendingCreateAfterOnboarding(true);
-      setShowSellerQuestionnaire(true);
+      navigate('/seller-onboarding?next=create');
       return;
     }
     openPrefilledCreateModal(mySellerProfile);
@@ -1025,8 +1039,7 @@ export default function MarketView({
     }
     if (!mySellerProfile) {
       setShowCreateModal(false);
-      setPendingCreateAfterOnboarding(true);
-      setShowSellerQuestionnaire(true);
+      navigate('/seller-onboarding?next=create');
       return;
     }
     
@@ -2105,10 +2118,7 @@ export default function MarketView({
           {isEligibleSeller && mySellerProfile && (
             <button
               type="button"
-              onClick={() => {
-                setPendingCreateAfterOnboarding(false);
-                setShowSellerQuestionnaire(true);
-              }}
+              onClick={() => navigate('/seller-onboarding')}
               className="min-h-[44px] px-3.5 rounded-xl bg-emerald-500/15 hover:bg-emerald-500/25 border border-emerald-500/30 text-emerald-300 font-black text-xs uppercase tracking-wider flex items-center gap-1.5 transition-all cursor-pointer"
               title="Update store logistics, delivery countries & partners"
             >

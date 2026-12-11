@@ -222,29 +222,40 @@ export default function QiblaView({
 
   const detectGpsLocation = useCallback(async () => {
     const cached = getSavedGpsLocation();
+    let scannedCached = false;
     if (cached && !locationRef.current) {
       locationRef.current = { lat: cached.lat, lng: cached.lng };
       setLocation({ lat: cached.lat, lng: cached.lng });
       setQiblaDirection(calculateQibla(cached.lat, cached.lng));
       setMapCenter({ lat: cached.lat, lng: cached.lng });
+      scannedCached = true;
+      void fetchNearbyEssentialServices(cached.lat, cached.lng);
     }
 
     const resolved = await resolveCurrentLocation({
-      timeoutMs: 9000,
+      timeoutMs: 5000,
       allowCachedFallback: true,
       allowIpFallback: true,
       promptPermissionIfNeeded: true,
     });
 
     if (resolved) {
+      const shiftedSignificantly =
+        !scannedCached ||
+        !cached ||
+        Math.abs(resolved.lat - cached.lat) > 0.003 ||
+        Math.abs(resolved.lng - cached.lng) > 0.003;
+
       setError(null);
       locationRef.current = { lat: resolved.lat, lng: resolved.lng };
       setLocation({ lat: resolved.lat, lng: resolved.lng });
       setQiblaDirection(calculateQibla(resolved.lat, resolved.lng));
       setMapCenter({ lat: resolved.lat, lng: resolved.lng });
-      setMapZoom(15);
-      setFlyNonce((n) => n + 1);
-      fetchNearbyEssentialServices(resolved.lat, resolved.lng);
+      if (shiftedSignificantly) {
+        setMapZoom(15);
+        setFlyNonce((n) => n + 1);
+        void fetchNearbyEssentialServices(resolved.lat, resolved.lng);
+      }
       return;
     }
 
@@ -255,7 +266,7 @@ export default function QiblaView({
     setMapCenter(KAABA_COORDS);
     setMapZoom(15);
     setFlyNonce((n) => n + 1);
-    fetchNearbyEssentialServices(KAABA_COORDS.lat, KAABA_COORDS.lng);
+    void fetchNearbyEssentialServices(KAABA_COORDS.lat, KAABA_COORDS.lng);
   }, [fetchNearbyEssentialServices]);
 
   useEffect(() => {
@@ -828,7 +839,7 @@ export default function QiblaView({
               <button
                 type="button"
                 onClick={() => setMapStyle((s) => (s === 'roadmap' ? 'satellite' : 'roadmap'))}
-                className="min-h-[36px] px-3 rounded-xl bg-slate-950/90 backdrop-blur-md border border-white/15 text-[11px] font-bold text-white shadow-lg cursor-pointer"
+                className="min-h-[36px] px-3 rounded-xl bg-slate-950/92 border border-white/15 text-[11px] font-bold text-white shadow-lg cursor-pointer active:scale-95 transition-transform duration-75"
               >
                 {mapStyle === 'roadmap' ? 'Satellite' : 'Street Map'}
               </button>
@@ -843,7 +854,7 @@ export default function QiblaView({
                   const m = leafletMapRef.current;
                   if (m) m.setZoom((m.getZoom() ?? mapZoom) + 1);
                 }}
-                className="w-9 h-9 rounded-xl bg-slate-950/90 border border-white/15 text-white flex items-center justify-center shadow-lg cursor-pointer"
+                className="w-9 h-9 rounded-xl bg-slate-950/92 border border-white/15 text-white flex items-center justify-center shadow-lg cursor-pointer active:scale-95 transition-transform duration-75"
               >
                 <Plus size={15} />
               </button>
@@ -854,7 +865,7 @@ export default function QiblaView({
                   const m = leafletMapRef.current;
                   if (m) m.setZoom(Math.max(2, (m.getZoom() ?? mapZoom) - 1));
                 }}
-                className="w-9 h-9 rounded-xl bg-slate-950/90 border border-white/15 text-white flex items-center justify-center shadow-lg cursor-pointer"
+                className="w-9 h-9 rounded-xl bg-slate-950/92 border border-white/15 text-white flex items-center justify-center shadow-lg cursor-pointer active:scale-95 transition-transform duration-75"
               >
                 <Minus size={15} />
               </button>
@@ -862,7 +873,7 @@ export default function QiblaView({
                 type="button"
                 aria-label="Locate my position"
                 onClick={() => void detectGpsLocation()}
-                className="w-9 h-9 rounded-xl bg-brand-primary text-on-primary flex items-center justify-center shadow-lg cursor-pointer"
+                className="w-9 h-9 rounded-xl bg-brand-primary text-on-primary flex items-center justify-center shadow-lg cursor-pointer active:scale-95 transition-transform duration-75"
               >
                 {loadingServices ? <RefreshCw size={14} className="animate-spin" /> : <Locate size={15} />}
               </button>
@@ -870,7 +881,7 @@ export default function QiblaView({
 
             {/* Selected Service Floating Card */}
             {selectedService && (
-              <div data-keep-dark="true" data-maplibre-overlay="true" className="absolute bottom-8 left-3 right-14 sm:right-auto sm:w-80 z-20 p-4 rounded-2xl bg-slate-950/92 backdrop-blur-xl border border-brand-primary/40 shadow-2xl space-y-2.5">
+              <div data-keep-dark="true" data-maplibre-overlay="true" className="absolute bottom-8 left-3 right-14 sm:right-auto sm:w-80 z-20 p-4 rounded-2xl bg-slate-950/95 border border-brand-primary/40 shadow-2xl space-y-2.5">
                 <div className="flex items-start justify-between gap-2">
                   <div className="min-w-0">
                     <p className="text-[11px] font-bold text-brand-primary flex items-center gap-1">

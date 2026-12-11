@@ -2,11 +2,22 @@ import { Handler } from '@netlify/functions';
 import { GoogleGenAI } from "@google/genai";
 
 export const handler: Handler = async (event, context) => {
-  const headers = {
+  const reqOrigin = event.headers?.origin || event.headers?.Origin || '';
+  const allowedExact = new Set([
+    'https://habibi-hub.netlify.app',
+    'https://muslimhabibi.com',
+    'https://www.muslimhabibi.com',
+    'http://localhost:3000',
+    'http://127.0.0.1:3000',
+  ]);
+  const isAllowedOrigin =
+    allowedExact.has(reqOrigin) ||
+    /^https:\/\/deploy-preview-[0-9]+--habibi-hub\.netlify\.app$/i.test(reqOrigin);
+  const headers: Record<string, string> = {
     'Content-Type': 'application/json',
-    'Access-Control-Allow-Origin': '*',
     'Access-Control-Allow-Headers': 'Content-Type',
-    'Access-Control-Allow-Methods': 'POST, OPTIONS'
+    'Access-Control-Allow-Methods': 'POST, OPTIONS',
+    ...(isAllowedOrigin ? { 'Access-Control-Allow-Origin': reqOrigin, Vary: 'Origin' } : {}),
   };
 
   // Handle preflight

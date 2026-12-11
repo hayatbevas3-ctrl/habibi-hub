@@ -1,2 +1,4 @@
+/__/auth/*  https://gen-lang-client-0898633710.firebaseapp.com/__/auth/:splat  200!
+/__/firebase/init.json  https://gen-lang-client-0898633710.firebaseapp.com/__/firebase/init.json  200!
 /api/*  https://ais-pre-76pavphwwrsnvxct7fkfit-271069005357.europe-west3.run.app/api/:splat  200!
 /*  /index.html  200

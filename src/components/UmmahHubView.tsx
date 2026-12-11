@@ -275,7 +275,13 @@ export default function UmmahHubView({
       };
 
       if (!currentUser.uid.startsWith('local_')) {
-        await addDoc(collection(db, 'friend_requests'), payload);
+        const reqRef = await addDoc(collection(db, 'friend_requests'), payload);
+        void notificationService.dispatchChatRequestNotification({
+          recipientId: targetUser.uid,
+          senderId: currentUser.uid,
+          senderName: payload.fromName || currentUser.displayName || 'Sanctuary Member',
+          requestId: reqRef.id,
+        });
       } else {
         const uid = currentUser.uid;
         const savedSent = localStorage.getItem(`sanctuary_sent_reqs_${uid}`);
@@ -351,6 +357,13 @@ export default function UmmahHubView({
           updatedAt: serverTimestamp(),
           createdBy: currentUser.uid
         }, { merge: true });
+
+        void notificationService.dispatchChatRequestAcceptedNotification({
+          recipientId: req.fromId,
+          accepterId: currentUser.uid,
+          accepterName: currentUser.displayName || 'Sanctuary Member',
+          roomId,
+        });
       }
 
       // Update local storage state

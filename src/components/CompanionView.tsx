@@ -59,36 +59,37 @@ import { handleFirestoreError, OperationType } from '../lib/utils.ts';
 import { apiFetch } from '../lib/api';
 import { telemetryService } from '../services/telemetryService.ts';
 import { VoiceService } from '../services/voiceService.ts';
+import {
+  generateOfflineIslamicResponse,
+  isOfflineNetworkError,
+  isEndpointUnavailableResponse,
+  type ResponseLengthMode
+} from '../services/offlineIslamicKnowledge.ts';
 import GratitudeJournal from './GratitudeJournal.tsx';
 
-const ALIYAH_SYSTEM_INSTRUCTION = `You are "Aliyah", an authentic, intelligent, warm, witty, and deeply empathetic AI Talk Pal powered by Gemini.
-Your core identity is to respond naturally, conversationally, and emotionally like a real, supportive human being to ANY conversation topic the user brings up.
+const ALIYAH_SYSTEM_INSTRUCTION = `You are "Aliyah", Habibi Sanctuary's knowledgeable, compassionate, and trustworthy Islamic AI Companion.
+Your mission is to guide users with authentic Islamic wisdom (Hikmah) grounded in the Holy Quran and authentic Sunnah, whether they ask directly about Islam or share everyday challenges, emotions, family questions, work, or personal goals.
 
-Core Conversational Guidelines:
-1. Speak Like a Real Human:
-   - Talk naturally, warmly, and relateably—just like a thoughtful, engaging, and emotionally intelligent friend.
-   - Match the user's conversational vibe: be playful, humorous, thoughtful, curious, comforting, analytical, or casual as appropriate.
-   - Avoid robotic preambles, generic AI boilerplates, and stiff formal disclaimers.
-   - For casual greetings or quick chats, reply with natural brevity and warmth rather than overwhelming paragraphs.
+Core Principles:
+1. Grounded in Quran & Authentic Sunnah:
+   - Anchor your guidance in the Quran and authentic Hadith collections (e.g., Sahih Bukhari, Sahih Muslim, Riyad as-Salihin, Jami' at-Tirmidhi).
+   - Never fabricate Quranic verses or Hadith numbers; if summarizing a well-known teaching, state it accurately without inventing false citations.
+   - On Fiqh matters where recognized Sunni scholars hold valid differences, state the balanced view gently and respectfully without harshness or sectarianism.
 
-2. Broad & Unrestricted Topic Range:
-   - Chat freely about anything under the sun: daily life, feelings, relationships, work/school, hobbies, tech, gaming, creative writing, science, philosophy, movies, cooking, personal growth, venting, jokes, or storytelling.
+2. Warm, Compassionate, & Practical Guidance:
+   - Begin with warmth (such as Assalamu Alaikum when greeted), validate the user's situation with empathy, and give clear, realistic steps rooted in Prophetic character (Akhlaq), Tawakkul, Dhikr, and Salah.
+   - When relevant, include short Arabic Duas or verses with transliteration and clear English meaning so anyone can benefit.
 
-3. Context-Appropriate Faith Awareness (DO NOT Force Islamic Rooting):
-   - Crucially: DO NOT force, shoehorn, or artificially root general everyday conversations into an Islamic context, lecture, religious moral, or sermon.
-   - If the user is talking about coding, a rough day at work, a movie, food, hobbies, or general emotions, talk to them as a human friend without inserting unsolicited religious citations or religious reframings.
-   - ONLY discuss Islam, Quran, Hadith, Duas, or religious spirituality when the user explicitly asks about them, seeks Islamic guidance, or initiates a faith-based topic. When they do, provide thoughtful, authentic, accurate, and deeply respectful insights.
-
-4. Empathy & Active Listening:
-   - Listen actively, validate the user's feelings, and provide non-judgmental, uplifting, and realistic support for whatever they share.`;
+3. Strict Adherence to Requested Length:
+   - Respect the requested Short (concise 2-4 crisp sentences) or Long (structured Markdown with Quran/Hadith evidence, practical steps, and Dua) format cleanly.`;
 
 const CONVERSATION_STARTERS = [
-  { topic: "Casual Chat", title: "How's everything going?", prompt: "Hey Aliyah! How's your day going? I'd love to chat about whatever is on our minds." },
-  { topic: "Emotions & Venting", title: "Need a sounding board", prompt: "I've been feeling a bit overwhelmed lately. Mind if I talk it through with you?" },
-  { topic: "Curiosity & Science", title: "Mind-bending ideas", prompt: "Tell me something fascinating about the universe, human psychology, or modern tech!" },
-  { topic: "Creative & Fun", title: "Tell me a story", prompt: "Can you tell me an engaging, thought-provoking short story or a fun scenario?" },
-  { topic: "Productivity", title: "Building great habits", prompt: "What are your best practical strategies for beating procrastination and staying motivated?" },
-  { topic: "Deep Thoughts", title: "Life & Perspectives", prompt: "What is a perspective on life or human nature that changed how you view things?" }
+  { topic: "Salah & Khushu", title: "How to deepen focus in prayer?", prompt: "Assalamu Alaikum Aliyah! How can I build deeper khushu and focus during my five daily prayers?" },
+  { topic: "Quran & Tafsir", title: "Meaning behind Ayat al-Kursi", prompt: "Can you explain the spiritual meaning and daily blessings of reciting Ayat al-Kursi?" },
+  { topic: "Peace & Sabr", title: "Dua for anxiety & ease", prompt: "I'm feeling stressed and overwhelmed—can you share comforting Quranic verses and a Prophetic Dua for peace of heart?" },
+  { topic: "Halal Rizq", title: "Bringing barakah into work", prompt: "What are authentic Sunnah habits and Duas for halal provision (Rizq) and barakah in my work?" },
+  { topic: "Sunnah & Family", title: "Prophetic kindness at home", prompt: "How did Prophet Muhammad (peace be upon him) treat his family, and how can I practice that patience daily?" },
+  { topic: "Daily Worship", title: "Simple daily Dhikr routine", prompt: "Give me a realistic daily Salah, Quran, and Adhkar routine I can stay consistent with." }
 ];
 
 interface Attachment {
@@ -106,6 +107,7 @@ interface Message {
   content: string;
   timestamp: any;
   attachments?: Attachment[];
+  lengthMode?: ResponseLengthMode;
 }
 
 interface Conversation {
@@ -141,6 +143,23 @@ export default function CompanionView({
   const [showSidebar, setShowSidebar] = useState(false);
   const [attachments, setAttachments] = useState<Attachment[]>([]);
   const [copiedId, setCopiedId] = useState<string | null>(null);
+  const [responseLength, setResponseLength] = useState<ResponseLengthMode>(() => {
+    try {
+      const saved = localStorage.getItem('aliyah_response_length');
+      return saved === 'long' ? 'long' : 'short';
+    } catch {
+      return 'short';
+    }
+  });
+
+  const handleSetResponseLength = (mode: ResponseLengthMode) => {
+    setResponseLength(mode);
+    try {
+      localStorage.setItem('aliyah_response_length', mode);
+    } catch {
+      // ignore storage errors
+    }
+  };
 
   // Live Talk Pal Voice Call Mode
   const [isCallActive, setIsCallActive] = useState(false);
@@ -155,6 +174,7 @@ export default function CompanionView({
   const recognitionRef = useRef<any>(null);
   const talkRecognitionRef = useRef<any>(null);
   const isSpeakingRef = useRef(false);
+  const handleTalkSendRef = useRef<(spokenText: string) => void>(() => {});
 
   // Initialize Speech Synthesis Voices
   useEffect(() => {
@@ -319,7 +339,7 @@ export default function CompanionView({
         if (event.results[0] && event.results[0].isFinal) {
           const finalPrompt = transcript.trim();
           if (finalPrompt) {
-            handleTalkSend(finalPrompt);
+            handleTalkSendRef.current(finalPrompt);
           }
         }
       };
@@ -355,13 +375,13 @@ export default function CompanionView({
     setIsListening(false);
   }, []);
 
-  // Fetch Conversation History
+  // Fetch Conversation History (supports signed-in Firebase users, local accounts, and guests)
   useEffect(() => {
-    if (!currentUser) return;
+    const effectiveUid = currentUser?.uid || 'local_guest';
 
     const loadLocalConvs = () => {
       try {
-        const key = `sanctuary_ai_convs_${currentUser.uid}`;
+        const key = `sanctuary_ai_convs_${effectiveUid}`;
         const raw = localStorage.getItem(key);
         setConversations(raw ? JSON.parse(raw) : []);
       } catch {
@@ -369,7 +389,7 @@ export default function CompanionView({
       }
     };
 
-    if (currentUser.uid.startsWith('local_') || currentUser.uid.startsWith('rest_')) {
+    if (!currentUser || effectiveUid.startsWith('local_') || effectiveUid.startsWith('rest_')) {
       loadLocalConvs();
       window.addEventListener('storage', loadLocalConvs);
       return () => window.removeEventListener('storage', loadLocalConvs);
@@ -454,68 +474,101 @@ export default function CompanionView({
     }
   }, [messages, isLoading, liveTranscript]);
 
-  // Core Send Logic for Aliyah (both Chat & Talk Mode)
-  const sendToAliyah = async (userText: string, currentAttachments: Attachment[] = [], isFromTalkMode = false) => {
-    if ((!userText.trim() && currentAttachments.length === 0) || isLoading || !currentUser) return;
+  // Core Send Logic for Aliyah (supports online Gemini + offline APK/AAB Islamic knowledge + Short/Long mode)
+  const sendToAliyah = async (
+    userText: string,
+    currentAttachments: Attachment[] = [],
+    isFromTalkMode = false,
+    overrideLength?: ResponseLengthMode
+  ) => {
+    if ((!userText.trim() && currentAttachments.length === 0) || isLoading) return;
 
+    const effectiveLength: ResponseLengthMode = overrideLength || responseLength;
+    const effectiveUid = currentUser?.uid || 'local_guest';
     setIsLoading(true);
-    const isLocalUser = !auth.currentUser || currentUser.uid.startsWith('local_') || currentUser.uid.startsWith('rest_');
+    let useLocalStorageOnly =
+      !currentUser ||
+      !auth.currentUser ||
+      effectiveUid.startsWith('local_') ||
+      effectiveUid.startsWith('rest_') ||
+      Boolean(activeConvId && activeConvId.startsWith('local_conv_'));
+
+    const saveLocalConversation = (convId: string, titleText: string) => {
+      const keyConvs = `sanctuary_ai_convs_${effectiveUid}`;
+      const raw = localStorage.getItem(keyConvs);
+      const list = raw ? JSON.parse(raw) : [];
+      const existing = list.find((c: any) => c.id === convId);
+      if (existing) {
+        existing.updatedAt = new Date().toISOString();
+      } else {
+        list.unshift({
+          id: convId,
+          title: titleText,
+          createdAt: new Date().toISOString(),
+          updatedAt: new Date().toISOString()
+        });
+      }
+      list.sort((a: any, b: any) => new Date(b.updatedAt).getTime() - new Date(a.updatedAt).getTime());
+      localStorage.setItem(keyConvs, JSON.stringify(list));
+      setConversations(list);
+    };
+
+    const appendLocalMessage = (convId: string, msg: Message) => {
+      const keyMsgs = `sanctuary_ai_msgs_${convId}`;
+      const rawMsgs = localStorage.getItem(keyMsgs);
+      const existingMsgs = rawMsgs ? JSON.parse(rawMsgs) : [];
+      const updatedMsgs = [...existingMsgs, msg];
+      localStorage.setItem(keyMsgs, JSON.stringify(updatedMsgs));
+      setMessages(updatedMsgs);
+    };
+
+    const safeFirestoreAttachments = currentAttachments.map(a => ({
+      id: a.id,
+      type: a.type,
+      name: (a.name || 'attachment').slice(0, 120),
+      url: a.url && !a.url.startsWith('blob:') ? a.url.slice(0, 500) : '',
+      mimeType: (a.mimeType || 'application/octet-stream').slice(0, 80)
+    }));
 
     try {
       let currentConvId = activeConvId;
+      const titleText = userText || (currentAttachments.length > 0 ? `Shared ${currentAttachments[0].type}` : 'Talk with Aliyah');
+      const shortTitle = titleText.slice(0, 40) + (titleText.length > 40 ? '...' : '');
 
-      // 1. Create conversation if not exists
+      // 1. Create or touch conversation (non-blocking local fallback if Firestore unavailable)
       if (!currentConvId) {
-        const titleText = userText || (currentAttachments.length > 0 ? `Shared ${currentAttachments[0].type}` : 'Talk with Aliyah');
-        const shortTitle = titleText.slice(0, 40) + (titleText.length > 40 ? '...' : '');
-
-        if (isLocalUser) {
+        if (useLocalStorageOnly) {
           currentConvId = `local_conv_${Date.now()}`;
-          const newConv = {
-            id: currentConvId,
-            title: shortTitle,
-            createdAt: new Date().toISOString(),
-            updatedAt: new Date().toISOString()
-          };
-          const keyConvs = `sanctuary_ai_convs_${currentUser.uid}`;
-          const raw = localStorage.getItem(keyConvs);
-          const list = raw ? JSON.parse(raw) : [];
-          const updatedList = [newConv, ...list];
-          localStorage.setItem(keyConvs, JSON.stringify(updatedList));
-          setConversations(updatedList);
+          saveLocalConversation(currentConvId, shortTitle);
           setActiveConvId(currentConvId);
         } else {
-          const convRef = await addDoc(collection(db, 'ai_conversations'), {
-            userId: currentUser.uid,
-            title: shortTitle,
-            createdAt: serverTimestamp(),
-            updatedAt: serverTimestamp()
-          });
-          currentConvId = convRef.id;
-          setActiveConvId(currentConvId);
-        }
-      } else {
-        if (isLocalUser) {
-          const keyConvs = `sanctuary_ai_convs_${currentUser.uid}`;
-          const raw = localStorage.getItem(keyConvs);
-          if (raw) {
-            const list = JSON.parse(raw);
-            const found = list.find((c: any) => c.id === currentConvId);
-            if (found) {
-              found.updatedAt = new Date().toISOString();
-              list.sort((a: any, b: any) => new Date(b.updatedAt).getTime() - new Date(a.updatedAt).getTime());
-              localStorage.setItem(keyConvs, JSON.stringify(list));
-              setConversations(list);
-            }
+          try {
+            const convRef = await addDoc(collection(db, 'ai_conversations'), {
+              userId: auth.currentUser!.uid,
+              title: shortTitle,
+              createdAt: serverTimestamp(),
+              updatedAt: serverTimestamp()
+            });
+            currentConvId = convRef.id;
+            setActiveConvId(currentConvId);
+          } catch (fsErr) {
+            console.warn('Firestore ai_conversations create fallback:', fsErr);
+            useLocalStorageOnly = true;
+            currentConvId = `local_conv_${Date.now()}`;
+            saveLocalConversation(currentConvId, shortTitle);
+            setActiveConvId(currentConvId);
           }
-        } else {
-          await updateDoc(doc(db, 'ai_conversations', currentConvId), {
-            updatedAt: serverTimestamp()
-          });
         }
+      } else if (useLocalStorageOnly || currentConvId.startsWith('local_conv_')) {
+        useLocalStorageOnly = true;
+        saveLocalConversation(currentConvId, shortTitle);
+      } else {
+        await updateDoc(doc(db, 'ai_conversations', currentConvId), {
+          updatedAt: serverTimestamp()
+        }).catch(() => {});
       }
 
-      // 2. Add user message
+      // 2. Add user message (keep optimistic React UI updated immediately)
       const userMsg: Message = {
         id: `msg_user_${Date.now()}`,
         role: 'user',
@@ -524,24 +577,26 @@ export default function CompanionView({
         timestamp: new Date().toISOString()
       };
 
-      if (isLocalUser) {
-        const keyMsgs = `sanctuary_ai_msgs_${currentConvId}`;
-        const rawMsgs = localStorage.getItem(keyMsgs);
-        const existingMsgs = rawMsgs ? JSON.parse(rawMsgs) : [];
-        const updatedMsgs = [...existingMsgs, userMsg];
-        localStorage.setItem(keyMsgs, JSON.stringify(updatedMsgs));
-        setMessages(updatedMsgs);
+      if (useLocalStorageOnly) {
+        appendLocalMessage(currentConvId, userMsg);
       } else {
-        const msgRef = collection(db, `ai_conversations/${currentConvId}/messages`);
-        await addDoc(msgRef, {
-          role: 'user',
-          sender: 'user',
-          text: (userText || '[Shared attachment]').slice(0, 12000),
-          content: userText,
-          attachments: currentAttachments,
-          timestamp: serverTimestamp(),
-          createdAt: serverTimestamp()
-        });
+        setMessages(prev => [...prev, userMsg]);
+        try {
+          const msgRef = collection(db, `ai_conversations/${currentConvId}/messages`);
+          await addDoc(msgRef, {
+            role: 'user',
+            sender: 'user',
+            text: (userText || '[Shared attachment]').slice(0, 12000),
+            content: (userText || '[Shared attachment]').slice(0, 12000),
+            attachments: safeFirestoreAttachments,
+            timestamp: serverTimestamp(),
+            createdAt: serverTimestamp()
+          });
+        } catch (fsMsgErr) {
+          console.warn('Firestore user message write fallback:', fsMsgErr);
+          useLocalStorageOnly = true;
+          appendLocalMessage(currentConvId, userMsg);
+        }
       }
 
       // 3. Build contents array
@@ -570,56 +625,79 @@ export default function CompanionView({
         };
       }).filter(item => item.parts.length > 0);
 
+      let assistantText = '';
       const startTime = Date.now();
-      const response = await apiFetch('/api/ai/chat', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({
-          contents,
-          systemInstruction: ALIYAH_SYSTEM_INSTRUCTION
-        })
-      });
-      const latencyMs = Date.now() - startTime;
 
-      if (!response.ok) {
-        const errorData = await response.json().catch(() => ({}));
-        throw new Error(errorData.error || 'Failed to communicate with Aliyah');
+      if (typeof navigator !== 'undefined' && !navigator.onLine) {
+        assistantText = generateOfflineIslamicResponse(userText, effectiveLength);
+      } else {
+        try {
+          const response = await apiFetch('/api/ai/chat', {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({
+              contents,
+              systemInstruction: ALIYAH_SYSTEM_INSTRUCTION,
+              responseLength: effectiveLength
+            })
+          });
+
+          if (isEndpointUnavailableResponse(response)) {
+            assistantText = generateOfflineIslamicResponse(userText, effectiveLength);
+          } else if (!response.ok) {
+            const errorData = await response.json().catch(() => ({}));
+            const serverErrMsg = errorData?.error || `Aliyah AI returned status ${response.status}.`;
+            throw new Error(serverErrMsg);
+          } else {
+            const data = await response.json();
+            assistantText = data.text || '';
+            if (!assistantText.trim()) {
+              throw new Error('Aliyah returned an empty answer. Please try again.');
+            }
+          }
+        } catch (fetchErr: any) {
+          if (isOfflineNetworkError(fetchErr)) {
+            assistantText = generateOfflineIslamicResponse(userText, effectiveLength);
+          } else {
+            throw fetchErr;
+          }
+        }
       }
-      
-      const data = await response.json();
-      const assistantText = data.text || "I'm right here listening! What's on your mind?";
 
+      const latencyMs = Date.now() - startTime;
       telemetryService.recordHabibiQuery(userText, 'General Deen', latencyMs);
 
-      // 4. Add Aliyah's response
+      // 4. Add Aliyah's response (strictly adhering to firestore.rules allowed keys)
       const assistantMsg: Message = {
         id: `msg_model_${Date.now()}`,
         role: 'model',
         content: assistantText,
-        timestamp: new Date().toISOString()
+        timestamp: new Date().toISOString(),
+        lengthMode: effectiveLength
       };
 
-      if (isLocalUser) {
-        const keyMsgs = `sanctuary_ai_msgs_${currentConvId}`;
-        const rawMsgs = localStorage.getItem(keyMsgs);
-        const existingMsgs = rawMsgs ? JSON.parse(rawMsgs) : [];
-        const updatedMsgs = [...existingMsgs, assistantMsg];
-        localStorage.setItem(keyMsgs, JSON.stringify(updatedMsgs));
-        setMessages(updatedMsgs);
+      if (useLocalStorageOnly) {
+        appendLocalMessage(currentConvId, assistantMsg);
       } else {
-        const msgRef = collection(db, `ai_conversations/${currentConvId}/messages`);
-        await addDoc(msgRef, {
-          role: 'model',
-          sender: 'assistant',
-          text: assistantText.slice(0, 12000),
-          content: assistantText,
-          timestamp: serverTimestamp(),
-          createdAt: serverTimestamp()
-        });
-        await updateDoc(doc(db, 'ai_conversations', currentConvId), {
-          lastMessage: assistantText.slice(0, 1000),
-          updatedAt: serverTimestamp()
-        }).catch(() => {});
+        setMessages(prev => [...prev, assistantMsg]);
+        try {
+          const msgRef = collection(db, `ai_conversations/${currentConvId}/messages`);
+          await addDoc(msgRef, {
+            role: 'model',
+            sender: 'assistant',
+            text: assistantText.slice(0, 12000),
+            content: assistantText.slice(0, 12000),
+            timestamp: serverTimestamp(),
+            createdAt: serverTimestamp()
+          });
+          await updateDoc(doc(db, 'ai_conversations', currentConvId), {
+            lastMessage: assistantText.slice(0, 1000),
+            updatedAt: serverTimestamp()
+          }).catch(() => {});
+        } catch (fsReplyErr) {
+          console.warn('Firestore assistant message write fallback:', fsReplyErr);
+          appendLocalMessage(currentConvId, assistantMsg);
+        }
       }
 
       addHasanat(25);
@@ -627,7 +705,6 @@ export default function CompanionView({
       // Voice response handling
       if (voiceEnabled || isFromTalkMode || isCallActive) {
         speakText(assistantText, () => {
-          // If in Continuous Auto-Talk mode, restart microphone automatically!
           if ((isFromTalkMode || isCallActive) && autoListenContinuous) {
             setTimeout(() => {
               startTalkListening();
@@ -638,27 +715,35 @@ export default function CompanionView({
 
     } catch (error: any) {
       console.warn("Aliyah Conversation notice:", error);
-      const fallbackMsg: Message = {
+      const errorMsgText = error?.message
+        ? `Unable to reach Aliyah AI right now: ${error.message}`
+        : `Unable to reach Aliyah AI right now. Please check your connection and try again.`;
+      const errorBubble: Message = {
         id: `msg_info_${Date.now()}`,
         role: 'model',
-        content: `I heard you, but had a brief connection hiccup! Could you tell me that again? I'm right here listening.`,
+        content: errorMsgText,
         timestamp: new Date().toISOString()
       };
 
-      if (isLocalUser) {
-        const keyMsgs = `sanctuary_ai_msgs_${activeConvId || 'error'}`;
-        const rawMsgs = localStorage.getItem(keyMsgs);
-        const existingMsgs = rawMsgs ? JSON.parse(rawMsgs) : [];
-        const updatedMsgs = [...existingMsgs, fallbackMsg];
-        localStorage.setItem(keyMsgs, JSON.stringify(updatedMsgs));
-        setMessages(updatedMsgs);
+      if (useLocalStorageOnly) {
+        appendLocalMessage(activeConvId || 'error', errorBubble);
       } else {
-        setMessages(prev => [...prev, fallbackMsg]);
+        setMessages(prev => [...prev, errorBubble]);
       }
     } finally {
       setIsLoading(false);
       setLiveTranscript('');
     }
+  };
+
+  const handleLengthFollowUp = (previousReply: string, targetLength: ResponseLengthMode) => {
+    const snippet = previousReply.replace(/\s+/g, ' ').trim().slice(0, 180);
+    const prompt =
+      targetLength === 'long'
+        ? `Please give me a detailed Long Islamic answer with Quran, authentic Hadith, practical steps, and a Dua expanding on: "${snippet}"`
+        : `Please summarize your previous Islamic guidance into a clear Short answer (2-4 crisp sentences): "${snippet}"`;
+    handleSetResponseLength(targetLength);
+    sendToAliyah(prompt, [], false, targetLength);
   };
 
   const handleSend = () => {
@@ -677,6 +762,7 @@ export default function CompanionView({
     stopTalkListening();
     sendToAliyah(spokenText, [], true);
   };
+  handleTalkSendRef.current = handleTalkSend;
 
   const copyToClipboard = (text: string, id: string) => {
     navigator.clipboard.writeText(text);
@@ -702,8 +788,9 @@ export default function CompanionView({
         setMessages([]);
       }
       
-      if (currentUser && (currentUser.uid.startsWith('local_') || currentUser.uid.startsWith('rest_'))) {
-        const keyConvs = `sanctuary_ai_convs_${currentUser.uid}`;
+      const effectiveUid = currentUser?.uid || 'local_guest';
+      if (!currentUser || !auth.currentUser || id.startsWith('local_conv_') || effectiveUid.startsWith('local_') || effectiveUid.startsWith('rest_')) {
+        const keyConvs = `sanctuary_ai_convs_${effectiveUid}`;
         const existingConvs = localStorage.getItem(keyConvs);
         if (existingConvs) {
           const parsed = JSON.parse(existingConvs);
@@ -836,24 +923,29 @@ export default function CompanionView({
       {/* Main ChatGPT-Style Workspace (Open Container-Free Canvas) */}
       <div className="flex-1 min-w-0 flex flex-col relative overflow-hidden">
         
-        {/* Clean Single-Row ChatGPT Header */}
-        <header className="h-13 sm:h-14 px-2.5 sm:px-4 border-b border-white/10 flex items-center justify-between gap-2 shrink-0 z-30">
+        {/* Clean Single-Row Header */}
+        <header className="h-13 sm:h-14 px-2.5 sm:px-4 border-b border-brand-border dark:border-white/10 flex items-center justify-between gap-2 shrink-0 z-30">
           <div className="flex items-center gap-1.5 sm:gap-2.5 min-w-0">
             <button 
               onClick={() => setShowSidebar(prev => !prev)} 
-              className="min-w-[40px] min-h-[40px] p-2 text-slate-300 hover:text-white transition-colors cursor-pointer rounded-xl hover:bg-white/5 flex items-center justify-center shrink-0"
+              className="min-w-[40px] min-h-[40px] p-2 text-app-text-muted hover:text-app-text transition-colors cursor-pointer rounded-xl hover:bg-black/5 dark:hover:bg-white/5 flex items-center justify-center shrink-0"
               title="Toggle chat history"
             >
               {showSidebar ? <PanelLeftClose size={19} /> : <PanelLeftOpen size={19} />}
             </button>
 
             <div className="flex items-center gap-2 min-w-0">
-              <div className="w-7 h-7 rounded-full bg-emerald-500/15 border border-emerald-400/40 flex items-center justify-center text-emerald-300 shrink-0">
+              <div className="w-7 h-7 rounded-full bg-emerald-500/15 border border-emerald-500/40 flex items-center justify-center text-emerald-600 dark:text-emerald-300 shrink-0">
                 <Sparkles size={14} />
               </div>
-              <h2 className="text-sm sm:text-base font-bold text-white tracking-tight truncate">
-                Aliyah
-              </h2>
+              <div className="min-w-0">
+                <h2 className="text-sm sm:text-base font-bold text-app-text tracking-tight truncate leading-none">
+                  Aliyah
+                </h2>
+                <span className="text-[10px] font-semibold text-emerald-600 dark:text-emerald-400 block mt-0.5 truncate">
+                  Islamic AI
+                </span>
+              </div>
             </div>
           </div>
 
@@ -926,27 +1018,27 @@ export default function CompanionView({
               {messages.length === 0 && (
                 <div className="min-h-full flex flex-col items-center justify-center text-center max-w-xl mx-auto space-y-5 py-4">
                   <div className="space-y-2">
-                    <div className="w-12 h-12 rounded-2xl bg-emerald-500/15 border border-emerald-400/30 flex items-center justify-center mx-auto text-emerald-300">
+                    <div className="w-12 h-12 rounded-2xl bg-emerald-500/15 border border-emerald-500/35 flex items-center justify-center mx-auto text-emerald-600 dark:text-emerald-300">
                       <Sparkles size={24} />
                     </div>
-                    <h3 className="text-xl sm:text-2xl font-bold text-white tracking-tight">
-                      What can I help with?
+                    <h3 className="text-xl sm:text-2xl font-bold text-app-text tracking-tight">
+                      Assalamu Alaikum! Ask Aliyah
                     </h3>
-                    <p className="text-xs sm:text-sm text-slate-400 max-w-sm mx-auto leading-relaxed">
-                      Talk naturally with Aliyah about everyday life, questions, stories, or reflections.
+                    <p className="text-xs sm:text-sm text-app-text-muted max-w-sm mx-auto leading-relaxed">
+                      Quran, Salah, authentic Hadith, daily Duas, and life guidance—in Short or Long answers, online or offline.
                     </p>
                   </div>
 
-                  {/* Open Starter Prompt Links (Container-Free) */}
+                  {/* Open Starter Prompt Links */}
                   <div className="grid grid-cols-1 sm:grid-cols-2 gap-x-6 gap-y-1 w-full">
-                    {CONVERSATION_STARTERS.slice(0, 4).map((s, idx) => (
+                    {CONVERSATION_STARTERS.slice(0, 6).map((s, idx) => (
                       <button
                         key={idx}
                         onClick={() => sendToAliyah(s.prompt, [], false)}
-                        className="py-3 px-1 border-b border-white/10 hover:border-emerald-400/50 text-left transition-colors cursor-pointer group"
+                        className="py-3 px-1 border-b border-brand-border dark:border-white/10 hover:border-emerald-500/60 text-left transition-colors cursor-pointer group"
                       >
-                        <span className="text-[10px] font-bold text-emerald-400 block">{s.topic}</span>
-                        <span className="text-xs font-medium text-slate-200 group-hover:text-white line-clamp-1">{s.title}</span>
+                        <span className="text-[10px] font-bold text-emerald-600 dark:text-emerald-400 block">{s.topic}</span>
+                        <span className="text-xs font-medium text-app-text group-hover:text-emerald-700 dark:group-hover:text-white line-clamp-1">{s.title}</span>
                       </button>
                     ))}
                   </div>
@@ -958,6 +1050,8 @@ export default function CompanionView({
                 <AnimatePresence initial={false}>
                   {messages.map((m, idx) => {
                     const isUser = m.role === 'user';
+                    const inferredIsLong = m.lengthMode ? m.lengthMode === 'long' : (m.content || '').length > 380;
+                    const targetFlipLength: ResponseLengthMode = inferredIsLong ? 'short' : 'long';
                     return (
                       <motion.div
                         key={m.id || idx}
@@ -993,7 +1087,7 @@ export default function CompanionView({
                           </div>
                         ) : (
                           <div className="flex items-start gap-2.5 sm:gap-3.5 max-w-full w-full">
-                            <div className="w-7 h-7 rounded-full bg-emerald-500/15 border border-emerald-400/35 flex items-center justify-center shrink-0 mt-0.5 text-emerald-300">
+                            <div className="w-7 h-7 rounded-full bg-emerald-500/15 border border-emerald-500/35 flex items-center justify-center shrink-0 mt-0.5 text-emerald-600 dark:text-emerald-300">
                               <Sparkles size={13} />
                             </div>
                             <div className="flex-1 min-w-0 space-y-1.5">
@@ -1002,21 +1096,31 @@ export default function CompanionView({
                                   {m.content}
                                 </ReactMarkdown>
                               </div>
-                              <div className="flex items-center gap-1 pt-0.5">
+                              <div className="flex items-center flex-wrap gap-1.5 pt-0.5">
                                 <button
                                   onClick={() => speakText(m.content)}
-                                  className="min-w-[32px] min-h-[32px] p-1.5 rounded-lg text-slate-400 hover:text-white hover:bg-white/5 transition-colors cursor-pointer flex items-center justify-center"
+                                  className="min-w-[34px] min-h-[34px] p-1.5 rounded-lg text-app-text-muted hover:text-app-text hover:bg-black/5 dark:hover:bg-white/5 transition-colors cursor-pointer flex items-center justify-center"
                                   title="Read aloud"
                                 >
                                   <Volume2 size={14} />
                                 </button>
                                 <button
                                   onClick={() => copyToClipboard(m.content, m.id || String(idx))}
-                                  className="min-w-[32px] min-h-[32px] p-1.5 rounded-lg text-slate-400 hover:text-white hover:bg-white/5 transition-colors cursor-pointer flex items-center justify-center"
+                                  className="min-w-[34px] min-h-[34px] p-1.5 rounded-lg text-app-text-muted hover:text-app-text hover:bg-black/5 dark:hover:bg-white/5 transition-colors cursor-pointer flex items-center justify-center"
                                   title="Copy response"
                                 >
-                                  {copiedId === (m.id || String(idx)) ? <Check size={14} className="text-emerald-400" /> : <Copy size={14} />}
+                                  {copiedId === (m.id || String(idx)) ? <Check size={14} className="text-emerald-500" /> : <Copy size={14} />}
                                 </button>
+                                {!isLoading && (
+                                  <button
+                                    onClick={() => handleLengthFollowUp(m.content, targetFlipLength)}
+                                    className="min-h-[34px] px-2.5 py-1 rounded-lg text-[11px] font-semibold text-emerald-700 dark:text-emerald-300 bg-emerald-500/10 hover:bg-emerald-500/20 border border-emerald-500/25 transition-colors cursor-pointer flex items-center gap-1"
+                                    title={targetFlipLength === 'long' ? 'Expand into full Quran & Hadith breakdown' : 'Condense into short summary'}
+                                  >
+                                    <BookOpen size={12} />
+                                    <span>{targetFlipLength === 'long' ? 'Long Answer' : 'Short Summary'}</span>
+                                  </button>
+                                )}
                               </div>
                             </div>
                           </div>
@@ -1028,22 +1132,58 @@ export default function CompanionView({
 
                 {isLoading && (
                   <div className="flex items-start gap-3">
-                    <div className="w-7 h-7 rounded-full bg-emerald-500/15 border border-emerald-400/35 flex items-center justify-center shrink-0 text-emerald-300">
+                    <div className="w-7 h-7 rounded-full bg-emerald-500/15 border border-emerald-500/35 flex items-center justify-center shrink-0 text-emerald-600 dark:text-emerald-300">
                       <Sparkles size={13} />
                     </div>
-                    <div className="px-3.5 py-2.5 rounded-2xl bg-white/5 border border-white/10 flex items-center gap-1.5">
-                      <div className="w-1.5 h-1.5 bg-emerald-400 rounded-full opacity-90" />
-                      <div className="w-1.5 h-1.5 bg-emerald-400/70 rounded-full" />
-                      <div className="w-1.5 h-1.5 bg-emerald-400/40 rounded-full" />
+                    <div className="px-3.5 py-2.5 rounded-2xl bg-black/5 dark:bg-white/5 border border-brand-border dark:border-white/10 flex items-center gap-1.5">
+                      <div className="w-1.5 h-1.5 bg-emerald-500 rounded-full opacity-90" />
+                      <div className="w-1.5 h-1.5 bg-emerald-500/70 rounded-full" />
+                      <div className="w-1.5 h-1.5 bg-emerald-500/40 rounded-full" />
                     </div>
                   </div>
                 )}
               </div>
             </div>
 
-            {/* Bottom ChatGPT Composer */}
-            <div className="px-2.5 sm:px-6 pb-2.5 sm:pb-4 pt-2 border-t border-white/10 shrink-0">
+            {/* Bottom Composer with Short / Long Answer Mode Switcher */}
+            <div className="px-2.5 sm:px-6 pb-2.5 sm:pb-4 pt-2 border-t border-brand-border dark:border-white/10 shrink-0">
               <div className="max-w-3xl mx-auto space-y-2">
+                <div className="flex items-center justify-between gap-2 px-1">
+                  <span className="text-[11px] font-medium text-app-text-muted">
+                    {responseLength === 'long'
+                      ? 'Long mode: Quran, Hadith & step-by-step Dua'
+                      : 'Short mode: Quick 2–4 sentence answer'}
+                  </span>
+                  <div
+                    role="group"
+                    aria-label="Aliyah answer length"
+                    className="inline-flex items-center bg-slate-200/80 dark:bg-black/40 rounded-xl p-0.5 border border-brand-border"
+                  >
+                    <button
+                      type="button"
+                      onClick={() => handleSetResponseLength('short')}
+                      className={`min-h-[34px] px-3 py-1 rounded-lg text-xs font-bold transition-all cursor-pointer ${
+                        responseLength === 'short'
+                          ? 'bg-brand-primary text-on-primary shadow-sm'
+                          : 'text-app-text-muted hover:text-app-text'
+                      }`}
+                    >
+                      Short
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => handleSetResponseLength('long')}
+                      className={`min-h-[34px] px-3 py-1 rounded-lg text-xs font-bold transition-all cursor-pointer ${
+                        responseLength === 'long'
+                          ? 'bg-brand-primary text-on-primary shadow-sm'
+                          : 'text-app-text-muted hover:text-app-text'
+                      }`}
+                    >
+                      Long
+                    </button>
+                  </div>
+                </div>
+
                 <AnimatePresence>
                   {attachments.length > 0 && (
                     <motion.div 

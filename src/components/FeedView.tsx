@@ -64,8 +64,9 @@ import {
   Rss,
   HeartHandshake
 } from 'lucide-react';
-import { doc, collection, addDoc, onSnapshot, query, orderBy, limit, serverTimestamp, updateDoc, deleteDoc, increment, where, setDoc, getDocs, arrayUnion, arrayRemove, db } from '../lib/sanctuaryStore.ts';
+import { doc, collection, addDoc, onSnapshot, query, orderBy, limit, serverTimestamp, updateDoc, deleteDoc, increment, where, setDoc, getDocs, arrayUnion, arrayRemove, Timestamp, db } from '../lib/sanctuaryStore.ts';
 import { auth, onAuthStateChanged } from '../lib/sanctuaryAuth.ts';
+import { STORY_TTL_MS, getStoryCreatedMs, isStoryExpired } from '../lib/storyExpiry.ts';
 import { handleFirestoreError, OperationType } from '../lib/utils.ts';
 import PremiumGateway from './PremiumGateway';
 import CreatePostModal, { CreatePostPayload, PostPrivacy } from './CreatePostModal';
@@ -464,8 +465,59 @@ export default function FeedView({
   });
 
   const [followerCounts, setFollowerCounts] = useState<Record<string, number>>({});
+  const [followerUserIds, setFollowerUserIds] = useState<Set<string>>(new Set());
+  const [myFollowersList, setMyFollowersList] = useState<Array<{ id: string; name: string }>>([]);
+  const [myFollowingList, setMyFollowingList] = useState<Array<{ id: string; name: string }>>([]);
+  const [followCircleModalTab, setFollowCircleModalTab] = useState<'followers' | 'following' | 'mutual' | null>(null);
   const userFollowsIdsRef = useRef<Set<string>>(new Set());
   const followsIdsRef = useRef<Set<string>>(new Set());
+  const userFollowingEntriesRef = useRef<Map<string, { id: string; name: string }>>(new Map());
+  const followsFollowingEntriesRef = useRef<Map<string, { id: string; name: string }>>(new Map());
+  const userFollowerEntriesRef = useRef<Map<string, { id: string; name: string }>>(new Map());
+  const followsFollowerEntriesRef = useRef<Map<string, { id: string; name: string }>>(new Map());
+  const lastFollowSummaryKeyRef = useRef<string>('');
+
+  const myMutualList = useMemo(
+    () =>
+      myFollowersList.filter(
+        (person) => followedUserIds.has(person.id) || followedUserIds.has(person.name)
+      ),
+    [myFollowersList, followedUserIds]
+  );
+
+  const isFollowedByUser = useCallback(
+    (id?: string, name?: string) =>
+      Boolean((id && followerUserIds.has(id)) || (name && followerUserIds.has(name))),
+    [followerUserIds]
+  );
+
+  // Open Followers / Following / Mutual drawer when launched from a notification deep link
+  useEffect(() => {
+    const readTabFromUrl = () => {
+      try {
+        const hashPart = window.location.hash || '';
+        const qIdx = hashPart.indexOf('?');
+        const queryStr = qIdx >= 0 ? hashPart.slice(qIdx) : window.location.search;
+        const tab = (new URLSearchParams(queryStr).get('tab') || '').toLowerCase();
+        if (tab === 'followers' || tab === 'following' || tab === 'mutual') {
+          setFollowCircleModalTab(tab);
+        }
+      } catch {}
+    };
+    readTabFromUrl();
+    const onDeepLink = (e: Event) => {
+      const detail = (e as CustomEvent)?.detail;
+      if (detail?.target === 'feed' && (detail.feedTab === 'followers' || detail.feedTab === 'following' || detail.feedTab === 'mutual')) {
+        setFollowCircleModalTab(detail.feedTab);
+      }
+    };
+    window.addEventListener('sanctuary_deep_link', onDeepLink);
+    window.addEventListener('hashchange', readTabFromUrl);
+    return () => {
+      window.removeEventListener('sanctuary_deep_link', onDeepLink);
+      window.removeEventListener('hashchange', readTabFromUrl);
+    };
+  }, []);
 
   // Selected author profile modal state
   const [selectedAuthorProfile, setSelectedAuthorProfile] = useState<{
@@ -849,54 +901,143 @@ export default function FeedView({
     const activeUser = getActiveUser();
     if (!activeUser?.uid) return;
 
+    const syncFollowSummary = (followingArr: Array<{ id: string; name: string }>, followersArr: Array<{ id: string; name: string }>, followingLookup: Set<string>) => {
+      const mutualCount = followersArr.filter((p) => followingLookup.has(p.id) || followingLookup.has(p.name)).length;
+      const summaryKey = `${followersArr.length}:${followingArr.length}:${mutualCount}`;
+      if (summaryKey === lastFollowSummaryKeyRef.current) return;
+      lastFollowSummaryKeyRef.current = summaryKey;
+      try {
+        localStorage.setItem(
+          'sanctuary_follow_summary',
+          JSON.stringify({ followersCount: followersArr.length, followingCount: followingArr.length, mutualCount })
+        );
+      } catch {}
+      void notificationService.scheduleDailyNoorTalkNotifications();
+    };
+
+    const mergeEntries = (
+      a: Map<string, { id: string; name: string }>,
+      b: Map<string, { id: string; name: string }>
+    ) => {
+      const merged = new Map<string, { id: string; name: string }>();
+      a.forEach((val, key) => merged.set(key, val));
+      b.forEach((val, key) => {
+        if (!merged.has(key)) merged.set(key, val);
+      });
+      return Array.from(merged.values()).sort((x, y) => x.name.localeCompare(y.name));
+    };
+
     const syncCombinedFollows = () => {
       const combined = new Set<string>([
         ...Array.from(userFollowsIdsRef.current),
         ...Array.from(followsIdsRef.current)
       ]);
+      const followingArr = mergeEntries(userFollowingEntriesRef.current, followsFollowingEntriesRef.current);
+      const followersArr = mergeEntries(userFollowerEntriesRef.current, followsFollowerEntriesRef.current);
+      const followerLookup = new Set<string>();
+      followersArr.forEach((p) => {
+        if (p.id) followerLookup.add(p.id);
+        if (p.name) followerLookup.add(p.name);
+      });
       setFollowedUserIds(combined);
+      setMyFollowingList(followingArr);
+      setMyFollowersList(followersArr);
+      setFollowerUserIds(followerLookup);
       try {
         localStorage.setItem('sanctuary_followed_creators', JSON.stringify(Array.from(combined)));
       } catch (e) {}
+      syncFollowSummary(followingArr, followersArr, combined);
     };
 
-    // Listen to user_follows where followerId == activeUser.uid
+    // Listen to accounts I follow (user_follows)
     const qUserFollows = query(
       collection(db, 'user_follows'),
-      where('followerId', '==', activeUser.uid)
+      where('followerId', '==', activeUser.uid),
+      limit(200)
     );
 
     const unsubUserFollows = onSnapshot(qUserFollows, (snapshot) => {
       const ids = new Set<string>();
+      const entries = new Map<string, { id: string; name: string }>();
       snapshot.docs.forEach(docSnap => {
         const data = docSnap.data();
-        const targetId = data.followingId || data.creatorId;
-        const targetName = data.followingName || data.creatorName;
-        if (targetId) ids.add(targetId);
-        if (targetName) ids.add(targetName);
+        const targetId = String(data.followingId || data.creatorId || '').trim();
+        const targetName = String(data.followingName || data.creatorName || targetId || 'Community Member').trim();
+        if (targetId && targetId !== activeUser.uid) {
+          ids.add(targetId);
+          entries.set(targetId, { id: targetId, name: targetName });
+        }
+        if (targetName && targetId !== activeUser.uid) ids.add(targetName);
       });
       userFollowsIdsRef.current = ids;
+      userFollowingEntriesRef.current = entries;
       syncCombinedFollows();
     }, (err) => {
       console.warn("[FeedView] User follows listener error:", err);
     });
 
-    // Listen to follows fallback
+    // Listen to accounts I follow (follows fallback)
     const qFollows = query(
       collection(db, 'follows'),
-      where('followerId', '==', activeUser.uid)
+      where('followerId', '==', activeUser.uid),
+      limit(200)
     );
 
     const unsubFollows = onSnapshot(qFollows, (snapshot) => {
       const ids = new Set<string>();
+      const entries = new Map<string, { id: string; name: string }>();
       snapshot.docs.forEach(docSnap => {
         const data = docSnap.data();
-        const targetId = data.followingId || data.creatorId;
-        const targetName = data.followingName || data.creatorName;
-        if (targetId) ids.add(targetId);
-        if (targetName) ids.add(targetName);
+        const targetId = String(data.followingId || data.creatorId || '').trim();
+        const targetName = String(data.followingName || data.creatorName || targetId || 'Community Member').trim();
+        if (targetId && targetId !== activeUser.uid) {
+          ids.add(targetId);
+          entries.set(targetId, { id: targetId, name: targetName });
+        }
+        if (targetName && targetId !== activeUser.uid) ids.add(targetName);
       });
       followsIdsRef.current = ids;
+      followsFollowingEntriesRef.current = entries;
+      syncCombinedFollows();
+    }, () => {});
+
+    // Listen to people who follow ME (user_follows)
+    const qMyUserFollowers = query(
+      collection(db, 'user_follows'),
+      where('followingId', '==', activeUser.uid),
+      limit(200)
+    );
+    const unsubMyUserFollowers = onSnapshot(qMyUserFollowers, (snapshot) => {
+      const entries = new Map<string, { id: string; name: string }>();
+      snapshot.docs.forEach(docSnap => {
+        const data = docSnap.data();
+        const fid = String(data.followerId || '').trim();
+        const fname = String(data.followerName || 'Community Member').trim();
+        if (fid && fid !== activeUser.uid) {
+          entries.set(fid, { id: fid, name: fname });
+        }
+      });
+      userFollowerEntriesRef.current = entries;
+      syncCombinedFollows();
+    }, () => {});
+
+    // Listen to people who follow ME (follows fallback)
+    const qMyFollowers = query(
+      collection(db, 'follows'),
+      where('followingId', '==', activeUser.uid),
+      limit(200)
+    );
+    const unsubMyFollowers = onSnapshot(qMyFollowers, (snapshot) => {
+      const entries = new Map<string, { id: string; name: string }>();
+      snapshot.docs.forEach(docSnap => {
+        const data = docSnap.data();
+        const fid = String(data.followerId || '').trim();
+        const fname = String(data.followerName || 'Community Member').trim();
+        if (fid && fid !== activeUser.uid) {
+          entries.set(fid, { id: fid, name: fname });
+        }
+      });
+      followsFollowerEntriesRef.current = entries;
       syncCombinedFollows();
     }, () => {});
 
@@ -954,12 +1095,16 @@ export default function FeedView({
     return () => {
       unsubUserFollows();
       unsubFollows();
+      unsubMyUserFollowers();
+      unsubMyFollowers();
       unsubAllUserFollows();
       unsubAllFollows();
     };
   }, [authTrigger]);
 
-  // 🌟 Real-time Synchronizer for Spiritual Stories (Cloud Firestore)
+  const purgedStoryIdsRef = useRef<Set<string>>(new Set());
+
+  // 🌟 Real-time Synchronizer for Spiritual Stories (Cloud Firestore, auto-expiring after 24 hours)
   useEffect(() => {
     const activeUser = getActiveUser();
     if (!activeUser?.uid) {
@@ -969,20 +1114,75 @@ export default function FeedView({
 
     let isMounted = true;
 
-    const storyTimeMs = (val: any): number => {
-      if (!val) return 0;
-      if (typeof val === 'number') return val;
-      if (typeof val === 'string') return Date.parse(val) || 0;
-      if (val?.seconds) return val.seconds * 1000;
-      if (typeof val?.toDate === 'function') return val.toDate().getTime();
-      return 0;
+    const purgeExpiredStoryDocs = async (expiredList: UserStory[]) => {
+      if (!expiredList.length) return;
+      const caller = getActiveUser();
+      const uid = caller?.uid;
+      const callerIsAdmin = AdminConfigService.isAdminUser(caller);
+
+      for (const st of expiredList) {
+        if (!st?.id) continue;
+        try {
+          localStorage.removeItem(`sanctuary_story_comments_${st.id}`);
+        } catch {}
+        if (!uid) continue;
+        const canDeleteDoc = callerIsAdmin || (st.userId && st.userId === uid);
+        if (!canDeleteDoc || purgedStoryIdsRef.current.has(st.id)) continue;
+        purgedStoryIdsRef.current.add(st.id);
+
+        try {
+          const commentsSnap = await getDocs(
+            query(collection(db, 'stories', st.id, 'comments'), limit(50))
+          ).catch(() => null);
+          if (commentsSnap && !commentsSnap.empty) {
+            await Promise.all(
+              commentsSnap.docs.map((cDoc) => {
+                const cData = cDoc.data();
+                if (callerIsAdmin || cData?.userId === uid) {
+                  return deleteDoc(doc(db, 'stories', st.id, 'comments', cDoc.id)).catch(() => {});
+                }
+                return Promise.resolve();
+              })
+            );
+          }
+          await deleteDoc(doc(db, 'stories', st.id));
+        } catch (err: any) {
+          if (err?.code !== 'permission-denied') {
+            purgedStoryIdsRef.current.delete(st.id);
+          }
+        }
+      }
     };
 
     const publishStories = () => {
       if (!isMounted) return;
-      const merged = [...firestoreStoriesRef.current].sort(
-        (a, b) => storyTimeMs(b.createdAt) - storyTimeMs(a.createdAt)
-      );
+      const nowMs = Date.now();
+      const active: UserStory[] = [];
+      const expired: UserStory[] = [];
+
+      for (const story of firestoreStoriesRef.current) {
+        if (isStoryExpired(story, nowMs)) {
+          expired.push(story);
+        } else {
+          active.push({
+            ...story,
+            timeDisplay: formatTimeAgo(story.createdAt)
+          });
+        }
+      }
+
+      if (expired.length > 0) {
+        firestoreStoriesRef.current = active;
+        queueMicrotask(() => {
+          void purgeExpiredStoryDocs(expired);
+        });
+      }
+
+      const merged = active.sort((a, b) => {
+        const ta = getStoryCreatedMs(a.createdAt) || nowMs;
+        const tb = getStoryCreatedMs(b.createdAt) || nowMs;
+        return tb - ta;
+      });
       setUserStories(merged);
 
       const uid = getActiveUser()?.uid;
@@ -1041,6 +1241,7 @@ export default function FeedView({
             viewsCount: d.viewsCount ?? d.views ?? 0,
             viewedBy: Array.isArray(d.viewedBy) ? d.viewedBy : [],
             createdAt: d.createdAt,
+            expiresAt: d.expiresAt,
             timeDisplay: formatTimeAgo(d.createdAt)
           };
         });
@@ -1052,8 +1253,43 @@ export default function FeedView({
       console.warn("Firestore stories query setup error:", err);
     }
 
+    // One-time sweep per session for older expired stories beyond the latest 30
+    const sweepOlderExpiredStories = async () => {
+      try {
+        const cutoffTs = Timestamp.fromMillis(Date.now() - STORY_TTL_MS);
+        const oldSnap = await getDocs(
+          query(collection(db, 'stories'), where('createdAt', '<', cutoffTs), limit(25))
+        );
+        if (!isMounted || oldSnap.empty) return;
+        const expiredDocs: UserStory[] = oldSnap.docs
+          .map((docSnap) => {
+            const d = docSnap.data();
+            return {
+              id: docSnap.id,
+              userId: d.userId || '',
+              userName: d.userName || d.user || 'Spiritual Soul',
+              mediaUrl: d.mediaUrl || '',
+              caption: d.caption || '',
+              createdAt: d.createdAt,
+              expiresAt: d.expiresAt,
+            };
+          })
+          .filter((st) => isStoryExpired(st));
+        if (expiredDocs.length > 0) {
+          await purgeExpiredStoryDocs(expiredDocs);
+        }
+      } catch {
+        // Ignore transient offline/permission issues during passive sweep
+      }
+    };
+    void sweepOlderExpiredStories();
+
+    // Pure in-memory tick (zero extra Firestore reads) so stories vanish right at 24h
+    const expiryTimer = window.setInterval(publishStories, 30_000);
+
     return () => {
       isMounted = false;
+      window.clearInterval(expiryTimer);
       if (unsubFirestore) unsubFirestore();
     };
   }, [authTrigger]);
@@ -1098,13 +1334,19 @@ export default function FeedView({
     }
   };
 
-  const handleToggleFollow = async (creatorId: string, creatorName: string, isScholar?: boolean) => {
+  const handleToggleFollow = async (creatorId: string, creatorName: string, _isScholar?: boolean) => {
     const activeUser = getActiveUser();
     if (!activeUser) return;
 
+    const targetKey = (creatorId || creatorName || '').trim();
+    if (!targetKey || targetKey === activeUser.uid || (!creatorId && creatorName === activeUser.displayName)) {
+      return;
+    }
+
     playHapticAudio('like');
-    const targetKey = creatorId || creatorName;
     const isCurrentlyFollowed = followedUserIds.has(creatorId) || followedUserIds.has(creatorName);
+    const followsMeAlready = followerUserIds.has(creatorId) || followerUserIds.has(creatorName);
+    const isMutualNow = !isCurrentlyFollowed && followsMeAlready;
 
     setFollowedUserIds(prev => {
       const next = new Set(prev);
@@ -1121,53 +1363,66 @@ export default function FeedView({
       return next;
     });
 
+    setMyFollowingList(prev => {
+      if (isCurrentlyFollowed) {
+        return prev.filter(p => p.id !== targetKey && p.name !== creatorName);
+      }
+      if (prev.some(p => p.id === targetKey)) return prev;
+      return [...prev, { id: targetKey, name: creatorName || 'Community Member' }].sort((a, b) => a.name.localeCompare(b.name));
+    });
+
     setFollowerCounts(prev => ({
       ...prev,
       [targetKey]: Math.max(0, (prev[targetKey] || 0) + (isCurrentlyFollowed ? -1 : 1))
     }));
+
+    const followDocId = `${activeUser.uid}_${targetKey.replace(/\s+/g, '_')}`;
+    const safeFollowDocId = `${activeUser.uid}_${targetKey.replace(/[^a-zA-Z0-9_-]/g, '_')}`;
 
     if (isCurrentlyFollowed) {
       setPublishSuccessMessage(`Unfollowed ${creatorName}.`);
       setTimeout(() => setPublishSuccessMessage(null), 3000);
 
       try {
-        const followDocId = `${activeUser.uid}_${(creatorId || creatorName).replace(/\s+/g, '_')}`;
-        await deleteDoc(doc(db, 'user_follows', followDocId)).catch(() => {});
-        await deleteDoc(doc(db, 'follows', followDocId)).catch(() => {});
+        const idsToDelete = followDocId === safeFollowDocId ? [followDocId] : [followDocId, safeFollowDocId];
+        await Promise.allSettled(
+          idsToDelete.flatMap((docId) => [
+            deleteDoc(doc(db, 'user_follows', docId)),
+            deleteDoc(doc(db, 'follows', docId)),
+          ])
+        );
       } catch (e) {
         console.warn("Unfollow write error:", e);
       }
     } else {
-      setPublishSuccessMessage(`✨ Now following ${creatorName}! You will receive alerts when they post new reflections.`);
+      setPublishSuccessMessage(
+        isMutualNow
+          ? `🤝 Mutual follow with ${creatorName}! You now receive alerts for each other’s reflections.`
+          : `✨ Now following ${creatorName}! You will receive alerts when they post new reflections.`
+      );
       setTimeout(() => setPublishSuccessMessage(null), 4500);
 
       try {
-        const followDocId = `${activeUser.uid}_${(creatorId || creatorName).replace(/\s+/g, '_')}`;
         const followData = {
           followerId: activeUser.uid,
           followerName: activeUser.displayName || 'Community Member',
-          followingId: creatorId || creatorName,
-          followingName: creatorName,
+          followingId: targetKey,
+          followingName: creatorName || 'Community Member',
           createdAt: serverTimestamp()
         };
-        
-        // Save in user_follows collection (and follows collection)
-        await setDoc(doc(db, 'user_follows', followDocId), followData).catch(() => {});
-        await setDoc(doc(db, 'follows', followDocId), followData).catch(() => {});
 
-        // Send follow notification to the creator
+        await Promise.allSettled([
+          setDoc(doc(db, 'user_follows', followDocId), followData),
+          setDoc(doc(db, 'follows', followDocId), followData),
+        ]);
+
         if (creatorId && creatorId !== activeUser.uid) {
-          await addDoc(collection(db, 'notifications'), {
-            type: 'feed_follow',
+          void notificationService.dispatchFollowNotification({
             recipientId: creatorId,
-            senderId: activeUser.uid,
-            senderName: activeUser.displayName || 'A community member',
-            title: `🌟 New Follower on NoorTalk`,
-            body: `${activeUser.displayName || 'A community member'} started following your reflections.`,
-            createdAt: serverTimestamp(),
-            read: false,
-            actionUrl: `/?tab=ummah&view=feed`
-          }).catch(() => {});
+            followerId: activeUser.uid,
+            followerName: activeUser.displayName || 'A community member',
+            isMutual: isMutualNow,
+          });
         }
       } catch (e) {
         console.warn("Follow write error:", e);
@@ -1248,21 +1503,15 @@ export default function FeedView({
     try {
       await updateDoc(postRef, updates);
 
-      // Notify post author when someone likes their post
+      // Notify post author (Firestore + lock-screen Web Push) when someone likes their post
       if (type === 'support' && currentVote !== 'support' && post.userId && post.userId !== userId) {
-        addDoc(collection(db, 'notifications'), {
-          type: 'post_like',
-          recipientId: post.userId,
-          senderId: userId,
-          senderName: activeUser.displayName || 'A community member',
-          title: `❤️ New like on your reflection`,
-          body: `${activeUser.displayName || 'A community member'} liked your reflection "${(post.content || post.caption || 'reflection').slice(0, 45)}..."`,
-          postId: postId,
-          text: `liked your reflection "${(post.content || post.caption || 'reflection').slice(0, 45)}..."`,
-          createdAt: serverTimestamp(),
-          read: false,
-          actionUrl: `/feed?post=${postId}#post-${postId}`
-        }).catch(() => {});
+        void notificationService.dispatchPostLikeNotification({
+          postCreatorId: post.userId,
+          likerId: userId,
+          likerName: activeUser.displayName || 'A community member',
+          postId,
+          snippet: post.content || post.caption || 'reflection',
+        });
       }
     } catch (e) {
       handleFirestoreError(e, OperationType.UPDATE, `posts/${postId}`);
@@ -1316,20 +1565,9 @@ export default function FeedView({
     setPublishSuccessMessage(`✨ Reflection published to ${payload.privacy === 'public' ? 'Global Ummah' : 'Friends Circle'}! (+50 Hasanat)`);
     setTimeout(() => setPublishSuccessMessage(null), 4500);
 
-    // Broadcast notification of the newly published story to all followers of this creator (excluding the author himself)
-    if (activeUser.uid) {
-      notificationService.notifyFollowersOfNewPost({
-        authorId: activeUser.uid,
-        authorName: activeUser.displayName || 'Community Member',
-        postId: optimisticPost.id,
-        content: payload.content,
-        category: payload.category
-      }).catch(() => {});
-    }
-
     try {
       if (auth.currentUser) {
-        await addDoc(collection(db, 'posts'), {
+        const createdRef = await addDoc(collection(db, 'posts'), {
           userId: activeUser.uid,
           user: activeUser.displayName,
           content: payload.content,
@@ -1348,6 +1586,17 @@ export default function FeedView({
           bgStyle: payload.bgStyle,
           poll: payload.poll || null
         });
+
+        // Broadcast notification using the real persisted Firestore post ID so followers deep-link cleanly
+        if (activeUser.uid && createdRef?.id) {
+          notificationService.notifyFollowersOfNewPost({
+            authorId: activeUser.uid,
+            authorName: activeUser.displayName || 'Community Member',
+            postId: createdRef.id,
+            content: payload.content,
+            category: payload.category
+          }).catch(() => {});
+        }
       }
     } catch (e) {
       handleFirestoreError(e, OperationType.CREATE, 'posts');
@@ -2334,28 +2583,34 @@ export default function FeedView({
               </div>
 
               {/* Action Button */}
-              {((selectedAuthorProfile.id && selectedAuthorProfile.id !== currentUser?.uid) || (!selectedAuthorProfile.id && selectedAuthorProfile.name !== currentUser?.displayName)) && (
-                <button
-                  onClick={() => handleToggleFollow(selectedAuthorProfile.id || selectedAuthorProfile.name, selectedAuthorProfile.name, selectedAuthorProfile.isScholar)}
-                  className={`w-full py-3.5 rounded-2xl text-xs font-black uppercase tracking-wider transition-all flex items-center justify-center gap-2 cursor-pointer shadow-lg ${
-                    followedUserIds.has(selectedAuthorProfile.id || '') || followedUserIds.has(selectedAuthorProfile.name)
-                      ? 'bg-noor-emerald/20 text-noor-emerald border border-noor-emerald/40 hover:bg-rose-500/20 hover:text-rose-300 hover:border-rose-500/30'
-                      : 'bg-noor-emerald text-slate-950 hover:bg-emerald-400 shadow-noor-emerald/20'
-                  }`}
-                >
-                  {followedUserIds.has(selectedAuthorProfile.id || '') || followedUserIds.has(selectedAuthorProfile.name) ? (
-                    <>
-                      <UserCheck size={16} className="text-noor-emerald" />
-                      <span>Following • Notifications On</span>
-                    </>
-                  ) : (
-                    <>
-                      <UserPlus size={16} />
-                      <span>Follow for New Post Alerts</span>
-                    </>
-                  )}
-                </button>
-              )}
+              {((selectedAuthorProfile.id && selectedAuthorProfile.id !== currentUser?.uid) || (!selectedAuthorProfile.id && selectedAuthorProfile.name !== currentUser?.displayName)) && (() => {
+                const isFollowingSelected = followedUserIds.has(selectedAuthorProfile.id || '') || followedUserIds.has(selectedAuthorProfile.name);
+                const followsMeSelected = isFollowedByUser(selectedAuthorProfile.id, selectedAuthorProfile.name);
+                return (
+                  <button
+                    onClick={() => handleToggleFollow(selectedAuthorProfile.id || selectedAuthorProfile.name, selectedAuthorProfile.name, selectedAuthorProfile.isScholar)}
+                    className={`w-full py-3.5 rounded-2xl text-xs font-black uppercase tracking-wider transition-all flex items-center justify-center gap-2 cursor-pointer shadow-lg ${
+                      isFollowingSelected
+                        ? 'bg-noor-emerald/20 text-noor-emerald border border-noor-emerald/40 hover:bg-rose-500/20 hover:text-rose-300 hover:border-rose-500/30'
+                        : followsMeSelected
+                        ? 'bg-amber-400 text-slate-950 hover:bg-amber-300 shadow-amber-400/20'
+                        : 'bg-noor-emerald text-slate-950 hover:bg-emerald-400 shadow-noor-emerald/20'
+                    }`}
+                  >
+                    {isFollowingSelected ? (
+                      <>
+                        <UserCheck size={16} className="text-noor-emerald" />
+                        <span>{followsMeSelected ? 'Mutual • Notifications On' : 'Following • Notifications On'}</span>
+                      </>
+                    ) : (
+                      <>
+                        <UserPlus size={16} />
+                        <span>{followsMeSelected ? 'Follow Back for Alerts' : 'Follow for New Post Alerts'}</span>
+                      </>
+                    )}
+                  </button>
+                );
+              })()}
 
               {/* Recent Reflections by this creator */}
               <div className="space-y-2 pt-2 border-t border-white/10">
@@ -2385,6 +2640,150 @@ export default function FeedView({
                   )}
                 </div>
               </div>
+            </motion.div>
+          </div>
+        )}
+      </AnimatePresence>
+
+      {/* Followers / Following / Mutual Connections Modal */}
+      <AnimatePresence>
+        {followCircleModalTab && (
+          <div
+            className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-black/70 backdrop-blur-sm"
+            onClick={() => setFollowCircleModalTab(null)}
+          >
+            <motion.div
+              initial={{ opacity: 0, scale: 0.95, y: 12 }}
+              animate={{ opacity: 1, scale: 1, y: 0 }}
+              exit={{ opacity: 0, scale: 0.95, y: 12 }}
+              onClick={(e) => e.stopPropagation()}
+              className="w-full max-w-md rounded-3xl bg-gradient-to-br from-brand-sidebar via-[#081b28] to-brand-depth border border-white/15 shadow-2xl p-5 space-y-4"
+            >
+              <div className="flex items-center justify-between">
+                <div>
+                  <h3 className="text-base font-black text-white">Your NoorTalk Circle</h3>
+                  <p className="text-[11px] text-slate-400">Follow each other for instant post & daily update alerts</p>
+                </div>
+                <button
+                  type="button"
+                  onClick={() => setFollowCircleModalTab(null)}
+                  aria-label="Close followers list"
+                  className="p-2 rounded-xl bg-white/5 text-slate-300 hover:text-white hover:bg-white/10 cursor-pointer"
+                >
+                  <X size={16} />
+                </button>
+              </div>
+
+              <div className="grid grid-cols-3 gap-1.5 p-1 rounded-2xl bg-white/5 border border-white/10">
+                {(
+                  [
+                    { id: 'followers', label: `Followers (${myFollowersList.length})` },
+                    { id: 'following', label: `Following (${myFollowingList.length})` },
+                    { id: 'mutual', label: `Mutual (${myMutualList.length})` },
+                  ] as const
+                ).map((tab) => (
+                  <button
+                    key={tab.id}
+                    type="button"
+                    onClick={() => setFollowCircleModalTab(tab.id)}
+                    className={`py-2 rounded-xl text-[11px] font-bold transition-all cursor-pointer ${
+                      followCircleModalTab === tab.id
+                        ? 'bg-noor-emerald text-slate-950 shadow'
+                        : 'text-slate-300 hover:text-white'
+                    }`}
+                  >
+                    {tab.label}
+                  </button>
+                ))}
+              </div>
+
+              {(() => {
+                const activeList =
+                  followCircleModalTab === 'followers'
+                    ? myFollowersList
+                    : followCircleModalTab === 'following'
+                    ? myFollowingList
+                    : myMutualList;
+
+                if (activeList.length === 0) {
+                  return (
+                    <div className="py-10 text-center space-y-1.5">
+                      <Users size={28} className="mx-auto text-slate-500" />
+                      <p className="text-sm font-semibold text-white">
+                        {followCircleModalTab === 'followers'
+                          ? 'No followers yet'
+                          : followCircleModalTab === 'following'
+                          ? 'Not following anyone yet'
+                          : 'No mutual connections yet'}
+                      </p>
+                      <p className="text-xs text-slate-400 max-w-xs mx-auto">
+                        {followCircleModalTab === 'followers'
+                          ? 'Share uplifting reflections so members can follow you for alerts.'
+                          : 'Tap Follow or Follow Back on NoorTalk posts to connect and get daily updates.'}
+                      </p>
+                    </div>
+                  );
+                }
+
+                return (
+                  <div className="max-h-80 overflow-y-auto divide-y divide-white/10 pr-1">
+                    {activeList.map((person) => {
+                      const iFollow = followedUserIds.has(person.id) || followedUserIds.has(person.name);
+                      const followsMe = isFollowedByUser(person.id, person.name);
+                      return (
+                        <div key={person.id} className="py-3 flex items-center justify-between gap-3">
+                          <button
+                            type="button"
+                            onClick={() => {
+                              setFollowCircleModalTab(null);
+                              setSelectedAuthorProfile({ id: person.id, name: person.name });
+                            }}
+                            className="flex items-center gap-3 min-w-0 text-left cursor-pointer group"
+                          >
+                            <div className="w-9 h-9 rounded-full bg-noor-emerald/20 border border-noor-emerald/30 flex items-center justify-center text-noor-emerald font-black text-xs shrink-0">
+                              {(person.name || 'U')[0].toUpperCase()}
+                            </div>
+                            <div className="min-w-0">
+                              <p className="text-sm font-bold text-white group-hover:text-noor-emerald truncate">
+                                {person.name}
+                              </p>
+                              <p className="text-[11px] text-slate-400">
+                                {iFollow && followsMe
+                                  ? 'Mutual · Daily alerts active'
+                                  : followsMe
+                                  ? 'Follows you'
+                                  : 'Following · Alerts on'}
+                              </p>
+                            </div>
+                          </button>
+
+                          <button
+                            type="button"
+                            onClick={() => handleToggleFollow(person.id, person.name)}
+                            className={`px-3 py-1.5 rounded-xl text-xs font-black transition-all flex items-center gap-1 shrink-0 cursor-pointer ${
+                              iFollow
+                                ? 'bg-noor-emerald/15 text-noor-emerald border border-noor-emerald/35 hover:bg-rose-500/20 hover:text-rose-300 hover:border-rose-500/30'
+                                : 'bg-amber-400 text-slate-950 hover:bg-amber-300'
+                            }`}
+                          >
+                            {iFollow ? (
+                              <>
+                                <UserCheck size={12} />
+                                <span>{followsMe ? 'Mutual' : 'Following'}</span>
+                              </>
+                            ) : (
+                              <>
+                                <UserPlus size={12} />
+                                <span>{followsMe ? 'Follow Back' : 'Follow'}</span>
+                              </>
+                            )}
+                          </button>
+                        </div>
+                      );
+                    })}
+                  </div>
+                );
+              })()}
             </motion.div>
           </div>
         )}
@@ -2444,10 +2843,23 @@ export default function FeedView({
               }`}
             >
               <span className="flex items-center gap-2">
-                <Rss size={15} className="text-purple-400" /> Following ({followedUserIds.size})
+                <Rss size={15} className="text-purple-400" /> Following ({myFollowingList.length})
               </span>
               <span className="text-purple-300 text-[10px] font-bold">
                 Alerts On
+              </span>
+            </button>
+
+            <button 
+              type="button"
+              onClick={() => setFollowCircleModalTab('followers')}
+              className="w-full text-left px-3 py-2.5 rounded-lg text-xs font-bold transition-all group flex items-center justify-between cursor-pointer text-slate-400 hover:text-white hover:bg-white/5"
+            >
+              <span className="flex items-center gap-2">
+                <UserCheck size={15} className="text-noor-emerald" /> Followers ({myFollowersList.length})
+              </span>
+              <span className="text-noor-emerald text-[10px] font-bold">
+                {myMutualList.length > 0 ? `${myMutualList.length} Mutual` : 'View'}
               </span>
             </button>
 
@@ -3079,10 +3491,17 @@ export default function FeedView({
                       : 'bg-white/5 text-slate-400 hover:text-white hover:bg-white/10 border border-white/5'
                   }`}
                 >
-                  {cat === 'All' ? '🌟 All Content' : cat === 'Following' ? `✨ Following (${followedUserIds.size})` : cat === 'How I Feel' ? '💖 How I Feel' : cat}
+                  {cat === 'All' ? '🌟 All Content' : cat === 'Following' ? `✨ Following (${myFollowingList.length})` : cat === 'How I Feel' ? '💖 How I Feel' : cat}
                 </button>
               );
             })}
+            <button
+              type="button"
+              onClick={() => setFollowCircleModalTab('followers')}
+              className="px-3.5 py-1.5 rounded-2xl text-xs font-bold transition-all shrink-0 cursor-pointer bg-noor-emerald/15 text-noor-emerald hover:bg-noor-emerald/25 border border-noor-emerald/30"
+            >
+              👥 Followers ({myFollowersList.length})
+            </button>
           </div>
         </div>
 
@@ -3221,6 +3640,7 @@ export default function FeedView({
                     );
                     const isFollowingAuthor =
                       followedUserIds.has(post.userId || '') || followedUserIds.has(post.user);
+                    const authorFollowsMe = isFollowedByUser(post.userId, post.user);
 
                     return (
                       <section
@@ -3305,7 +3725,9 @@ export default function FeedView({
                                         : 'text-amber-300 hover:text-white'
                                     }`}
                                   >
-                                    {isFollowingAuthor ? 'Following' : '• Follow'}
+                                    {isFollowingAuthor
+                                      ? (authorFollowsMe ? 'Mutual' : 'Following')
+                                      : (authorFollowsMe ? '• Follow Back' : '• Follow')}
                                   </button>
                                 )}
                               </div>
@@ -3707,26 +4129,34 @@ export default function FeedView({
                                   </div>
                                 </div>
                               </div>
-                              <button
-                                onClick={() => handleToggleFollow(sugg.id, sugg.name, sugg.isScholar)}
-                                className={`px-3 py-1.5 rounded-xl text-xs font-black transition-all cursor-pointer flex items-center gap-1 shrink-0 ${
-                                  followedUserIds.has(sugg.id) || followedUserIds.has(sugg.name)
-                                    ? 'bg-noor-emerald/20 text-noor-emerald border border-noor-emerald/30'
-                                    : 'bg-white/10 text-white hover:bg-noor-emerald hover:text-slate-950'
-                                }`}
-                              >
-                                {followedUserIds.has(sugg.id) || followedUserIds.has(sugg.name) ? (
-                                  <>
-                                    <UserCheck size={12} />
-                                    <span>Following</span>
-                                  </>
-                                ) : (
-                                  <>
-                                    <UserPlus size={12} />
-                                    <span>Follow</span>
-                                  </>
-                                )}
-                              </button>
+                              {(() => {
+                                const isFollowingSugg = followedUserIds.has(sugg.id) || followedUserIds.has(sugg.name);
+                                const suggFollowsMe = isFollowedByUser(sugg.id, sugg.name);
+                                return (
+                                  <button
+                                    onClick={() => handleToggleFollow(sugg.id, sugg.name, sugg.isScholar)}
+                                    className={`px-3 py-1.5 rounded-xl text-xs font-black transition-all cursor-pointer flex items-center gap-1 shrink-0 ${
+                                      isFollowingSugg
+                                        ? 'bg-noor-emerald/20 text-noor-emerald border border-noor-emerald/30'
+                                        : suggFollowsMe
+                                        ? 'bg-amber-400 text-slate-950 hover:bg-amber-300'
+                                        : 'bg-white/10 text-white hover:bg-noor-emerald hover:text-slate-950'
+                                    }`}
+                                  >
+                                    {isFollowingSugg ? (
+                                      <>
+                                        <UserCheck size={12} />
+                                        <span>{suggFollowsMe ? 'Mutual' : 'Following'}</span>
+                                      </>
+                                    ) : (
+                                      <>
+                                        <UserPlus size={12} />
+                                        <span>{suggFollowsMe ? 'Follow Back' : 'Follow'}</span>
+                                      </>
+                                    )}
+                                  </button>
+                                );
+                              })()}
                             </div>
                           ))
                         )}
@@ -3852,32 +4282,38 @@ export default function FeedView({
                                 {post.isVerified && <CheckCircle2 size={14} className="text-noor-emerald" />}
 
                                 {/* Follow / Following button in Stream Feed */}
-                                {((post.userId && post.userId !== currentUser?.uid) || (!post.userId && post.user !== currentUser?.displayName)) && (
-                                  <button
-                                    onClick={(e) => {
-                                      e.stopPropagation();
-                                      handleToggleFollow(post.userId || post.user, post.user, post.isScholar);
-                                    }}
-                                    className={`px-2.5 py-0.5 rounded-lg text-[9px] font-black transition-all flex items-center gap-1 cursor-pointer shrink-0 ${
-                                      followedUserIds.has(post.userId || '') || followedUserIds.has(post.user)
-                                        ? 'bg-noor-emerald/20 text-noor-emerald hover:bg-rose-500/20 hover:text-rose-300'
-                                        : 'bg-white/10 text-white hover:bg-noor-emerald hover:text-white'
-                                    }`}
-                                    title={followedUserIds.has(post.userId || '') || followedUserIds.has(post.user) ? 'Click to unfollow' : 'Follow to receive new post notifications'}
-                                  >
-                                    {followedUserIds.has(post.userId || '') || followedUserIds.has(post.user) ? (
-                                      <>
-                                        <UserCheck size={10} className="text-noor-emerald" />
-                                        <span>Following</span>
-                                      </>
-                                    ) : (
-                                      <>
-                                        <UserPlus size={10} />
-                                        <span>+ Follow</span>
-                                      </>
-                                    )}
-                                  </button>
-                                )}
+                                {((post.userId && post.userId !== currentUser?.uid) || (!post.userId && post.user !== currentUser?.displayName)) && (() => {
+                                  const isFollowingStream = followedUserIds.has(post.userId || '') || followedUserIds.has(post.user);
+                                  const streamFollowsMe = isFollowedByUser(post.userId, post.user);
+                                  return (
+                                    <button
+                                      onClick={(e) => {
+                                        e.stopPropagation();
+                                        handleToggleFollow(post.userId || post.user, post.user, post.isScholar);
+                                      }}
+                                      className={`px-2.5 py-0.5 rounded-lg text-[9px] font-black transition-all flex items-center gap-1 cursor-pointer shrink-0 ${
+                                        isFollowingStream
+                                          ? 'bg-noor-emerald/20 text-noor-emerald hover:bg-rose-500/20 hover:text-rose-300'
+                                          : streamFollowsMe
+                                          ? 'bg-amber-400 text-slate-950 hover:bg-amber-300'
+                                          : 'bg-white/10 text-white hover:bg-noor-emerald hover:text-white'
+                                      }`}
+                                      title={isFollowingStream ? 'Click to unfollow' : 'Follow to receive new post notifications'}
+                                    >
+                                      {isFollowingStream ? (
+                                        <>
+                                          <UserCheck size={10} className="text-noor-emerald" />
+                                          <span>{streamFollowsMe ? 'Mutual' : 'Following'}</span>
+                                        </>
+                                      ) : (
+                                        <>
+                                          <UserPlus size={10} />
+                                          <span>{streamFollowsMe ? 'Follow Back' : '+ Follow'}</span>
+                                        </>
+                                      )}
+                                    </button>
+                                  );
+                                })()}
                                 
                                 {/* Privacy label */}
                                 {post.privacy === 'friends' ? (
@@ -5044,6 +5480,7 @@ export default function FeedView({
                     <div className="divide-y divide-white/[0.06]">
                       {liveActiveCreators.map((creator) => {
                         const isFollowed = followedUserIds.has(creator.id) || followedUserIds.has(creator.name);
+                        const creatorFollowsMe = isFollowedByUser(creator.id, creator.name);
                         return (
                           <div 
                             key={creator.id} 
@@ -5074,11 +5511,13 @@ export default function FeedView({
                               className={`px-2 py-1 rounded-lg text-[9px] font-black transition-all cursor-pointer shrink-0 ${
                                 isFollowed
                                   ? 'text-noor-emerald'
+                                  : creatorFollowsMe
+                                  ? 'text-amber-300 hover:text-amber-200'
                                   : 'text-slate-300 hover:text-noor-emerald'
                               }`}
                               title={isFollowed ? 'Following • Click to unfollow' : 'Follow creator for post alerts'}
                             >
-                              {isFollowed ? 'Following' : '+ Follow'}
+                              {isFollowed ? (creatorFollowsMe ? 'Mutual' : 'Following') : (creatorFollowsMe ? 'Follow Back' : '+ Follow')}
                             </button>
                           </div>
                         );

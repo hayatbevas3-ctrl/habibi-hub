@@ -31,6 +31,8 @@ export interface DeepLinkEventDetail {
   target: DeepLinkTargetKind | string;
   postId?: string;
   expandComments?: boolean;
+  feedTab?: 'followers' | 'following' | 'mutual';
+  chatTab?: string;
   videoId?: string;
   mediaUrl?: string;
   productId?: string;
@@ -71,6 +73,7 @@ export interface ResolvedNotificationTarget {
   state?: Record<string, any>;
   eventDetail: DeepLinkEventDetail;
   triggerAdhan?: { prayerName: string; prayerTime?: string };
+  triggerTahajjud?: { timeStr?: string; label?: string; message?: string };
   claimPrayer?: string;
 }
 
@@ -156,16 +159,44 @@ function inferTargetFromMetadata(input: NotificationTargetInput): ResolvedNotifi
   const combined = `${input.title || ''} ${input.body || ''}`.trim();
   const type = (input.type || '').toLowerCase();
 
-  if (input.postId || type === 'feed') {
+  if (type === 'premium') {
+    return {
+      pathname: '/premium',
+      eventDetail: { target: 'premium' },
+    };
+  }
+
+  if (type === 'feed_follow' || type === 'feed_follow_back' || type === 'followers') {
+    return {
+      pathname: '/feed',
+      search: '?tab=followers',
+      state: { feedTab: 'followers' },
+      eventDetail: { target: 'feed', feedTab: 'followers' },
+    };
+  }
+
+  if (input.postId || type === 'feed' || type === 'noortalk' || type === 'feed_new_post') {
     const expand = Boolean(input.expandComments || /comment|reply|thread|reaction/i.test(combined));
+    const wantsFollowers = !input.postId && /follower|followed you|mutual follow/i.test(combined);
     const search = input.postId
       ? `?post=${encodeURIComponent(input.postId)}${expand ? '&expand=true' : ''}`
+      : wantsFollowers
+      ? '?tab=followers'
       : '';
     return {
       pathname: '/feed',
       search,
-      state: input.postId ? { focusPostId: input.postId, expandComments: expand } : undefined,
-      eventDetail: { target: 'feed', postId: input.postId, expandComments: expand },
+      state: input.postId
+        ? { focusPostId: input.postId, expandComments: expand }
+        : wantsFollowers
+        ? { feedTab: 'followers' }
+        : undefined,
+      eventDetail: {
+        target: 'feed',
+        postId: input.postId,
+        expandComments: expand,
+        ...(wantsFollowers ? { feedTab: 'followers' as const } : {}),
+      },
     };
   }
 
@@ -198,19 +229,23 @@ function inferTargetFromMetadata(input: NotificationTargetInput): ResolvedNotifi
     };
   }
 
-  if (type === 'ramadan' || /ramadan|suhoor|iftar|imsak|taraweeh|eid al-fitr/i.test(combined)) {
-    return {
-      pathname: '/ramadan',
-      eventDetail: { target: 'ramadan' },
-    };
-  }
-
-  if (type === 'whitedays' || /white day|ayyam al-beed|hijri calendar/i.test(combined)) {
+  if (
+    type === 'whitedays' ||
+    type === 'islamicdays' ||
+    /white day|ayyam al-beed|hijri calendar|ashura|tasu['’]?a|muharram|safar|rabi['’]?|jumada|rajab|isra|mi['’]?raj|sha['’]?ban|shawwal|dhu al-qi|dhu al-hijjah|arafah|tarwiyah|eid al-adha|tashreeq|islamic new year|special islamic/i.test(combined)
+  ) {
     return {
       pathname: '/resources',
       search: '?resId=calendar',
       state: { activeRes: 'calendar' },
       eventDetail: { target: 'resources', resId: 'calendar' },
+    };
+  }
+
+  if (type === 'ramadan' || /ramadan|suhoor|iftar|imsak|taraweeh|eid al-fitr/i.test(combined)) {
+    return {
+      pathname: '/ramadan',
+      eventDetail: { target: 'ramadan' },
     };
   }
 
@@ -301,6 +336,19 @@ function inferTargetFromMetadata(input: NotificationTargetInput): ResolvedNotifi
 
   if (/coin shop|noor coin/i.test(combined)) {
     return { pathname: '/coin-shop', eventDetail: { target: 'coin-shop' } };
+  }
+
+  if (type === 'chat_request' || type === 'friend_request' || /chat request|friend request|friendly request/i.test(combined)) {
+    return {
+      pathname: '/chat',
+      search: '?tab=requests',
+      state: { chatTab: 'requests' },
+      eventDetail: { target: 'chat', chatTab: 'requests' },
+    };
+  }
+
+  if (type === 'chat_request_accepted') {
+    return { pathname: '/chat', eventDetail: { target: 'chat', chatTab: 'messages' } };
   }
 
   if (/noortalk|ummah|reflection|story/i.test(combined) || type === 'community') {
@@ -446,6 +494,22 @@ export function resolveNotificationTarget(input: NotificationTargetInput | strin
     };
   }
 
+  const tahajjudParam = params.get('tahajjud');
+  if (tahajjudParam === 'ringing' || pathname === '/tahajjud') {
+    const tahajjudTime = timeParam || payload.prayerTime || undefined;
+    return {
+      pathname: '/resources',
+      search: '?resId=adhkar&category=sleep',
+      state: { activeRes: 'adhkar', category: 'sleep' },
+      triggerTahajjud: {
+        timeStr: tahajjudTime,
+        label: 'Last 1/3 of the Night Vigil',
+        message: payload.body || 'The gates of divine mercy are open. Answer the call to Qiyam.',
+      },
+      eventDetail: { target: 'resources', resId: 'adhkar', category: 'sleep' },
+    };
+  }
+
   const tabParam = (params.get('tab') || '').toLowerCase();
   const viewParam = (params.get('view') || '').toLowerCase();
   const postParam = params.get('post') || (fragment.startsWith('post-') ? fragment.slice(5) : '') || payload.postId || '';
@@ -462,19 +526,34 @@ export function resolveNotificationTarget(input: NotificationTargetInput | strin
     pathname === '/hub' ||
     !!postParam
   ) {
+    const feedTab =
+      tabParam === 'followers' || tabParam === 'following' || tabParam === 'mutual'
+        ? (tabParam as 'followers' | 'following' | 'mutual')
+        : undefined;
     const expand =
       params.get('expand') === 'true' ||
       Boolean(payload.expandComments) ||
       /comment|reply|thread|reaction/i.test(combinedText);
     const search = postParam
       ? `?post=${encodeURIComponent(postParam)}${expand ? '&expand=true' : ''}`
+      : feedTab
+      ? `?tab=${feedTab}`
       : '';
     return {
       pathname: '/feed',
       search,
       hash: postParam ? `#post-${postParam}` : undefined,
-      state: postParam ? { focusPostId: postParam, expandComments: expand } : undefined,
-      eventDetail: { target: 'feed', postId: postParam || undefined, expandComments: expand },
+      state: postParam
+        ? { focusPostId: postParam, expandComments: expand }
+        : feedTab
+        ? { feedTab }
+        : undefined,
+      eventDetail: {
+        target: 'feed',
+        postId: postParam || undefined,
+        expandComments: expand,
+        feedTab,
+      },
     };
   }
 
@@ -653,11 +732,16 @@ export function resolveNotificationTarget(input: NotificationTargetInput | strin
   // 9. Known direct routes
   if (KNOWN_ROUTES.has(pathname)) {
     const queryStr = params.toString() ? `?${params.toString()}` : '';
+    const chatTab = pathname === '/chat' ? (params.get('tab') || undefined) : undefined;
     return {
       pathname,
       search: queryStr,
       hash: fragment ? `#${fragment}` : undefined,
-      eventDetail: { target: pathname.slice(1) },
+      ...(chatTab ? { state: { chatTab } } : {}),
+      eventDetail: {
+        target: pathname.slice(1),
+        ...(chatTab ? { chatTab } : {}),
+      },
     };
   }
 
@@ -691,6 +775,14 @@ export function navigateToNotificationTarget(
           prayerTime: target.triggerAdhan.prayerTime || '',
           adhanId: localStorage.getItem('preferred-adhan-id') || 'makkah',
         },
+      })
+    );
+  }
+
+  if (target.triggerTahajjud) {
+    window.dispatchEvent(
+      new CustomEvent('trigger_tahajjud_alarm', {
+        detail: target.triggerTahajjud,
       })
     );
   }

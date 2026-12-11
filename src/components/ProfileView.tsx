@@ -651,7 +651,14 @@ export default function ProfileView({
           status: 'accepted',
           acceptedAt: serverTimestamp()
        });
-       notificationService.notify('Circle Expanded', `You are now connected with ${request.fromName}.`, 'community');
+       if (currentUser?.uid && request.fromId) {
+         void notificationService.dispatchChatRequestAcceptedNotification({
+           recipientId: request.fromId,
+           accepterId: currentUser.uid,
+           accepterName: currentUser.displayName || 'Sanctuary Member',
+         });
+       }
+       notificationService.notify('Circle Expanded', `You are now connected with ${request.fromName}.`, 'community', '/chat');
     } catch (error) {
        handleFirestoreError(error, OperationType.WRITE, `friend_requests/${request.id}`);
     }

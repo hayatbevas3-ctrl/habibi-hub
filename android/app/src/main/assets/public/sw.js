@@ -1,5 +1,5 @@
 // Cache Name for offline audio and prayer assets
-const CACHE_NAME = 'sanctuary-athan-v5';
+const CACHE_NAME = 'sanctuary-athan-v8';
 const APP_ICON = '/habibi-logo.png';
 const APP_BADGE = '/habibi-logo.png';
 const ADHAN_ASSETS = [
@@ -82,32 +82,100 @@ function getActionsForType(type) {
       { action: 'open_calendar', title: '📅 Islamic Calendar' }
     ];
   }
+  if (type === 'khatam' || type === 'khatam_video' || type === 'video') {
+    return [
+      { action: 'watch_khatam', title: '▶️ Watch Video' },
+      { action: 'open_khatam', title: '📚 Khatam Hub' }
+    ];
+  }
+  if (type === 'premium') {
+    return [
+      { action: 'open_premium', title: '👑 Renew / Upgrade' }
+    ];
+  }
+  if (type === 'chat_request' || type === 'friend_request') {
+    return [
+      { action: 'open_chat_requests', title: '🤝 View Requests' },
+      { action: 'open_chat', title: '💬 Open Chat' }
+    ];
+  }
+  if (type === 'chat' || type === 'chat_message' || type === 'chat_request_accepted') {
+    return [
+      { action: 'open_chat', title: '💬 Open Chat' }
+    ];
+  }
+  if (
+    type === 'noortalk' ||
+    type === 'feed' ||
+    type === 'feed_new_post' ||
+    type === 'feed_follow' ||
+    type === 'feed_follow_back' ||
+    type === 'feed_comment' ||
+    type === 'feed_reply' ||
+    type === 'post_like' ||
+    type === 'community'
+  ) {
+    return [
+      { action: 'open_noortalk', title: '✨ Open NoorTalk' },
+      { action: 'open_followers', title: '👥 Followers' }
+    ];
+  }
   return [];
 }
 
 function buildNotificationOptions(item, overrideBody, overrideTitle) {
   const type = item.type || 'system';
-  const prayerName = item.prayerName || item.prayer || 'Prayer';
+  const isPrayerType = type === 'athan' || type === 'prayer' || type === 'next_prayer';
+  const prayerName = item.prayerName || item.prayer || (isPrayerType ? 'Prayer' : '');
   const prayerTime = item.prayerTime || item.displayTime || '';
+  const imageUrl = item.thumbnailUrl || item.image || '';
+  const options = {
+    body: overrideBody || item.body || 'Reminder from Habibi Islamic Sanctuary',
+    icon: APP_ICON,
+    badge: APP_BADGE,
+    tag: item.tag || `${type}-${item.videoId || item.id || Date.now()}`,
+    vibrate: [500, 150, 500, 150, 450, 150],
+    requireInteraction:
+      type === 'athan' ||
+      type === 'tahajjud' ||
+      type === 'next_prayer' ||
+      type === 'adhkar' ||
+      type === 'ramadan' ||
+      type === 'khatam' ||
+      type === 'khatam_video' ||
+      type === 'video' ||
+      type === 'premium' ||
+      type === 'noortalk' ||
+      type === 'feed' ||
+      type === 'feed_new_post' ||
+      type === 'feed_follow' ||
+      type === 'feed_follow_back' ||
+      type === 'feed_comment' ||
+      type === 'feed_reply' ||
+      type === 'post_like' ||
+      type === 'community' ||
+      type === 'chat' ||
+      type === 'chat_message' ||
+      type === 'chat_request' ||
+      type === 'chat_request_accepted' ||
+      type === 'friend_request',
+    renotify: true,
+    silent: false,
+    data: {
+      actionUrl: item.actionUrl || '/#/prayers',
+      prayerName,
+      prayerTime,
+      videoId: item.videoId || '',
+      type
+    },
+    actions: getActionsForType(type)
+  };
+  if (imageUrl) {
+    options.image = imageUrl;
+  }
   return {
     title: overrideTitle || item.title || '🕌 Habibi Sanctuary',
-    options: {
-      body: overrideBody || item.body || 'Reminder from Habibi Islamic Sanctuary',
-      icon: APP_ICON,
-      badge: APP_BADGE,
-      tag: item.tag || `${type}-${item.id || Date.now()}`,
-      vibrate: [500, 150, 500, 150, 450, 150],
-      requireInteraction: type === 'athan' || type === 'tahajjud' || type === 'next_prayer' || type === 'adhkar' || type === 'ramadan',
-      renotify: true,
-      silent: false,
-      data: {
-        actionUrl: item.actionUrl || '/#/prayers',
-        prayerName,
-        prayerTime,
-        type
-      },
-      actions: getActionsForType(type)
-    }
+    options
   };
 }
 
@@ -380,6 +448,23 @@ self.addEventListener('message', (event) => {
     return;
   }
 
+  if (data.type === 'SCHEDULE_ISLAMIC_DAYS_NOTIFICATIONS') {
+    const schedule = data.schedule || [];
+    const dbItems = schedule.map((item) => ({
+      id: item.id || `islamicdays-${new Date(item.time).getTime()}`,
+      title: item.title || '☪️ Special Islamic Day Reminder',
+      body: item.body || 'Reminder for a blessed occasion in the Islamic calendar.',
+      time: item.time,
+      type: 'islamicdays',
+      actionUrl: item.actionUrl || '/#/resources?resId=calendar',
+      triggered: false
+    }));
+    replaceAlarmsByType('islamicdays', dbItems).then(() => {
+      scheduleInMemoryFallbackTimers(dbItems);
+    });
+    return;
+  }
+
   if (data.type === 'SCHEDULE_ADHKAR_NOTIFICATIONS') {
     const schedule = data.schedule || [];
     const dbItems = schedule.map((item) => ({
@@ -409,6 +494,57 @@ self.addEventListener('message', (event) => {
       triggered: false
     }));
     replaceAlarmsByType('ramadan', dbItems).then(() => {
+      scheduleInMemoryFallbackTimers(dbItems);
+    });
+    return;
+  }
+
+  if (data.type === 'SCHEDULE_KHATAM_NOTIFICATIONS') {
+    const schedule = data.schedule || [];
+    const dbItems = schedule.map((item) => ({
+      id: item.id || `khatam-daily-${new Date(item.time).getTime()}`,
+      title: item.title || '📖 Daily Khatam Journey',
+      body: item.body || 'Continue your Quran recitation and watch today’s Khatam Journey reflection.',
+      time: item.time,
+      type: 'khatam',
+      actionUrl: item.actionUrl || '/#/khatam',
+      triggered: false
+    }));
+    replaceAlarmsByType('khatam', dbItems).then(() => {
+      scheduleInMemoryFallbackTimers(dbItems);
+    });
+    return;
+  }
+
+  if (data.type === 'SCHEDULE_PREMIUM_NOTIFICATIONS') {
+    const schedule = data.schedule || [];
+    const dbItems = schedule.map((item) => ({
+      id: item.id || `premium-${new Date(item.time).getTime()}`,
+      title: item.title || '👑 Sanctuary Pass Reminder',
+      body: item.body || 'Activate or renew your Sanctuary Pass to unlock full Habibi Sanctuary features.',
+      time: item.time,
+      type: 'premium',
+      actionUrl: item.actionUrl || '/#/premium',
+      triggered: false
+    }));
+    replaceAlarmsByType('premium', dbItems).then(() => {
+      scheduleInMemoryFallbackTimers(dbItems);
+    });
+    return;
+  }
+
+  if (data.type === 'SCHEDULE_NOORTALK_NOTIFICATIONS') {
+    const schedule = data.schedule || [];
+    const dbItems = schedule.map((item) => ({
+      id: item.id || `noortalk-daily-${new Date(item.time).getTime()}`,
+      title: item.title || '✨ NoorTalk Daily Updates',
+      body: item.body || 'Check new reflections from the people you follow and connect with your followers.',
+      time: item.time,
+      type: 'feed',
+      actionUrl: item.actionUrl || '/#/feed',
+      triggered: false
+    }));
+    replaceAlarmsByType('feed', dbItems).then(() => {
       scheduleInMemoryFallbackTimers(dbItems);
     });
     return;
@@ -456,12 +592,16 @@ self.addEventListener('message', (event) => {
 // Push notification event for true locked-screen / closed-app cloud-triggered delivery
 self.addEventListener('push', (event) => {
   let data = {
-    title: '🕌 Sacred Call to Prayer',
-    body: 'Time for prayer. Come to prayer, come to success.',
-    type: 'prayer',
-    prayerName: 'Prayer',
+    title: '🕌 Habibi Sanctuary',
+    body: 'New update from Habibi Islamic Sanctuary.',
+    type: 'system',
+    prayerName: '',
     prayerTime: '',
-    actionUrl: '/#/prayers'
+    videoId: '',
+    thumbnailUrl: '',
+    image: '',
+    tag: '',
+    actionUrl: '/#/notifications'
   };
   try {
     if (event.data) {
@@ -473,17 +613,48 @@ self.addEventListener('push', (event) => {
     }
   }
 
-  const prayerName = data.prayerName || 'Prayer';
+  const notifType = data.type || 'system';
+  const isPrayerType = notifType === 'athan' || notifType === 'prayer' || notifType === 'next_prayer';
+  const isKhatamType = notifType === 'khatam' || notifType === 'khatam_video' || notifType === 'video';
+  const prayerName = data.prayerName || (isPrayerType ? 'Prayer' : '');
   const prayerTime = data.prayerTime || '';
-  const notifType = data.type || 'athan';
-  const actionUrl = data.actionUrl || (prayerName ? `/?athan=${encodeURIComponent(prayerName)}#/adhan` : '/#/prayers');
+  const videoId = data.videoId || '';
+  const postId = data.postId || '';
+  const imageUrl = data.thumbnailUrl || data.image || '';
+
+  const isPremiumType = notifType === 'premium';
+  const isFollowType = notifType === 'feed_follow' || notifType === 'feed_follow_back';
+  const isChatRequestType = notifType === 'chat_request' || notifType === 'friend_request';
+  const isChatType = notifType === 'chat' || notifType === 'chat_message' || notifType === 'chat_request_accepted';
+  const isNoorTalkType =
+    isFollowType ||
+    notifType === 'noortalk' ||
+    notifType === 'feed' ||
+    notifType === 'feed_new_post' ||
+    notifType === 'feed_comment' ||
+    notifType === 'feed_reply' ||
+    notifType === 'post_like';
+  const fallbackActionUrl = isKhatamType
+    ? (videoId ? `/#/khatam?video=${encodeURIComponent(videoId)}` : '/#/khatam')
+    : isPremiumType
+    ? '/#/premium'
+    : isChatRequestType
+    ? '/#/chat?tab=requests'
+    : isChatType
+    ? '/#/chat'
+    : isFollowType
+    ? '/#/feed?tab=followers'
+    : isNoorTalkType
+    ? (data.postId ? `/#/feed?post=${encodeURIComponent(data.postId)}` : '/#/feed')
+    : (prayerName ? `/?athan=${encodeURIComponent(prayerName)}#/adhan` : '/#/notifications');
+  const actionUrl = data.actionUrl || fallbackActionUrl;
 
   const options = {
     body: data.body,
     icon: APP_ICON,
     badge: APP_BADGE,
     vibrate: [500, 150, 500, 150, 450, 150, 200, 100, 170, 50, 450, 150, 200, 100, 170, 50],
-    tag: `${notifType}-${prayerName}-${Date.now()}`,
+    tag: data.tag || `${notifType}-${videoId || postId || prayerName || Date.now()}`,
     requireInteraction: true,
     renotify: true,
     silent: false,
@@ -491,10 +662,16 @@ self.addEventListener('push', (event) => {
       actionUrl,
       prayerName,
       prayerTime,
+      videoId,
+      postId,
       type: notifType
     },
     actions: getActionsForType(notifType === 'prayer' ? 'athan' : notifType)
   };
+
+  if (imageUrl) {
+    options.image = imageUrl;
+  }
 
   event.waitUntil(
     Promise.all([
@@ -502,7 +679,7 @@ self.addEventListener('push', (event) => {
       checkAndTriggerDueAlarms(),
       (notifType === 'athan' || notifType === 'prayer')
         ? notifyClientsAdhanAutoPlay({
-            prayerName,
+            prayerName: prayerName || 'Prayer',
             prayerTime,
             adhanUrl: data.adhanUrl,
             adhanId: data.adhanId
@@ -563,6 +740,20 @@ self.addEventListener('notificationclick', (event) => {
     targetPath = '/#/resources?resId=calendar';
   } else if (action === 'open_quran') {
     targetPath = '/#/resources?resId=quran';
+  } else if (action === 'watch_khatam') {
+    targetPath = data.videoId ? `/#/khatam?video=${encodeURIComponent(data.videoId)}` : (rawActionUrl || '/#/khatam');
+  } else if (action === 'open_khatam') {
+    targetPath = '/#/khatam';
+  } else if (action === 'open_premium') {
+    targetPath = '/#/premium';
+  } else if (action === 'open_noortalk') {
+    targetPath = data.postId ? `/#/feed?post=${encodeURIComponent(data.postId)}` : (rawActionUrl && rawActionUrl.includes('/feed') ? targetPath : '/#/feed');
+  } else if (action === 'open_followers') {
+    targetPath = '/#/feed?tab=followers';
+  } else if (action === 'open_chat_requests') {
+    targetPath = '/#/chat?tab=requests';
+  } else if (action === 'open_chat') {
+    targetPath = '/#/chat';
   }
 
   event.waitUntil(

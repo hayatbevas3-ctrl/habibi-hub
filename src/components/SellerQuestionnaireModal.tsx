@@ -63,6 +63,7 @@ export const DELIVERY_CHANNELS = [
 ] as const;
 
 export interface SellerProfile {
+  userId?: string;
   sellerId: string;
   sellerName?: string;
   storeName: string;
@@ -86,6 +87,35 @@ export interface SellerProfile {
   updatedAt?: string;
 }
 
+/**
+ * Produces a 19-key Firestore payload matching firestore.rules isValidSellerProfile:
+ * includes required userId, enforces storeName <= 160 and whatsappNumber <= 40,
+ * and stays strictly within the 20-key document cap.
+ */
+export function buildFirestoreSellerPayload(uid: string, profile: SellerProfile) {
+  return {
+    userId: uid,
+    sellerName: (profile.sellerName || 'Verified Seller').trim().slice(0, 120),
+    storeName: profile.storeName.trim().slice(0, 160),
+    primaryAisle: profile.primaryAisle,
+    whatsappNumber: profile.whatsappNumber.trim().slice(0, 40),
+    howOrdersMade: profile.howOrdersMade.trim(),
+    confirmationSla: profile.confirmationSla,
+    prepTime: profile.prepTime,
+    localDeliveryTime: profile.localDeliveryTime,
+    intlDeliveryTime: profile.intlDeliveryTime,
+    worldwideShipping: Boolean(profile.worldwideShipping),
+    countriesServed: Array.isArray(profile.countriesServed) ? profile.countriesServed : [],
+    dispatchCity: profile.dispatchCity.trim(),
+    dispatchCountry: profile.dispatchCountry.trim(),
+    partners: (profile.partners || '').trim(),
+    deliveryMethods: Array.isArray(profile.deliveryMethods) ? profile.deliveryMethods : [],
+    packagingPolicy: profile.packagingPolicy.trim(),
+    returnPolicy: profile.returnPolicy.trim(),
+    updatedAt: serverTimestamp()
+  };
+}
+
 interface SellerQuestionnaireModalProps {
   isOpen: boolean;
   onClose: () => void;
@@ -94,6 +124,8 @@ interface SellerQuestionnaireModalProps {
   isAdmin: boolean;
   existingProfile?: SellerProfile | null;
   onCompleted: (profile: SellerProfile) => void;
+  variant?: 'modal' | 'page';
+  cancelLabel?: string;
 }
 
 export function getLocalSellerProfile(uid?: string): SellerProfile | null {
@@ -113,7 +145,9 @@ export const SellerQuestionnaireModal: React.FC<SellerQuestionnaireModalProps> =
   isPremiumUser,
   isAdmin,
   existingProfile,
-  onCompleted
+  onCompleted,
+  variant = 'modal',
+  cancelLabel = 'Cancel'
 }) => {
   const [storeName, setStoreName] = useState('');
   const [primaryAisle, setPrimaryAisle] = useState<string>(SUPERMARKET_AISLES[0]);
@@ -250,11 +284,12 @@ export const SellerQuestionnaireModal: React.FC<SellerQuestionnaireModalProps> =
     const nowIso = new Date().toISOString();
 
     const profile: SellerProfile = {
+      userId: uid,
       sellerId: uid,
       sellerName: currentUser?.displayName || 'Verified Seller',
-      storeName: storeName.trim(),
+      storeName: storeName.trim().slice(0, 160),
       primaryAisle,
-      whatsappNumber: whatsappNumber.trim(),
+      whatsappNumber: whatsappNumber.trim().slice(0, 40),
       howOrdersMade: howOrdersMade.trim(),
       confirmationSla,
       prepTime,
@@ -296,12 +331,7 @@ export const SellerQuestionnaireModal: React.FC<SellerQuestionnaireModalProps> =
 
         await setDoc(
           doc(db, 'seller_profiles', auth.currentUser.uid),
-          {
-            ...profile,
-            sellerId: auth.currentUser.uid,
-            updatedAt: serverTimestamp()
-          },
-          { merge: true }
+          buildFirestoreSellerPayload(auth.currentUser.uid, profile)
         );
       }
 
@@ -318,51 +348,17 @@ export const SellerQuestionnaireModal: React.FC<SellerQuestionnaireModalProps> =
     }
   };
 
-  return (
-    <AnimatePresence>
-      <div className="fixed inset-0 z-[140] flex items-center justify-center p-3 sm:p-5">
-        <motion.div
-          initial={{ opacity: 0 }}
-          animate={{ opacity: 1 }}
-          exit={{ opacity: 0 }}
-          onClick={onClose}
-          className="absolute inset-0 bg-black/85 backdrop-blur-xl"
-        />
+  const isPage = variant === 'page';
 
-        <motion.div
-          initial={{ opacity: 0, scale: 0.96, y: 16 }}
-          animate={{ opacity: 1, scale: 1, y: 0 }}
-          exit={{ opacity: 0, scale: 0.96, y: 16 }}
-          className="relative w-full max-w-2xl bg-slate-950 border border-amber-500/35 rounded-3xl shadow-2xl overflow-hidden flex flex-col max-h-[92vh]"
-        >
-          {/* Header */}
-          <div className="px-6 py-5 border-b border-white/10 bg-gradient-to-r from-amber-500/10 via-slate-900 to-emerald-500/10 flex items-center justify-between gap-3 shrink-0">
-            <div className="flex items-center gap-3">
-              <div className="w-11 h-11 rounded-2xl bg-amber-400/15 border border-amber-400/30 text-amber-300 flex items-center justify-center shrink-0">
-                <Store size={20} />
-              </div>
-              <div>
-                <p className="text-[10px] font-black text-amber-400 uppercase tracking-widest flex items-center gap-1.5">
-                  <ShieldCheck size={12} /> Premium Supermarket Verification
-                </p>
-                <h3 className="text-base sm:text-lg font-black text-white">
-                  {existingProfile ? 'Update Store Fulfillment & Seller Profile' : 'Seller Onboarding Questionnaire'}
-                </h3>
-              </div>
-            </div>
-
-            <button
-              type="button"
-              onClick={onClose}
-              className="w-10 h-10 rounded-full bg-white/10 hover:bg-white/20 text-slate-300 hover:text-white flex items-center justify-center cursor-pointer transition-colors"
-              aria-label="Close seller questionnaire"
-            >
-              <X size={18} />
-            </button>
-          </div>
-
-          {/* Scrollable Form Body */}
-          <form onSubmit={handleSubmit} className="overflow-y-auto p-5 sm:p-7 space-y-6 no-scrollbar">
+  const formContent = (
+    <form
+      onSubmit={handleSubmit}
+      className={
+        isPage
+          ? 'p-5 sm:p-8 space-y-7'
+          : 'overflow-y-auto p-5 sm:p-7 space-y-6 no-scrollbar'
+      }
+    >
             <div className="p-3.5 rounded-2xl bg-emerald-500/10 border border-emerald-500/25 text-xs text-emerald-200 flex items-start gap-2.5">
               <ClipboardCheck size={16} className="text-emerald-400 shrink-0 mt-0.5" />
               <p className="leading-relaxed">
@@ -664,30 +660,84 @@ export const SellerQuestionnaireModal: React.FC<SellerQuestionnaireModalProps> =
             </div>
 
             {/* Submit Bar */}
-            <div className="pt-4 border-t border-white/10 flex flex-col sm:flex-row gap-3">
+            <div className="pt-5 border-t border-white/10 flex flex-col-reverse sm:flex-row gap-3">
               <button
                 type="button"
                 onClick={onClose}
-                className="sm:w-1/3 min-h-[46px] rounded-2xl bg-white/5 hover:bg-white/10 text-slate-300 font-bold text-xs uppercase tracking-wider cursor-pointer"
+                className="sm:w-44 min-h-[46px] px-4 rounded-xl bg-white/[0.06] hover:bg-white/12 border border-white/10 text-slate-200 font-semibold text-sm transition-colors cursor-pointer"
               >
-                Cancel
+                {cancelLabel}
               </button>
               <button
                 type="submit"
-                disabled={isSaving}
-                className="flex-1 min-h-[46px] rounded-2xl bg-gradient-to-r from-amber-400 to-orange-500 text-slate-950 font-black text-xs uppercase tracking-wider shadow-xl shadow-amber-500/20 hover:brightness-105 active:scale-[0.99] transition-all cursor-pointer flex items-center justify-center gap-2 disabled:opacity-50"
+                disabled={isSaving || (!isPremiumUser && !isAdmin)}
+                className="flex-1 min-h-[46px] px-5 rounded-xl bg-gradient-to-r from-amber-400 to-orange-500 text-slate-950 font-bold text-sm shadow-lg shadow-amber-500/20 hover:brightness-105 active:scale-[0.99] transition-all cursor-pointer flex items-center justify-center gap-2 disabled:opacity-50 disabled:cursor-not-allowed"
               >
-                <CheckCircle2 size={16} />
+                <CheckCircle2 size={17} />
                 <span>
                   {isSaving
-                    ? 'Saving Verified Seller Profile...'
+                    ? 'Saving seller profile...'
                     : existingProfile
-                      ? 'Save Seller Profile Updates'
-                      : 'Complete Verification & Open Seller Store'}
+                      ? 'Save store profile updates'
+                      : 'Complete verification & open store'}
                 </span>
               </button>
             </div>
           </form>
+  );
+
+  if (isPage) {
+    return (
+      <div className="w-full rounded-2xl bg-slate-900/75 border border-white/10 shadow-2xl overflow-hidden">
+        {formContent}
+      </div>
+    );
+  }
+
+  return (
+    <AnimatePresence>
+      <div className="fixed inset-0 z-[140] flex items-center justify-center p-3 sm:p-5">
+        <motion.div
+          initial={{ opacity: 0 }}
+          animate={{ opacity: 1 }}
+          exit={{ opacity: 0 }}
+          onClick={onClose}
+          className="absolute inset-0 bg-black/85 backdrop-blur-xl"
+        />
+
+        <motion.div
+          initial={{ opacity: 0, scale: 0.96, y: 16 }}
+          animate={{ opacity: 1, scale: 1, y: 0 }}
+          exit={{ opacity: 0, scale: 0.96, y: 16 }}
+          className="relative w-full max-w-2xl bg-slate-950 border border-amber-500/35 rounded-3xl shadow-2xl overflow-hidden flex flex-col max-h-[92vh]"
+        >
+          {/* Header */}
+          <div className="px-6 py-5 border-b border-white/10 bg-gradient-to-r from-amber-500/10 via-slate-900 to-emerald-500/10 flex items-center justify-between gap-3 shrink-0">
+            <div className="flex items-center gap-3">
+              <div className="w-11 h-11 rounded-2xl bg-amber-400/15 border border-amber-400/30 text-amber-300 flex items-center justify-center shrink-0">
+                <Store size={20} />
+              </div>
+              <div>
+                <p className="text-xs font-semibold text-amber-400 flex items-center gap-1.5">
+                  <ShieldCheck size={13} /> Verified Store Setup
+                </p>
+                <h3 className="text-base sm:text-lg font-bold text-white">
+                  {existingProfile ? 'Update Store & Fulfillment Profile' : 'Seller Onboarding'}
+                </h3>
+              </div>
+            </div>
+
+            <button
+              type="button"
+              onClick={onClose}
+              className="w-10 h-10 rounded-xl bg-white/10 hover:bg-white/20 text-slate-300 hover:text-white flex items-center justify-center cursor-pointer transition-colors"
+              aria-label="Close seller questionnaire"
+            >
+              <X size={18} />
+            </button>
+          </div>
+
+          {formContent}
         </motion.div>
       </div>
     </AnimatePresence>

@@ -11,6 +11,30 @@ export interface TahajjudTiming {
 
 export interface WhiteDayInfo {
   hijriDay: number;
+  hijriMonthIdx: number;
+  hijriMonthName: string;
+  hijriYear: number;
+  gregorianDate: Date;
+  dateStr: string;
+  isToday: boolean;
+  isTomorrow: boolean;
+  daysRemaining: number;
+}
+
+export interface SpecialIslamicDayDef {
+  id: string;
+  hijriMonthIdx: number; // 0 = Muharram .. 11 = Dhu al-Hijjah
+  hijriDay: number;
+  title: string;
+  eveTitle: string;
+  eveBody: string;
+  morningBody: string;
+  isSacredMonth?: boolean;
+  isFastingRecommended?: boolean;
+  suhoorBody?: string;
+}
+
+export interface UpcomingSpecialIslamicDay extends SpecialIslamicDayDef {
   hijriMonthName: string;
   hijriYear: number;
   gregorianDate: Date;
@@ -282,18 +306,368 @@ export const HIJRI_MONTH_NAMES = [
   'Ramadan', 'Shawwal', "Dhu al-Qi'dah", 'Dhu al-Hijjah'
 ];
 
+export const ISLAMIC_MONTHLY_SPECIAL_DAYS: SpecialIslamicDayDef[] = [
+  // 0. Muharram (Sacred)
+  {
+    id: 'muharram-1',
+    hijriMonthIdx: 0,
+    hijriDay: 1,
+    title: 'Islamic New Year (1st Muharram)',
+    eveTitle: 'Islamic New Year Begins Tonight',
+    eveBody: 'The sacred month of Muharram begins at sunset. Renew your intentions and welcome a blessed Hijri year.',
+    morningBody: "Ras al-Sanah al-Hijriyyah Mubarak! May Allah fill this sacred month of Muharram and the new year with mercy, peace, and barakah.",
+    isSacredMonth: true,
+  },
+  {
+    id: 'muharram-9',
+    hijriMonthIdx: 0,
+    hijriDay: 9,
+    title: "Day of Tasu'a (9th Muharram)",
+    eveTitle: "Tomorrow Is the Day of Tasu'a",
+    eveBody: "Make your intention tonight to fast tomorrow (9th Muharram) alongside the Day of Ashura following the Sunnah.",
+    morningBody: "Today is Tasu'a (9th Muharram). Prepare your heart with dhikr, charity, and gratitude ahead of Ashura tomorrow.",
+    isSacredMonth: true,
+    isFastingRecommended: true,
+    suhoorBody: "Suhoor Mubarak! Today is the 9th of Muharram (Tasu'a). Fasting it with Ashura follows the noble Sunnah of the Prophet.",
+  },
+  {
+    id: 'muharram-10',
+    hijriMonthIdx: 0,
+    hijriDay: 10,
+    title: 'Day of Ashura (10th Muharram)',
+    eveTitle: 'Tomorrow Is the Day of Ashura',
+    eveBody: 'Fasting Ashura expiates the minor sins of the past year. Set your intention and Suhoor alarm for tomorrow.',
+    morningBody: 'Today is the blessed Day of Ashura (10th Muharram). Increase in du’a, istighfar, and kindness to your family.',
+    isSacredMonth: true,
+    isFastingRecommended: true,
+    suhoorBody: 'Suhoor Mubarak! Today is Ashura (10th Muharram)—a greatly rewarded Sunnah fast that expiates the past year.',
+  },
+  // 1. Safar
+  {
+    id: 'safar-1',
+    hijriMonthIdx: 1,
+    hijriDay: 1,
+    title: 'New Crescent of Safar (1st Safar)',
+    eveTitle: 'The Month of Safar Begins Tonight',
+    eveBody: 'Welcome the new lunar month of Safar with trust in Allah, gratitude, and renewed consistency in worship.',
+    morningBody: '1st Safar Mubarak. Every day belongs to Allah—seek safety, ease, and barakah throughout this month.',
+  },
+  // 2. Rabi' al-Awwal
+  {
+    id: 'rabi1-1',
+    hijriMonthIdx: 2,
+    hijriDay: 1,
+    title: "New Crescent of Rabi' al-Awwal (1st Rabi' al-Awwal)",
+    eveTitle: "Rabi' al-Awwal Begins Tonight",
+    eveBody: "Welcome Rabi' al-Awwal by sending abundant salawat upon Prophet Muhammad (peace be upon him).",
+    morningBody: "1st Rabi' al-Awwal Mubarak. Spend time this month reflecting on the Seerah and living the mercy of the Sunnah.",
+  },
+  {
+    id: 'rabi1-12',
+    hijriMonthIdx: 2,
+    hijriDay: 12,
+    title: "12th Rabi' al-Awwal · Seerah & Salawat",
+    eveTitle: "Eve of 12th Rabi' al-Awwal",
+    eveBody: "Send abundant blessings upon Prophet Muhammad (peace be upon him) and reflect on his compassion, honesty, and character.",
+    morningBody: "12th Rabi' al-Awwal: Pause to read from the Seerah, revive a gentle Sunnah, and send plentiful salawat today.",
+  },
+  // 3. Rabi' al-Thani
+  {
+    id: 'rabi2-1',
+    hijriMonthIdx: 3,
+    hijriDay: 1,
+    title: "New Crescent of Rabi' al-Thani (1st Rabi' al-Thani)",
+    eveTitle: "Rabi' al-Thani Begins Tonight",
+    eveBody: "A fresh Hijri month begins at sunset. Ask Allah for steadfastness in prayer, Quran, and remembrance.",
+    morningBody: "1st Rabi' al-Thani Mubarak. Open this month with a sincere du’a, Quran recitation, and quiet charity.",
+  },
+  // 4. Jumada al-Ula
+  {
+    id: 'jumada1-1',
+    hijriMonthIdx: 4,
+    hijriDay: 1,
+    title: 'New Crescent of Jumada al-Ula (1st Jumada al-Ula)',
+    eveTitle: 'Jumada al-Ula Begins Tonight',
+    eveBody: 'The crescent of Jumada al-Ula rises. Refresh your spiritual goals for the month ahead.',
+    morningBody: '1st Jumada al-Ula Mubarak. Remember the Sunnah White Days fasts coming later this month (13th–15th).',
+  },
+  // 5. Jumada al-Akhirah
+  {
+    id: 'jumada2-1',
+    hijriMonthIdx: 5,
+    hijriDay: 1,
+    title: 'New Crescent of Jumada al-Akhirah (1st Jumada al-Akhirah)',
+    eveTitle: 'Jumada al-Akhirah Begins Tonight',
+    eveBody: 'With Jumada al-Akhirah beginning, the sacred month of Rajab and the road to Ramadan draw near.',
+    morningBody: '1st Jumada al-Akhirah Mubarak. Build gentle habits of fasting, night prayer, and daily Quran.',
+  },
+  // 6. Rajab (Sacred)
+  {
+    id: 'rajab-1',
+    hijriMonthIdx: 6,
+    hijriDay: 1,
+    title: 'Start of Sacred Month of Rajab (1st Rajab)',
+    eveTitle: 'The Sacred Month of Rajab Begins Tonight',
+    eveBody: 'Rajab is one of the four sacred months. Honor it by guarding your heart, avoiding harm, and increasing good deeds.',
+    morningBody: '1st Rajab Mubarak! O Allah, bless us in Rajab and Sha’ban and allow us to reach Ramadan in peace and faith.',
+    isSacredMonth: true,
+  },
+  {
+    id: 'rajab-27',
+    hijriMonthIdx: 6,
+    hijriDay: 27,
+    title: "Al-Isra' wal-Mi'raj Commemoration (27th Rajab)",
+    eveTitle: "Night of 27th Rajab · Isra' & Mi'raj Reflection",
+    eveBody: 'Reflect on the miraculous Night Journey and the gift of the five daily prayers bestowed upon this Ummah.',
+    morningBody: "27th Rajab: Renew your care for the five daily prayers—the believer's direct meeting with Allah each day.",
+    isSacredMonth: true,
+  },
+  // 7. Sha'ban
+  {
+    id: 'shaban-1',
+    hijriMonthIdx: 7,
+    hijriDay: 1,
+    title: "Start of Sha'ban (1st Sha'ban)",
+    eveTitle: "The Month of Sha'ban Begins Tonight",
+    eveBody: "Ramadan is just one lunar month away. Sha'ban is a treasured month for voluntary fasting, Quran, and seeking forgiveness.",
+    morningBody: "1st Sha'ban Mubarak! Complete any missed fasts, soften your heart, and prepare joyfully for Ramadan.",
+  },
+  {
+    id: 'shaban-15',
+    hijriMonthIdx: 7,
+    hijriDay: 15,
+    title: "Mid-Sha'ban Reflection (15th Sha'ban)",
+    eveTitle: "Night of Mid-Sha'ban (15th Sha'ban)",
+    eveBody: 'Clear your heart of grudges, forgive others for the sake of Allah, and turn to Him in sincere istighfar and du’a.',
+    morningBody: "15th Sha'ban (also the 3rd White Day): Half a month until Ramadan. Keep your heart light with forgiveness and dhikr.",
+  },
+  // 8. Ramadan
+  {
+    id: 'ramadan-1',
+    hijriMonthIdx: 8,
+    hijriDay: 1,
+    title: 'Ramadan Mubarak (1st Ramadan)',
+    eveTitle: 'The Blessed Month of Ramadan Begins Tonight',
+    eveBody: 'The gates of mercy open at sunset. Set your Niyyah for fasting, prepare for Suhoor, and welcome Taraweeh.',
+    morningBody: 'Ramadan Mubarak! May Allah accept your fasts, prayers, Quran recitation, and every whispered du’a.',
+  },
+  {
+    id: 'ramadan-17',
+    hijriMonthIdx: 8,
+    hijriDay: 17,
+    title: '17th Ramadan · Reflection on Badr & Reliance',
+    eveTitle: 'Eve of 17th Ramadan',
+    eveBody: 'Remember the steadfastness and heartfelt du’a of the companions on the 17th of Ramadan.',
+    morningBody: '17th Ramadan: Place complete trust in Allah’s help and strengthen your energy as the Last Ten Nights approach.',
+  },
+  {
+    id: 'ramadan-21',
+    hijriMonthIdx: 8,
+    hijriDay: 21,
+    title: '21st Ramadan · First Odd Night (Laylatul Qadr)',
+    eveTitle: 'Tonight Is the 21st Night of Ramadan',
+    eveBody: 'The Last Ten Nights begin tonight. Seek Laylatul Qadr with Qiyam, Quran, charity, and sincere du’a for pardon.',
+    morningBody: '21st Ramadan: Stay gentle and rested today so your heart is awake for worship during these blessed last nights.',
+  },
+  {
+    id: 'ramadan-23',
+    hijriMonthIdx: 8,
+    hijriDay: 23,
+    title: '23rd Ramadan · Odd Night (Seek Laylatul Qadr)',
+    eveTitle: 'Tonight Is the 23rd Night of Ramadan',
+    eveBody: 'An odd night of the Last Ten Nights—better than a thousand months if it is Laylatul Qadr. Recite Allahumma innaka afuwwun.',
+    morningBody: '23rd Ramadan: Keep dhikr close on your tongue and renew your intentions for tonight’s prayers.',
+  },
+  {
+    id: 'ramadan-25',
+    hijriMonthIdx: 8,
+    hijriDay: 25,
+    title: '25th Ramadan · Odd Night (Seek Laylatul Qadr)',
+    eveTitle: 'Tonight Is the 25th Night of Ramadan',
+    eveBody: 'Pause the noise tonight and seek Laylatul Qadr through heartfelt prayer, Quran, and quiet sadaqah.',
+    morningBody: '25th Ramadan: Remember to plan your Zakat al-Fitr and hold onto gratitude in the closing days of Ramadan.',
+  },
+  {
+    id: 'ramadan-27',
+    hijriMonthIdx: 8,
+    hijriDay: 27,
+    title: '27th Ramadan · Odd Night (Seek Laylatul Qadr)',
+    eveTitle: 'Tonight Is the 27th Night of Ramadan',
+    eveBody: 'One of the most hoped-for nights for Laylatul Qadr. Dedicate quiet time to prayer, Quran, charity, and forgiveness.',
+    morningBody: '27th Ramadan: Continue your steadfastness—the final nights of Ramadan are precious until the last sunset.',
+  },
+  {
+    id: 'ramadan-29',
+    hijriMonthIdx: 8,
+    hijriDay: 29,
+    title: '29th Ramadan · Final Odd Night of Ramadan',
+    eveTitle: 'Tonight Is the 29th Night of Ramadan',
+    eveBody: 'The last odd night of Ramadan—ask Allah to accept the entire month and write you among the forgiven.',
+    morningBody: '29th Ramadan: Ensure Zakat al-Fitr is fulfilled before Eid prayer and prepare to watch for the Shawwal crescent.',
+  },
+  // 9. Shawwal
+  {
+    id: 'shawwal-1',
+    hijriMonthIdx: 9,
+    hijriDay: 1,
+    title: 'Eid al-Fitr Mubarak (1st Shawwal)',
+    eveTitle: 'Eid al-Fitr Eve · Takbeerat Begin',
+    eveBody: 'Taqabbal Allahu minna wa minkum! Confirm Zakat al-Fitr and prepare joyfully for tomorrow’s Eid prayer.',
+    morningBody: 'Eid al-Fitr Mubarak! Fasting is prohibited today—eat an odd number of dates before prayer and celebrate in gratitude.',
+  },
+  {
+    id: 'shawwal-2',
+    hijriMonthIdx: 9,
+    hijriDay: 2,
+    title: '6 Sunnah Fasts of Shawwal Open (2nd Shawwal)',
+    eveTitle: 'Six Fasts of Shawwal Begin Tomorrow',
+    eveBody: 'Whoever fasts Ramadan and follows it with six days of Shawwal is rewarded as if they fasted the entire year.',
+    morningBody: 'The Shawwal fasting window is now open! You may fast any 6 days this month, consecutively or spaced apart.',
+    isFastingRecommended: true,
+    suhoorBody: 'Suhoor Mubarak! Begin your 6 Sunnah fasts of Shawwal today—paired with Ramadan, it carries the reward of fasting a full year.',
+  },
+  // 10. Dhu al-Qi'dah (Sacred)
+  {
+    id: 'dhulqadah-1',
+    hijriMonthIdx: 10,
+    hijriDay: 1,
+    title: "Start of Sacred Month of Dhu al-Qi'dah (1st Dhu al-Qi'dah)",
+    eveTitle: "The Sacred Month of Dhu al-Qi'dah Begins Tonight",
+    eveBody: "Dhu al-Qi'dah opens three consecutive sacred months. Honor it with extra patience, prayer, and charity.",
+    morningBody: "1st Dhu al-Qi'dah Mubarak! Prepare your heart gently—the blessed Ten Days of Dhu al-Hijjah are one month away.",
+    isSacredMonth: true,
+  },
+  // 11. Dhu al-Hijjah (Sacred)
+  {
+    id: 'dhulhijjah-1',
+    hijriMonthIdx: 11,
+    hijriDay: 1,
+    title: 'First 10 Days of Dhu al-Hijjah Begin (1st Dhu al-Hijjah)',
+    eveTitle: 'The Best 10 Days of the Year Begin Tonight',
+    eveBody: 'No righteous deeds are more beloved to Allah than those done in the first ten days of Dhu al-Hijjah. Increase in Takbeer, Tahleel, and fasting.',
+    morningBody: '1st Dhu al-Hijjah Mubarak! Fill these ten sacred days with dhikr, Quran, charity, and sincere repentance.',
+    isSacredMonth: true,
+    isFastingRecommended: true,
+    suhoorBody: 'Suhoor Mubarak! The best 10 days of the year begin today (1st Dhu al-Hijjah). Fasting them carries immense reward.',
+  },
+  {
+    id: 'dhulhijjah-8',
+    hijriMonthIdx: 11,
+    hijriDay: 8,
+    title: 'Day of Tarwiyah (8th Dhu al-Hijjah)',
+    eveTitle: 'Tomorrow Is the Day of Tarwiyah',
+    eveBody: 'Hajj begins tomorrow. Make intention to fast Tarwiyah and increase in Takbeer ahead of the Day of Arafah.',
+    morningBody: '8th Dhu al-Hijjah (Day of Tarwiyah): Pray for the pilgrims heading to Mina and prepare your du’a list for Arafah tomorrow.',
+    isSacredMonth: true,
+    isFastingRecommended: true,
+    suhoorBody: 'Suhoor Mubarak! Today is the Day of Tarwiyah (8th Dhu al-Hijjah), one day before the blessed Day of Arafah.',
+  },
+  {
+    id: 'dhulhijjah-9',
+    hijriMonthIdx: 11,
+    hijriDay: 9,
+    title: 'Day of Arafah (9th Dhu al-Hijjah)',
+    eveTitle: 'Tomorrow Is the Blessed Day of Arafah',
+    eveBody: 'For non-pilgrims, fasting the Day of Arafah expiates the minor sins of the past year and the coming year. Prepare your du’a list tonight.',
+    morningBody: 'Day of Arafah Mubarak! The best du’a is the du’a of Arafah—keep your tongue busy with La ilaha illallah, Takbeer, and heartfelt prayers.',
+    isSacredMonth: true,
+    isFastingRecommended: true,
+    suhoorBody: 'Suhoor Mubarak! Today is the Day of Arafah (9th Dhu al-Hijjah)—fasting it expiates two years of minor sins (for non-pilgrims).',
+  },
+  {
+    id: 'dhulhijjah-10',
+    hijriMonthIdx: 11,
+    hijriDay: 10,
+    title: 'Eid al-Adha Mubarak (10th Dhu al-Hijjah)',
+    eveTitle: 'Eid al-Adha Eve · Increase in Takbeer',
+    eveBody: 'Tomorrow is Eid al-Adha, the Day of Sacrifice. Continue reciting Takbeerat and prepare for Eid prayer.',
+    morningBody: 'Eid al-Adha Mubarak! Taqabbal Allahu minna wa minkum. Fasting is prohibited today—share joy, prayers, and charity.',
+    isSacredMonth: true,
+  },
+  {
+    id: 'dhulhijjah-11',
+    hijriMonthIdx: 11,
+    hijriDay: 11,
+    title: '1st Day of Tashreeq (11th Dhu al-Hijjah)',
+    eveTitle: 'Days of Tashreeq Continue Tomorrow',
+    eveBody: 'Remember to continue reciting the Takbeer after every obligatory prayer during the Days of Tashreeq.',
+    morningBody: '11th Dhu al-Hijjah (Day of Tashreeq): Days of eating, drinking, and remembering Allah—fasting is prohibited today.',
+    isSacredMonth: true,
+  },
+  {
+    id: 'dhulhijjah-12',
+    hijriMonthIdx: 11,
+    hijriDay: 12,
+    title: '2nd Day of Tashreeq (12th Dhu al-Hijjah)',
+    eveTitle: '2nd Day of Tashreeq Tomorrow',
+    eveBody: 'Keep the spirit of gratitude and Takbeer alive after each obligatory prayer.',
+    morningBody: '12th Dhu al-Hijjah (Day of Tashreeq): Continue dhikr and Takbeer in gratitude—fasting is prohibited today.',
+    isSacredMonth: true,
+  },
+  {
+    id: 'dhulhijjah-13',
+    hijriMonthIdx: 11,
+    hijriDay: 13,
+    title: '3rd Day of Tashreeq (13th Dhu al-Hijjah)',
+    eveTitle: 'Final Day of Tashreeq Tomorrow',
+    eveBody: 'Tomorrow is the 13th of Dhu al-Hijjah (final Day of Tashreeq). Fasting is prohibited tomorrow; White Days fasting begins on the 14th.',
+    morningBody: '13th Dhu al-Hijjah (Final Day of Tashreeq): Recite Takbeer until Asr. Note: fasting is prohibited today and resumes tomorrow (14th).',
+    isSacredMonth: true,
+  },
+];
+
 /**
- * Calculates upcoming White Days (13th, 14th, 15th of the Hijri month)
+ * Returns upcoming special days across the next `monthsAhead` Hijri months (sorted chronologically).
+ */
+export function getUpcomingSpecialIslamicDays(monthsAhead = 4): UpcomingSpecialIslamicDay[] {
+  const today = moment().startOf('day');
+  const results: UpcomingSpecialIslamicDay[] = [];
+  const baseMonth = moment().iDate(1).startOf('day');
+
+  for (let offset = 0; offset < Math.max(1, monthsAhead); offset++) {
+    const monthCursor = baseMonth.clone().add(offset, 'iMonth');
+    const hMonthIdx = monthCursor.iMonth();
+    const hYear = monthCursor.iYear();
+    const hMonthName = HIJRI_MONTH_NAMES[hMonthIdx] || 'Islamic Month';
+
+    const defs = ISLAMIC_MONTHLY_SPECIAL_DAYS.filter((d) => d.hijriMonthIdx === hMonthIdx);
+    for (const def of defs) {
+      const m = moment().iYear(hYear).iMonth(hMonthIdx).iDate(def.hijriDay).startOf('day');
+      if (m.iMonth() !== hMonthIdx || m.iDate() !== def.hijriDay) continue;
+      const daysRemaining = m.diff(today, 'days');
+      if (daysRemaining < 0) continue;
+
+      results.push({
+        ...def,
+        hijriMonthName: hMonthName,
+        hijriYear: hYear,
+        gregorianDate: m.toDate(),
+        dateStr: m.clone().locale('en').format('ddd, MMM D, YYYY'),
+        isToday: daysRemaining === 0,
+        isTomorrow: daysRemaining === 1,
+        daysRemaining,
+      });
+    }
+  }
+
+  results.sort((a, b) => a.gregorianDate.getTime() - b.gregorianDate.getTime());
+  return results;
+}
+
+/**
+ * Calculates upcoming White Days (13th, 14th, 15th of the Hijri month) across 3 upcoming Hijri months.
  */
 export function getUpcomingWhiteDays(): {
   currentMonthDays: WhiteDayInfo[];
   nextMonthDays: WhiteDayInfo[];
+  followingMonthDays: WhiteDayInfo[];
   nextUpcomingDay: WhiteDayInfo | null;
   currentHijriDay: number;
   currentHijriMonthName: string;
   isWithin3DaysOrActive: boolean;
 } {
   const now = moment();
+  const baseMonth = moment().iDate(1).startOf('day');
   const currentHijriDay = now.iDate();
   const currentHijriMonthIdx = now.iMonth(); // 0 to 11
   const currentHijriYear = now.iYear();
@@ -307,34 +681,33 @@ export function getUpcomingWhiteDays(): {
 
     return {
       hijriDay: hDay,
+      hijriMonthIdx: hMonthIdx,
       hijriMonthName: HIJRI_MONTH_NAMES[hMonthIdx],
       hijriYear: hYear,
       gregorianDate: gregDate,
-      dateStr: m.format('ddd, MMM D, YYYY'),
+      dateStr: m.clone().locale('en').format('ddd, MMM D, YYYY'),
       isToday: daysRemaining === 0,
       isTomorrow: daysRemaining === 1,
       daysRemaining
     };
   };
 
-  // Days for current Hijri Month
-  const currentMonthDays: WhiteDayInfo[] = [13, 14, 15].map((hDay) => {
-    const m = moment().iYear(currentHijriYear).iMonth(currentHijriMonthIdx).iDate(hDay);
-    return formatDayInfo(m, hDay, currentHijriMonthIdx, currentHijriYear);
-  });
+  const buildMonthDays = (offset: number): WhiteDayInfo[] => {
+    const cursor = baseMonth.clone().add(offset, 'iMonth');
+    const mIdx = cursor.iMonth();
+    const mYear = cursor.iYear();
+    return [13, 14, 15].map((hDay) => {
+      const m = moment().iYear(mYear).iMonth(mIdx).iDate(hDay);
+      return formatDayInfo(m, hDay, mIdx, mYear);
+    });
+  };
 
-  // Days for next Hijri Month
-  const nextMonthMoment = moment().add(1, 'iMonth');
-  const nextHijriMonthIdx = nextMonthMoment.iMonth();
-  const nextHijriYear = nextMonthMoment.iYear();
-
-  const nextMonthDays: WhiteDayInfo[] = [13, 14, 15].map((hDay) => {
-    const m = moment().iYear(nextHijriYear).iMonth(nextHijriMonthIdx).iDate(hDay);
-    return formatDayInfo(m, hDay, nextHijriMonthIdx, nextHijriYear);
-  });
+  const currentMonthDays = buildMonthDays(0);
+  const nextMonthDays = buildMonthDays(1);
+  const followingMonthDays = buildMonthDays(2);
 
   // Find the next upcoming White Day (either today or in future)
-  const allDays = [...currentMonthDays, ...nextMonthDays];
+  const allDays = [...currentMonthDays, ...nextMonthDays, ...followingMonthDays];
   const nextUpcomingDay = allDays.find(d => d.daysRemaining >= 0) || currentMonthDays[0];
 
   // 3 days before start is the 10th of the Hijri month (13 - 3 = 10).
@@ -344,6 +717,7 @@ export function getUpcomingWhiteDays(): {
   return {
     currentMonthDays,
     nextMonthDays,
+    followingMonthDays,
     nextUpcomingDay,
     currentHijriDay,
     currentHijriMonthName,

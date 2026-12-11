@@ -124,9 +124,10 @@ export default function LeaderboardView({
     };
   }, [currentUser?.uid]);
 
-  const filteredUsers = users.filter(u => 
-    u.displayName?.toLowerCase().includes(searchQuery.toLowerCase())
-  );
+  const normalizedQuery = (searchQuery || '').trim().toLowerCase();
+  const filteredUsers = normalizedQuery
+    ? users.filter((u) => (u.displayName || '').toLowerCase().includes(normalizedQuery))
+    : users;
 
   const habibiKing = users[0];
   const podium = users.slice(0, 3);
@@ -144,10 +145,10 @@ export default function LeaderboardView({
         <div className="relative z-10 flex flex-col items-center space-y-4">
           <Trophy size={32} className="text-brand-primary" />
           <h1 className="text-3xl md:text-5xl font-black text-white tracking-tight leading-none font-sans">
-            Hall of <span className="text-brand-primary">Souls</span>
+            Hall of <span className="text-brand-primary">Fame</span>
           </h1>
           <p className="text-slate-300 text-xs sm:text-sm font-sans max-w-md">
-            Community ranking by Hasanat and Noor Coin economy
+            Hall of Souls · Community ranking by Hasanat and Noor Coins
           </p>
 
           <div className="pt-2 flex flex-wrap items-center justify-center gap-4">
@@ -214,7 +215,7 @@ export default function LeaderboardView({
             <div className="grid grid-cols-2 divide-x divide-white/10 bg-black/30 border border-white/10 rounded-2xl px-4 py-3 max-w-md mx-auto md:mx-0">
               <div className="pr-4">
                 <p className="text-xs text-slate-400">Spirit Points</p>
-                <p className="text-xl font-black text-white tabular-nums">{habibiKing.hasanat.toLocaleString()}</p>
+                <p className="text-xl font-black text-white tabular-nums">{Number(habibiKing.hasanat || 0).toLocaleString()}</p>
               </div>
               <div className="pl-4">
                 <p className="text-xs text-slate-400">Standing</p>
@@ -254,53 +255,57 @@ export default function LeaderboardView({
               </tr>
             </thead>
             <tbody className="divide-y divide-white/10 font-sans">
-              {filteredUsers.map((user, idx) => (
-                <tr
-                  key={user.uid}
-                  className={`hover:bg-white/[0.02] transition-colors ${idx === 0 ? 'text-brand-primary' : ''}`}
-                >
-                  <td className="py-4 pr-4 tabular-nums">
-                    <span className={`text-sm font-black ${
-                      idx === 0 ? 'text-yellow-400' :
-                      idx === 1 ? 'text-slate-200' :
-                      idx === 2 ? 'text-orange-400' : 'text-slate-400'
-                    }`}>
-                      #{idx + 1}
-                    </span>
-                  </td>
-                  <td className="py-4 px-4">
-                    <div className="flex items-center gap-3">
-                      <div className="w-9 h-9 rounded-full overflow-hidden bg-slate-800 border border-white/10 shrink-0">
-                        {user.photoURL ? (
-                          <img src={user.photoURL} alt={user.displayName} className="w-full h-full object-cover" />
-                        ) : (
-                          <div className="w-full h-full flex items-center justify-center text-slate-500">
-                            <UserIcon size={15} />
-                          </div>
-                        )}
+              {filteredUsers.map((user) => {
+                const rank = users.findIndex((u) => u.uid === user.uid) + 1;
+                const pts = Number(user.hasanat || 0);
+                return (
+                  <tr
+                    key={user.uid}
+                    className={`hover:bg-white/[0.02] transition-colors ${rank === 1 ? 'text-brand-primary' : ''}`}
+                  >
+                    <td className="py-4 pr-4 tabular-nums">
+                      <span className={`text-sm font-black ${
+                        rank === 1 ? 'text-yellow-400' :
+                        rank === 2 ? 'text-slate-200' :
+                        rank === 3 ? 'text-orange-400' : 'text-slate-400'
+                      }`}>
+                        #{rank}
+                      </span>
+                    </td>
+                    <td className="py-4 px-4">
+                      <div className="flex items-center gap-3">
+                        <div className="w-9 h-9 rounded-full overflow-hidden bg-slate-800 border border-white/10 shrink-0">
+                          {user.photoURL ? (
+                            <img src={user.photoURL} alt={user.displayName} className="w-full h-full object-cover" />
+                          ) : (
+                            <div className="w-full h-full flex items-center justify-center text-slate-500">
+                              <UserIcon size={15} />
+                            </div>
+                          )}
+                        </div>
+                        <div className="min-w-0">
+                          <p className={`text-sm font-bold truncate ${rank === 1 ? 'text-brand-primary' : 'text-slate-100'}`}>
+                            {user.displayName || 'Anonymous'}
+                          </p>
+                          <p className="text-xs text-slate-400">
+                            {rank === 1 ? 'Habibi King · ' : ''}{user.isPremium ? 'Premium Voyager' : 'Sanctuary Seeker'}
+                          </p>
+                        </div>
                       </div>
-                      <div className="min-w-0">
-                        <p className={`text-sm font-bold truncate ${idx === 0 ? 'text-brand-primary' : 'text-slate-100'}`}>
-                          {user.displayName || 'Anonymous'}
-                        </p>
-                        <p className="text-xs text-slate-400">
-                          {idx === 0 ? 'Habibi King · ' : ''}{user.isPremium ? 'Premium Voyager' : 'Sanctuary Seeker'}
-                        </p>
+                    </td>
+                    <td className="py-4 px-4">
+                      <p className="text-sm font-black text-white font-mono tabular-nums">{pts.toLocaleString()}</p>
+                    </td>
+                    <td className="py-4 pl-4 text-right">
+                      <div className="flex justify-end gap-1.5">
+                        {pts > 10000 && <Sparkles size={14} className="text-yellow-400" />}
+                        {pts > 5000 && <Star size={14} className="text-brand-primary" />}
+                        {user.isPremium && <Award size={14} className="text-brand-primary" />}
                       </div>
-                    </div>
-                  </td>
-                  <td className="py-4 px-4">
-                    <p className="text-sm font-black text-white font-mono tabular-nums">{user.hasanat.toLocaleString()}</p>
-                  </td>
-                  <td className="py-4 pl-4 text-right">
-                    <div className="flex justify-end gap-1.5">
-                      {user.hasanat > 10000 && <Sparkles size={14} className="text-yellow-400" />}
-                      {user.hasanat > 5000 && <Star size={14} className="text-brand-primary" />}
-                      {user.isPremium && <Award size={14} className="text-brand-primary" />}
-                    </div>
-                  </td>
-                </tr>
-              ))}
+                    </td>
+                  </tr>
+                );
+              })}
             </tbody>
           </table>
 
@@ -313,10 +318,16 @@ export default function LeaderboardView({
 
           {!isLoading && filteredUsers.length === 0 && (
             <div className="py-16 text-center space-y-3 font-sans">
-              <p className="text-slate-400 text-sm">No members found matching your search.</p>
-              <button onClick={() => setSearchQuery('')} className="text-brand-primary text-xs font-bold underline underline-offset-4 cursor-pointer">
-                Clear Search
-              </button>
+              {normalizedQuery ? (
+                <>
+                  <p className="text-slate-400 text-sm">No members found matching your search.</p>
+                  <button onClick={() => setSearchQuery('')} className="text-brand-primary text-xs font-bold underline underline-offset-4 cursor-pointer">
+                    Clear Search
+                  </button>
+                </>
+              ) : (
+                <p className="text-slate-400 text-sm">No ranked members yet. Earn Hasanat to claim the first spot.</p>
+              )}
             </div>
           )}
         </div>
@@ -332,7 +343,7 @@ export default function LeaderboardView({
 
       {/* Compact Sticky User Rank Footer */}
       {!isLoading && (
-        <div className="fixed bottom-20 left-0 right-0 z-40 pointer-events-none px-4">
+        <div className="fixed bottom-20 left-0 md:left-16 right-0 z-40 pointer-events-none px-4">
           <motion.div
             initial={{ y: 80 }}
             animate={{ y: 0 }}

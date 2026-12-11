@@ -1290,18 +1290,49 @@ class SanctuaryDatabase {
     return this.mapStoryRow(row);
   }
 
-  async listStories(limitCount = 40) {
+  async deleteExpiredStories(ttlMs = 24 * 60 * 60 * 1000): Promise<number> {
+    const cutoff = Date.now() - Math.max(60_000, ttlMs);
+    const expiredRows = await this.queryAll(
+      'SELECT id FROM stories WHERE created_at < $1 LIMIT 200',
+      'SELECT id FROM stories WHERE created_at < ? LIMIT 200',
+      [cutoff]
+    );
+    if (!expiredRows.length) return 0;
+    for (const row of expiredRows) {
+      if (row?.id) {
+        await this.execute(
+          'DELETE FROM story_comments WHERE story_id = $1',
+          'DELETE FROM story_comments WHERE story_id = ?',
+          [row.id]
+        );
+        await this.execute(
+          'DELETE FROM stories WHERE id = $1',
+          'DELETE FROM stories WHERE id = ?',
+          [row.id]
+        );
+      }
+    }
+    return expiredRows.length;
+  }
+
+  async listStories(limitCount = 40, ttlMs = 24 * 60 * 60 * 1000) {
     const safeLimit = Math.max(1, Math.min(100, limitCount));
+    const cutoff = Date.now() - Math.max(60_000, ttlMs);
     const rows = await this.queryAll(
-      'SELECT * FROM stories ORDER BY created_at DESC LIMIT $1',
-      'SELECT * FROM stories ORDER BY created_at DESC LIMIT ?',
-      [safeLimit]
+      'SELECT * FROM stories WHERE created_at >= $1 ORDER BY created_at DESC LIMIT $2',
+      'SELECT * FROM stories WHERE created_at >= ? ORDER BY created_at DESC LIMIT ?',
+      [cutoff, safeLimit]
     );
     return rows.map((r) => this.mapStoryRow(r));
   }
 
-  async getStoryById(storyId: string) {
+  async getStoryById(storyId: string, ttlMs = 24 * 60 * 60 * 1000) {
     const row = await this.queryOne('SELECT * FROM stories WHERE id = $1', 'SELECT * FROM stories WHERE id = ?', [storyId]);
+    if (!row) return null;
+    const createdAtMs = Number(row.created_at || 0);
+    if (createdAtMs > 0 && Date.now() - createdAtMs >= Math.max(60_000, ttlMs)) {
+      return null;
+    }
     return this.mapStoryRow(row);
   }
 

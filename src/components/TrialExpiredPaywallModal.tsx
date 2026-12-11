@@ -1,4 +1,4 @@
-import React, { useState, useRef } from 'react';
+import React, { useState, useRef, useEffect } from 'react';
 import { motion } from 'motion/react';
 import {
   Lock,
@@ -19,7 +19,14 @@ import {
 } from 'lucide-react';
 import { trialService } from '../services/trialService.ts';
 import { NativeAudioBridge } from '../services/nativeAudioService.ts';
-import { PAYMENT_LINKS, redirectToPayTrust } from '../config/paymentLinks';
+import { PAYMENT_LINKS, redirectToPayTrust, startGooglePlayCheckout } from '../config/paymentLinks';
+import {
+  PLAY_SUBSCRIPTION_SKUS,
+  PlayProductInfo,
+  fetchPlayProducts,
+  shouldUseGooglePlayBilling,
+  restorePlayPurchases,
+} from '../services/googlePlayBillingService';
 
 interface TrialExpiredPaywallModalProps {
   currentUser?: any;
@@ -44,9 +51,37 @@ export default function TrialExpiredPaywallModal({
     type: 'idle',
     message: '',
   });
-  const [selectedPlan, setSelectedPlan] = useState<'vip' | 'standard'>('vip');
+  const [selectedPlan, setSelectedPlan] = useState<'weekly' | 'vip' | 'standard'>('vip');
   const [isShakingPromo, setIsShakingPromo] = useState(false);
   const shakeTimerRef = useRef<number | null>(null);
+  const usePlayBilling = shouldUseGooglePlayBilling();
+  const [playPrices, setPlayPrices] = useState<Record<string, PlayProductInfo>>({});
+  const [restoringPlay, setRestoringPlay] = useState(false);
+  const [restoreMessage, setRestoreMessage] = useState<string | null>(null);
+
+  useEffect(() => {
+    if (!usePlayBilling) return;
+    let active = true;
+    void fetchPlayProducts().then((map) => {
+      if (active) setPlayPrices(map);
+    });
+    return () => {
+      active = false;
+    };
+  }, [usePlayBilling]);
+
+  const weeklyPriceLabel =
+    (usePlayBilling && playPrices[PLAY_SUBSCRIPTION_SKUS.weekly]?.formattedPrice) || '$1.00';
+  const standardPriceLabel =
+    (usePlayBilling && playPrices[PLAY_SUBSCRIPTION_SKUS.standard]?.formattedPrice) || '$3.00';
+  const vipPriceLabel =
+    (usePlayBilling && playPrices[PLAY_SUBSCRIPTION_SKUS.vip]?.formattedPrice) || '$21.00';
+  const activePriceLabel =
+    selectedPlan === 'vip'
+      ? vipPriceLabel
+      : selectedPlan === 'weekly'
+        ? weeklyPriceLabel
+        : standardPriceLabel;
 
   const triggerPromoShake = () => {
     NativeAudioBridge.playErrorSound();
@@ -60,6 +95,7 @@ export default function TrialExpiredPaywallModal({
 
   const subStatus = trialService.getStatus(currentUser);
   const isSubscriptionExpired = subStatus.subscriptionExpired;
+  const isTrialEligiblePlatform = trialService.isFreeTrialEligiblePlatform();
 
   const handleRedeemCode = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -102,7 +138,12 @@ export default function TrialExpiredPaywallModal({
     { icon: Zap, title: '2X Hasanat Multiplier & 100% Ad-Free Haven' },
   ];
 
-  const activeConfig = selectedPlan === 'standard' ? PAYMENT_LINKS.standard : PAYMENT_LINKS.vip;
+  const activeConfig =
+    selectedPlan === 'weekly'
+      ? PAYMENT_LINKS.weekly
+      : selectedPlan === 'standard'
+        ? PAYMENT_LINKS.standard
+        : PAYMENT_LINKS.vip;
 
   return (
     <div className="fixed inset-0 z-[99999] flex flex-col items-center justify-start sm:justify-center p-4 bg-black/90 backdrop-blur-2xl overflow-y-auto">
@@ -141,7 +182,11 @@ export default function TrialExpiredPaywallModal({
           <div className="space-y-1 pr-8">
             <div className="inline-flex items-center gap-1.5 px-3 py-0.5 rounded-full bg-rose-500/15 text-rose-300 border border-rose-500/35 text-[10px] font-black uppercase tracking-wider">
               <Lock size={11} />{' '}
-              {isSubscriptionExpired ? 'Subscription Expired • Locked' : 'Free Trial Concluded • Locked'}
+              {isSubscriptionExpired
+                ? 'Subscription Expired • Locked'
+                : isTrialEligiblePlatform
+                ? '3-Day Free Trial Concluded • Locked'
+                : 'Premium Feature • Web Free Plan'}
             </div>
             <h3 className="text-2xl sm:text-3xl font-black text-white tracking-tight">
               {isSubscriptionExpired ? `Renew to Unlock ${featureName}` : `Unlock ${featureName}`}
@@ -149,7 +194,9 @@ export default function TrialExpiredPaywallModal({
             <p className="text-xs text-slate-300 leading-relaxed">
               {isSubscriptionExpired
                 ? `Your subscription period has ended, so access to ${featureName} and all premium modules is completely locked. Renew your $3.00 Standard or $21.00 VIP plan below — it activates automatically once payment is confirmed.`
-                : `Your free trial has ended, so ${featureName} is locked. Standard Quran, 5 Daily Prayers, Qibla, Tasbih, Adhkar & Community Chat remain free. Choose a plan below to continue.`}
+                : isTrialEligiblePlatform
+                ? `Your 3-day Android free trial has ended, so ${featureName} is locked. Standard Quran, 5 Daily Prayers, Qibla, Tasbih, Adhkar & Community Chat remain free. Choose a plan below to continue.`
+                : `${featureName} is part of Sanctuary Premium on the web. Standard Quran, 5 Daily Prayers, Qibla, Tasbih, Adhkar & Community Chat remain free. Upgrade below, or use the Android app for an automatic 3-day free trial.`}
             </p>
           </div>
         </div>
@@ -231,19 +278,25 @@ export default function TrialExpiredPaywallModal({
             {isSubscriptionExpired ? 'Select a Renewal Plan' : 'Select a Sanctuary Membership'}
           </p>
 
-          <div className="grid grid-cols-2 gap-3">
+          <div className="grid grid-cols-3 gap-2.5">
             {[
               {
+                id: 'weekly' as const,
+                title: 'Weekly',
+                price: weeklyPriceLabel,
+                sub: '7 Days • +250',
+              },
+              {
                 id: 'standard' as const,
-                title: 'Standard Pass',
-                price: '$3.00',
-                sub: '30 Days • +1,000 Hasanat',
+                title: 'Standard',
+                price: standardPriceLabel,
+                sub: '30 Days • +1,000',
               },
               {
                 id: 'vip' as const,
-                title: 'VIP All-Access',
-                price: '$21.00',
-                sub: '365 Days • +7,500 Hasanat',
+                title: 'VIP Elite',
+                price: vipPriceLabel,
+                sub: '365 Days • +7,500',
                 popular: true,
               },
             ].map((p) => (
@@ -272,15 +325,64 @@ export default function TrialExpiredPaywallModal({
           <div className="space-y-2">
             <button
               type="button"
-              onClick={() => { void redirectToPayTrust(selectedPlan, currentUser); }}
+              onClick={() => {
+                void (usePlayBilling
+                  ? startGooglePlayCheckout(selectedPlan, currentUser)
+                  : redirectToPayTrust(selectedPlan, currentUser));
+              }}
               className="btn-3d btn-3d-aurora sheen-3d w-full py-3.5 rounded-2xl bg-gradient-to-r from-amber-400 via-amber-300 to-amber-500 hover:brightness-110 text-black font-black text-xs uppercase tracking-widest transition-all shadow-xl shadow-amber-500/20 flex items-center justify-center gap-2 cursor-pointer"
             >
               <ExternalLink size={16} />
               <span>
-                {isSubscriptionExpired ? 'Renew Plan via PayTrust' : 'Proceed to PayTrust'} ({activeConfig.price} USD)
+                {usePlayBilling
+                  ? `${isSubscriptionExpired ? 'Renew via Google Play' : 'Continue with Google Play'} (${activePriceLabel})`
+                  : selectedPlan === 'weekly'
+                    ? `Weekly Pass (${weeklyPriceLabel}) • Android App Only`
+                    : `${isSubscriptionExpired ? 'Renew Plan via PayTrust' : 'Proceed to PayTrust'} (${activeConfig.price} USD)`}
               </span>
               <ArrowRight size={16} />
             </button>
+
+            {usePlayBilling && selectedPlan !== 'weekly' && (
+              <button
+                type="button"
+                onClick={() => { void redirectToPayTrust(selectedPlan, currentUser); }}
+                className="w-full py-3 rounded-2xl bg-white/10 hover:bg-white/15 border border-amber-400/35 text-amber-200 font-bold text-xs uppercase tracking-wider transition-all flex items-center justify-center gap-2 cursor-pointer"
+              >
+                <ExternalLink size={14} />
+                <span>
+                  {isSubscriptionExpired ? 'Renew Plan via PayTrust' : 'Proceed to PayTrust'} ({activeConfig.price} USD)
+                </span>
+              </button>
+            )}
+
+            {usePlayBilling && (
+              <div className="space-y-1 text-center">
+                <button
+                  type="button"
+                  disabled={restoringPlay}
+                  onClick={async () => {
+                    setRestoringPlay(true);
+                    setRestoreMessage(null);
+                    try {
+                      const res = await restorePlayPurchases();
+                      setRestoreMessage(res.message);
+                      if (res.success && res.kind === 'subscription') {
+                        onUnlocked();
+                      }
+                    } finally {
+                      setRestoringPlay(false);
+                    }
+                  }}
+                  className="w-full py-2 rounded-xl bg-white/5 hover:bg-white/10 text-amber-200 font-bold text-[11px] uppercase tracking-wider transition-all cursor-pointer border border-white/10 disabled:opacity-60"
+                >
+                  {restoringPlay ? 'Checking Google Play...' : 'Restore Purchases'}
+                </button>
+                {restoreMessage && (
+                  <p className="text-[11px] text-amber-200/90 px-2">{restoreMessage}</p>
+                )}
+              </div>
+            )}
 
             {onOpenFullGateway && (
               <button
@@ -310,7 +412,7 @@ export default function TrialExpiredPaywallModal({
             <ShieldCheck size={13} className="text-emerald-400" /> 100% Halal Guarantee
           </span>
           <span>&bull;</span>
-          <span>Auto-Activates on Redirect</span>
+          <span>{usePlayBilling ? 'Google Play & PayTrust Supported' : 'Auto-Activates on Redirect'}</span>
         </div>
       </motion.div>
     </div>

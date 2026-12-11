@@ -19,6 +19,7 @@ import { auth, onAuthStateChanged } from '../lib/sanctuaryAuth.ts';
 import { AdminConfigService } from './adminConfigService.ts';
 import { notificationService } from './notificationService.ts';
 import { shareService, ShareablePayload } from './shareService.ts';
+import { apiFetch } from '../lib/api.ts';
 
 export type VideoReactionType = 'heart' | 'like' | 'sparkle' | 'dua';
 
@@ -60,6 +61,7 @@ export interface YoutubeBroadcastVideoItem {
   shares?: number;
   commentsCount?: number;
   createdAt: string;
+  updatedAt?: string;
   addedBy?: string;
   isBroadcast?: boolean;
   tags?: string[];
@@ -489,17 +491,16 @@ export class YoutubeBroadcastService {
     callback(initialLocal);
 
     let firestoreVideosRaw: any[] = [];
+    let serverVideosRaw: any[] = [];
     let firestoreDeletedIds = new Set<string>(this.getDeletedVideoIds());
 
     const emitMergedList = () => {
       const deletedIds = new Set([...Array.from(this.getDeletedVideoIds()), ...Array.from(firestoreDeletedIds)]);
-      const firestoreList: YoutubeBroadcastVideoItem[] = [];
+      const remoteList: YoutubeBroadcastVideoItem[] = [];
       const seenIds = new Set<string>();
 
-      firestoreVideosRaw.forEach((d) => {
-        const videoId = d.id;
-        if (deletedIds.has(videoId)) return;
-        const data = d.data;
+      const pushRawRecord = (videoId: string, data: any) => {
+        if (!videoId || deletedIds.has(videoId) || seenIds.has(videoId)) return;
         seenIds.add(videoId);
 
         const rawUrl = data.url || '';
@@ -514,7 +515,7 @@ export class YoutubeBroadcastService {
           }
         }
 
-        firestoreList.push({
+        remoteList.push({
           id: videoId,
           youtubeId: data.youtubeId || parsed.youtubeId || undefined,
           title: data.title || 'Sacred Khatam Reflection',
@@ -534,18 +535,22 @@ export class YoutubeBroadcastService {
           reactions: data.reactions || { heart: data.hearts || data.likes || 0 },
           shares: data.shares || 0,
           createdAt: parsedCreatedAt,
+          updatedAt: typeof data.updatedAt === 'string' ? data.updatedAt : undefined,
           addedBy: data.addedBy || 'Admin',
           isBroadcast: true,
           tags: data.tags || []
         });
-      });
+      };
+
+      firestoreVideosRaw.forEach((d) => pushRawRecord(d.id, d.data));
+      serverVideosRaw.forEach((v) => pushRawRecord(v.id, v));
 
       // Merge defaults that haven't been deleted or overridden
       const defaultsToAdd = DEFAULT_YOUTUBE_BROADCASTS.filter(
         def => !deletedIds.has(def.id) && !seenIds.has(def.id)
       );
 
-      const combinedList = [...firestoreList, ...defaultsToAdd];
+      const combinedList = [...remoteList, ...defaultsToAdd];
 
       // Sort: featured videos first, then newest createdAt
       combinedList.sort((a, b) => {
@@ -559,6 +564,33 @@ export class YoutubeBroadcastService {
       this.saveLocalVideos(combinedList);
       callback(combinedList);
     };
+
+    const loadServerVideos = async () => {
+      try {
+        const res = await apiFetch('/api/db/khatam/videos');
+        if (res.ok) {
+          const list = await res.json();
+          if (Array.isArray(list) && list.length > 0) {
+            serverVideosRaw = list;
+            emitMergedList();
+          }
+        }
+      } catch {}
+    };
+    void loadServerVideos();
+
+    const handleRealtimeWindowUpdate = (ev: Event) => {
+      const detail = (ev as CustomEvent)?.detail;
+      if (detail?.video?.id) {
+        serverVideosRaw = [detail.video, ...serverVideosRaw.filter((v) => v.id !== detail.video.id)];
+        emitMergedList();
+      } else {
+        void loadServerVideos();
+      }
+    };
+    if (typeof window !== 'undefined') {
+      window.addEventListener('khatam_videos_updated', handleRealtimeWindowUpdate);
+    }
 
     let unsubVideos: (() => void) | null = null;
     let unsubDeleted: (() => void) | null = null;
@@ -600,6 +632,9 @@ export class YoutubeBroadcastService {
     });
 
     return () => {
+      if (typeof window !== 'undefined') {
+        window.removeEventListener('khatam_videos_updated', handleRealtimeWindowUpdate);
+      }
       if (unsubVideos) unsubVideos();
       if (unsubDeleted) unsubDeleted();
       unsubAuth();
@@ -698,6 +733,35 @@ export class YoutubeBroadcastService {
       return true;
     }
     return false;
+  }
+
+  private static async syncVideoToServer(
+    video: YoutubeBroadcastVideoItem,
+    notifyAllUsers: boolean,
+    isUpdate: boolean = false
+  ): Promise<void> {
+    try {
+      let authToken: string | null = null;
+      if (auth.currentUser) {
+        authToken = await auth.currentUser.getIdToken();
+      } else if (typeof window !== 'undefined') {
+        authToken = localStorage.getItem('auth_token');
+      }
+      await apiFetch(`/api/db/khatam/videos/${encodeURIComponent(video.id)}`, {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          ...(authToken ? { Authorization: `Bearer ${authToken}` } : {})
+        },
+        body: JSON.stringify({
+          ...video,
+          notifyAllUsers,
+          isUpdate
+        })
+      });
+    } catch (err) {
+      console.warn('Server Khatam video & Web Push broadcast sync warning:', err);
+    }
   }
 
   /**
@@ -825,11 +889,18 @@ export class YoutubeBroadcastService {
         console.warn("Announcement broadcast notice fallback:", e);
       }
 
-      // 3. Trigger immediate local & push notification
+      // 2b. Sync to REST backend + dispatch Web Push & SSE lock-screen broadcast to ALL users
+      await this.syncVideoToServer(newVideo, true, false);
+
+      // 3. Trigger immediate local & lock-screen notification
       await notificationService.notifyNewKhatamVideo(
         title,
         newVideo.speaker,
-        videoId
+        videoId,
+        {
+          thumbnailUrl: newVideo.thumbnailUrl,
+          broadcastKey: `${videoId}:new:${newVideo.createdAt}`
+        }
       );
 
       // 4. Update local cache
@@ -926,23 +997,14 @@ export class YoutubeBroadcastService {
         console.warn("Firestore setDoc update fallback to local cache:", err);
       }
 
-      // 1b. Redundant cloud REST persistence (authenticated)
-      try {
-        const authToken = auth.currentUser ? await auth.currentUser.getIdToken() : null;
-        await fetch(`/api/db/khatam/videos/${encodeURIComponent(videoId)}`, {
-          method: 'POST',
-          headers: {
-            'Content-Type': 'application/json',
-            ...(authToken ? { Authorization: `Bearer ${authToken}` } : {})
-          },
-          body: JSON.stringify(updatedVideo)
-        });
-      } catch (_) {}
+      const shouldNotify = updatedData.notifyAllUsers !== false;
+
+      // 1b. Redundant cloud REST persistence + Web Push & SSE broadcast to ALL users
+      await this.syncVideoToServer(updatedVideo, shouldNotify, true);
 
       // 2. DISPATCH NOTIFICATION TO ALL USERS:
       // Writes an announcement document in Firestore 'announcements' collection.
       // NotificationService's real-time watcher will fire on all connected users' devices.
-      const shouldNotify = updatedData.notifyAllUsers !== false;
       if (shouldNotify) {
         try {
           await addDoc(collection(db, 'announcements'), {
@@ -970,9 +1032,14 @@ export class YoutubeBroadcastService {
         // Trigger local notification service
         try {
           await notificationService.notifyNewKhatamVideo(
-            `Updated: ${title}`,
+            title,
             speaker,
-            videoId
+            videoId,
+            {
+              isUpdate: true,
+              thumbnailUrl: updatedVideo.thumbnailUrl,
+              broadcastKey: `${videoId}:upd:${updatedVideo.updatedAt}`
+            }
           );
         } catch (notifErr) {
           console.warn("Local notification trigger fallback:", notifErr);
@@ -1418,11 +1485,18 @@ export class YoutubeBroadcastService {
         console.warn("Firestore khatam_videos setDoc fallback:", err);
       }
 
-      // 3. Trigger immediate local & push notification
+      // 2b. Sync to REST backend + dispatch Web Push & SSE lock-screen broadcast to ALL users
+      await this.syncVideoToServer(newVideo, true, false);
+
+      // 3. Trigger immediate local & lock-screen notification
       await notificationService.notifyNewKhatamVideo(
         title,
         newVideo.speaker,
-        videoId
+        videoId,
+        {
+          thumbnailUrl: newVideo.thumbnailUrl,
+          broadcastKey: `${videoId}:new:${newVideo.createdAt}`
+        }
       );
 
       // 4. Update local cache

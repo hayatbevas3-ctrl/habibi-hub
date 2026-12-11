@@ -170,22 +170,26 @@ export default function AdhkarView({
     }
   };
 
+  const counterRef = useRef<Record<string, number>>({});
+  counterRef.current = counterMap;
+
   // Interactive Tasbih Repetition Counter
   const handleIncrementCounter = (dhikr: DhikrItem, e?: React.MouseEvent) => {
     e?.stopPropagation();
     triggerHaptic();
 
-    const currentCount = counterMap[dhikr.id] || 0;
+    const currentCount = counterRef.current[dhikr.id] || 0;
     const nextCount = currentCount + 1;
-    const isNowComplete = nextCount >= dhikr.targetCount;
+    const clampedCount = nextCount >= dhikr.targetCount ? dhikr.targetCount : nextCount;
+    counterRef.current = { ...counterRef.current, [dhikr.id]: clampedCount };
 
     setCounterMap(prev => ({
       ...prev,
-      [dhikr.id]: isNowComplete ? dhikr.targetCount : nextCount
+      [dhikr.id]: Math.min(dhikr.targetCount, (prev[dhikr.id] || 0) + 1)
     }));
 
-    if (isNowComplete && !completedMap[dhikr.id]) {
-      toggleComplete(dhikr.id, true);
+    if (nextCount >= dhikr.targetCount && !completedMap[dhikr.id]) {
+      void toggleComplete(dhikr.id, true);
     }
   };
 
