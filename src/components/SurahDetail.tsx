@@ -158,7 +158,7 @@ export default function SurahDetail({
   useEffect(() => {
     if (scrollPercentage >= 95 && !hasanatRewarded && ayahs.length > 0 && !isLoading) {
       setHasanatRewarded(true);
-      const rewardAmount = 150;
+      const rewardAmount = 15;
       addHasanat(rewardAmount);
       notificationService.notify(
         'Surah Completed! 🌟',

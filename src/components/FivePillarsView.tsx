@@ -721,7 +721,7 @@ export default function FivePillarsView({
             </div>
             <button
               onClick={() => {
-                if (addHasanat) addHasanat(25);
+                if (addHasanat) addHasanat(5);
                 shareService.open({
                   title: 'The Five Pillars of Islam Master Guide',
                   text: 'Explore the complete guide to the 5 Pillars of Islam (Shahada, Salah, Zakat, Sawm, Hajj), step-by-step instructions, benefits, and warnings on Aloha Sanctuary.',
@@ -760,7 +760,7 @@ export default function FivePillarsView({
               key={pillar.id}
               onClick={() => {
                 setSelectedPillarId(pillar.id);
-                if (addHasanat) addHasanat(5);
+                if (addHasanat) addHasanat(1);
               }}
               className={`p-5 rounded-2xl border transition-all duration-300 flex flex-col items-center text-center space-y-2.5 cursor-pointer group relative ${
                 isSelected 
@@ -1232,12 +1232,12 @@ export default function FivePillarsView({
                     <button
                       onClick={() => {
                         setShahadahAffirmed(true);
-                        if (addHasanat) addHasanat(50);
+                        if (addHasanat) addHasanat(10);
                       }}
                       className="px-8 py-3 rounded-xl bg-amber-400 hover:bg-amber-300 text-brand-depth font-black text-xs uppercase tracking-widest transition-all flex items-center gap-2 cursor-pointer active:scale-95"
                     >
                       <Sparkles size={16} />
-                      <span>{shahadahAffirmed ? '✓ Covenant Reaffirmed (+50 Hasanat)' : 'Affirm My Shahadah in My Heart'}</span>
+                      <span>{shahadahAffirmed ? '✓ Covenant Reaffirmed (+10 Hasanat)' : 'Affirm My Shahadah in My Heart'}</span>
                     </button>
                   </div>
                 </div>

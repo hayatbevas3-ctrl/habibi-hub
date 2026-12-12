@@ -480,7 +480,7 @@ export default function FiveDailyPrayersView({
             </div>
             <button
               onClick={() => {
-                if (addHasanat) addHasanat(15);
+                if (addHasanat) addHasanat(3);
                 shareService.open({
                   title: 'The Five Daily Prayers Guide',
                   text: 'Explore the complete guide to the Five Daily Prayers, virtues, step-by-step recitations, and warnings on Aloha Sanctuary.',
@@ -1208,11 +1208,11 @@ export default function FiveDailyPrayersView({
                     setMissedIsha(newI);
                     setRepaidCount(newR);
                     saveQadha(newF, newD, newA, newM, newI, newR);
-                    if (addHasanat) addHasanat(25);
+                    if (addHasanat) addHasanat(5);
                   }}
                   className="px-8 py-3.5 rounded-xl bg-emerald-500 hover:bg-emerald-400 text-brand-depth font-black text-xs uppercase tracking-widest transition-all active:scale-95 cursor-pointer"
                 >
-                  Log 1 Full Day Completed (+25)
+                  Log 1 Full Day Completed (+5)
                 </button>
               </div>
             </div>

@@ -176,9 +176,9 @@ export default function WhiteDaysWidget({
     } catch {}
 
     if (updated[dateKey] && addHasanat) {
-      addHasanat(25);
+      addHasanat(5);
       window.dispatchEvent(new CustomEvent('hasanat_earned_popup', {
-        detail: { amount: 25, reason: 'Sacred Fasting Intention (Niyyah) Set! +25 Hasanat!' }
+        detail: { amount: 5, reason: 'Sacred Fasting Intention (Niyyah) Set! +5 Hasanat!' }
       }));
     }
   };

@@ -217,9 +217,9 @@ export default function HabibiVoiceAssistantModal({
 
   const handleIncrementTasbih = () => {
     setTasbihCount(prev => prev + 1);
-    setHasanatEarnedSession(prev => prev + 5);
+    setHasanatEarnedSession(prev => prev + 1);
     if (addHasanat) {
-      addHasanat(5);
+      addHasanat(1);
     }
   };
 

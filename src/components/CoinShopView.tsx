@@ -118,7 +118,7 @@ const REWARD_CATALOG: ShopCatalogItem[] = [
     id: 'perk_barakah_boost',
     category: 'perk',
     title: '24-Hour Hasanat Multiplier Seal',
-    subtitle: 'Activates an instant +250 Hasanat kickoff reward and 24-hour Sanctuary boost flag.',
+    subtitle: 'Activates an instant +20 Hasanat kickoff reward and 24-hour Sanctuary boost flag.',
     costCoins: 120,
   },
   {
@@ -147,10 +147,10 @@ const HASANAT_EXCHANGE_PACKS = [
 ];
 
 const COIN_TO_HASANAT_PACKS = [
-  { id: 'cx1', coinCost: 20, hasanatGain: 200, bonus: 20, title: 'Reflection Boost' },
-  { id: 'cx2', coinCost: 50, hasanatGain: 550, bonus: 50, title: 'Sadaqah Multiplier', featured: true },
-  { id: 'cx3', coinCost: 200, hasanatGain: 2400, bonus: 400, title: 'Khayr Endowment' },
-  { id: 'cx4', coinCost: 500, hasanatGain: 6500, bonus: 1500, title: 'Grand Ummah Barakah' },
+  { id: 'cx1', coinCost: 20, hasanatGain: 25, bonus: 5, title: 'Reflection Boost' },
+  { id: 'cx2', coinCost: 50, hasanatGain: 65, bonus: 10, title: 'Sadaqah Multiplier', featured: true },
+  { id: 'cx3', coinCost: 200, hasanatGain: 260, bonus: 40, title: 'Khayr Endowment' },
+  { id: 'cx4', coinCost: 500, hasanatGain: 700, bonus: 150, title: 'Grand Ummah Barakah' },
 ];
 
 const COIN_BUNDLES = [
@@ -275,8 +275,8 @@ export default function CoinShopView({
     }
     setBusyId('daily_gift');
     try {
-      const gainedCoins = 75;
-      const gainedHasanat = 250;
+      const gainedCoins = 15;
+      const gainedHasanat = 15;
       const nextCoins = addStoredCoins(gainedCoins, currentUser);
       setCoinsBalance(nextCoins);
 
@@ -363,7 +363,7 @@ export default function CoinShopView({
           return;
         }
         setCoinsBalance(getStoredCoins());
-        if (addHasanat) addHasanat(150);
+        if (addHasanat) addHasanat(15);
         pushLedger({
           title: item.title,
           deltaLabel: `-${item.costCoins} Coins · Sadaqah Sent`,
@@ -392,7 +392,7 @@ export default function CoinShopView({
       if (item.category === 'perk') {
         const expiresAt = new Date(Date.now() + 24 * 3600 * 1000).toISOString();
         localStorage.setItem('sanctuary_2x_boost_expires_at', expiresAt);
-        if (addHasanat) addHasanat(250);
+        if (addHasanat) addHasanat(20);
       }
 
       const nextUnlocked = isRepeatable ? unlockedIds : Array.from(new Set([...unlockedIds, item.id]));
@@ -535,7 +535,7 @@ export default function CoinShopView({
       const nextCoins = getStoredCoins();
       setCoinsBalance(nextCoins);
 
-      const gained = amount * 11;
+      const gained = amount * 2;
       if (addHasanat) addHasanat(gained);
       const nextHasanat = localHasanat + gained;
       setLocalHasanat(nextHasanat);

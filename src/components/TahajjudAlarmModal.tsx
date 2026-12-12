@@ -52,10 +52,10 @@ export default function TahajjudAlarmModal({
     TahajjudAlarmService.stopAlarm();
     TahajjudAlarmService.cancelSnooze();
     if (addHasanat && !hasClaimedHasanat) {
-      addHasanat(35);
+      addHasanat(5);
       setHasClaimedHasanat(true);
       window.dispatchEvent(new CustomEvent('hasanat_earned_popup', { 
-        detail: { amount: 35, reason: "Answered Tahajjud Vigil! +35 Hasanat!" } 
+        detail: { amount: 5, reason: "Answered Tahajjud Vigil! +5 Hasanat!" } 
       }));
     }
     onClose();

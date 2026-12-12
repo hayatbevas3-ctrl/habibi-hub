@@ -413,7 +413,19 @@ export const handler: Handler = async (event) => {
     let searchQueries: string[] = [];
     let webSearchUsed = false;
     let lastError: any = null;
+    let fatalAuth = false;
     const nowMs = Date.now();
+
+    const extractErrStatus = (err: any): number => {
+      const raw = Number(err?.status ?? err?.statusCode ?? err?.code);
+      if (!Number.isNaN(raw) && raw >= 400 && raw <= 599) return raw;
+      const m = String(err?.message || '').toLowerCase();
+      if (m.includes('403') || m.includes('api_key_invalid') || m.includes('api key')) return 403;
+      if (m.includes('429') || m.includes('resource_exhausted') || m.includes('quota')) return 429;
+      if (m.includes('400') || m.includes('invalid_argument')) return 400;
+      if (m.includes('503') || m.includes('unavailable') || m.includes('high demand')) return 503;
+      return 502;
+    };
 
     const prefetchedWebPromise = shouldUseWebSearch
       ? fetchLiveWebResults(lastUserMessage).catch(() => ({ query: '', items: [] }))
@@ -446,16 +458,23 @@ export const handler: Handler = async (event) => {
           }
         } catch (err: any) {
           lastError = err;
-          const msg = String(err?.message || '').toLowerCase();
-          if (err?.status === 429 || msg.includes('resource_exhausted') || msg.includes('quota')) {
+          const st = extractErrStatus(err);
+          if (st === 403) {
+            fatalAuth = true;
+            break;
+          }
+          if (st === 429) {
             groundingQuotaExhaustedUntil = Date.now() + 10 * 60 * 1000;
+            break;
+          }
+          if (st === 503) {
             break;
           }
         }
       }
     }
 
-    if (!text) {
+    if (!text && !fatalAuth) {
       let sysInstructionWithWeb = baseSysInstructionStr;
       const fetchedWeb = await prefetchedWebPromise;
       if (fetchedWeb.items.length > 0) {
@@ -491,17 +510,28 @@ export const handler: Handler = async (event) => {
           }
         } catch (err: any) {
           lastError = err;
+          const st = extractErrStatus(err);
+          if (st === 403 || st === 400) {
+            break;
+          }
         }
       }
     }
 
     if (!text) {
+      const statusCode = extractErrStatus(lastError);
+      const errMsg =
+        statusCode === 403
+          ? 'The Netlify GEMINI_API_KEY was rejected. Verify it in Netlify Site Settings > Environment Variables.'
+          : statusCode === 429 || statusCode === 503
+            ? 'Aliyah is experiencing high demand right now. Please try again in a moment.'
+            : lastError?.message || 'Aliyah could not reach the Gemini AI service right now.';
       return {
-        statusCode: 502,
+        statusCode,
         headers,
         body: JSON.stringify({
-          error: lastError?.message || 'Aliyah could not reach the Gemini AI service right now.',
-          code: 'AI_UPSTREAM_ERROR',
+          error: errMsg,
+          code: statusCode === 403 ? 'API_KEY_INVALID' : statusCode === 429 || statusCode === 503 ? 'RATE_LIMITED' : 'AI_UPSTREAM_ERROR',
         }),
       };
     }

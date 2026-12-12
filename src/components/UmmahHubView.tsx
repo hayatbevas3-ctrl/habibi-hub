@@ -291,7 +291,7 @@ export default function UmmahHubView({
         setSentRequests(prev => ({ ...prev, [targetUser.uid]: 'pending' }));
       }
 
-      if (addHasanat) addHasanat(25);
+      if (addHasanat) addHasanat(5);
       notificationService.notify("Request Sent", `Friend request delivered to ${targetUser.displayName}.`, 'community');
     } catch (error) {
       handleFirestoreError(error, OperationType.WRITE, 'friend_requests');
@@ -376,7 +376,7 @@ export default function UmmahHubView({
       setSentRequests(prev => ({ ...prev, [req.fromId]: 'accepted' }));
       setIncomingRequests(prev => prev.filter(r => r.id !== req.id));
 
-      if (addHasanat) addHasanat(30);
+      if (addHasanat) addHasanat(5);
       notificationService.notify("Request Accepted", `You are now connected with ${req.fromName || 'a member'}!`, 'community');
     } catch (error) {
       handleFirestoreError(error, OperationType.WRITE, 'friend_requests');

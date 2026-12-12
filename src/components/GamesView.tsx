@@ -126,7 +126,7 @@ export default function GamesView({ addHasanat }: { addHasanat: (amount: number)
                        setGameLevel(gameLevel + 1);
                        setCurrentStep(0);
                      } else {
-                       finishGame(200 * gameLevel);
+                       finishGame(20 * gameLevel);
                      }
                    }
                  } else {
@@ -167,7 +167,7 @@ export default function GamesView({ addHasanat }: { addHasanat: (amount: number)
             const solved = nextCards.map(c => (c.id === i1 || c.id === i2) ? { ...c, solved: true, flipped: false } : c);
             setCards(solved);
             setFlipped([]);
-            if (solved.every(s => s.solved)) finishGame(100);
+            if (solved.every(s => s.solved)) finishGame(15);
           }, 600);
         } else {
           setTimeout(() => {
@@ -209,7 +209,7 @@ export default function GamesView({ addHasanat }: { addHasanat: (amount: number)
                      setGameLevel(gameLevel + 1);
                      setCurrentStep(0);
                    } else {
-                     finishGame(300 * gameLevel);
+                     finishGame(25 * gameLevel);
                    }
                  }
                } else {
@@ -239,7 +239,7 @@ export default function GamesView({ addHasanat }: { addHasanat: (amount: number)
             </Reorder.Item>
           ))}
         </Reorder.Group>
-        <button onClick={() => JSON.stringify(items) === JSON.stringify(PROPHETS_ORDER) ? finishGame(150) : null} className="w-full bg-brand-primary text-brand-depth font-black py-4 rounded-2xl shadow-xl">Verify Order</button>
+        <button onClick={() => JSON.stringify(items) === JSON.stringify(PROPHETS_ORDER) ? finishGame(20) : null} className="w-full bg-brand-primary text-brand-depth font-black py-4 rounded-2xl shadow-xl">Verify Order</button>
       </div>
     );
   };
@@ -256,7 +256,7 @@ export default function GamesView({ addHasanat }: { addHasanat: (amount: number)
         if (cat === 'islam') setIslam([...islam, item]); else setIman([...iman, item]);
         const nextPool = pool.filter(p => p !== item);
         setPool(nextPool);
-        if (nextPool.length === 0) finishGame(100);
+        if (nextPool.length === 0) finishGame(15);
       } else {
         if (lives <= 1) failGame(); else setLives(lives - 1);
       }

@@ -163,8 +163,8 @@ export default function IslamicWisdomView({
         setWisdomComments(prev => [...prev.filter(c => c.id !== created.id), created]);
         setCommentInput('');
         setReplyingTo(null);
-        if (addHasanat) addHasanat(10);
-        showToast('Wisdom reflection posted! +10 Hasanat ✨');
+        if (addHasanat) addHasanat(2);
+        showToast('Wisdom reflection posted! +2 Hasanat ✨');
       }
     } finally {
       setIsSendingComment(false);
@@ -192,8 +192,8 @@ export default function IslamicWisdomView({
       next = likedTeachingIds.filter(i => i !== id);
     } else {
       next = Array.from(new Set([...likedTeachingIds, id]));
-      if (addHasanat) addHasanat(15);
-      showToast('+15 Hasanat! Reflection saved & shared with fellow seekers ✨');
+      if (addHasanat) addHasanat(3);
+      showToast('+3 Hasanat! Reflection saved & shared with fellow seekers ✨');
     }
     setLikedTeachingIds(next);
     localStorage.setItem('sanctuary_liked_teachings', JSON.stringify(next));
@@ -220,8 +220,8 @@ export default function IslamicWisdomView({
     const next = [...readTeachingIds, item.id];
     setReadTeachingIds(next);
     localStorage.setItem('sanctuary_read_teachings', JSON.stringify(next));
-    if (addHasanat) addHasanat(25);
-    showToast(`Claimed +25 Hasanat for reflecting upon "${item.title.slice(0, 24)}..." 🌟`);
+    if (addHasanat) addHasanat(5);
+    showToast(`Claimed +5 Hasanat for reflecting upon "${item.title.slice(0, 24)}..." 🌟`);
   };
 
   const query = (internalSearch || externalSearch).toLowerCase().trim();

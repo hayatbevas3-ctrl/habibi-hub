@@ -332,7 +332,7 @@ export default function AdhanCallerModal({
     if (hasClaimedDuaReward) return;
     setHasClaimedDuaReward(true);
     if (addHasanat) {
-      addHasanat(5);
+      addHasanat(2);
     }
   };
 

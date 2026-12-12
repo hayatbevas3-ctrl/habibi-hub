@@ -328,7 +328,7 @@ export const CreateStoryModal: React.FC<CreateStoryModalProps> = ({
       };
 
       if (addHasanat) {
-        addHasanat(30);
+        addHasanat(5);
       }
 
       onStoryPublished(finalStory);

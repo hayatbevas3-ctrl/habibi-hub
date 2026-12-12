@@ -10,38 +10,51 @@ import ErrorBoundary from './components/ErrorBoundary.tsx';
 // Initialize connectivity test
 testConnection();
 
-// Register Service Worker for Lock-Screen & Background Notifications
-if ('serviceWorker' in navigator) {
-  window.addEventListener('load', () => {
-    navigator.serviceWorker.register('./sw.js').then(async (registration) => {
-      console.log('SW registered: ', registration);
-      try {
-        if ('periodicSync' in registration) {
-          const status = await (navigator as any).permissions.query({ name: 'periodic-background-sync' });
-          if (status.state === 'granted') {
-            await (registration as any).periodicSync.register('sanctuary-prayer-alarm-check', {
-              minInterval: 15 * 60 * 1000,
-            });
-          }
-        }
-        if ('sync' in registration) {
-          await (registration as any).sync.register('sanctuary-alarm-sync');
-        }
-      } catch {}
-    }).catch(registrationError => {
-      console.log('SW registration failed: ', registrationError);
-    });
-  });
+// Register Service Worker ONLY on Web (skip inside Capacitor APK/AAB WebView so native notifications & local bundle never collide)
+const isNativeCapacitor =
+  typeof window !== 'undefined' &&
+  (Boolean((window as any).Capacitor?.isNativePlatform?.()) ||
+    Boolean((window as any).AndroidAudioBridge) ||
+    window.location.href.startsWith('capacitor://'));
 
-  const triggerDueAlarmCheck = () => {
-    navigator.serviceWorker.ready.then((registration) => {
-      registration.active?.postMessage({ type: 'CHECK_DUE_ALARMS' });
+if ('serviceWorker' in navigator) {
+  if (isNativeCapacitor) {
+    navigator.serviceWorker.getRegistrations().then((regs) => {
+      regs.forEach((reg) => {
+        void reg.unregister();
+      });
     }).catch(() => {});
-  };
-  document.addEventListener('visibilitychange', () => {
-    if (document.visibilityState === 'visible') triggerDueAlarmCheck();
-  });
-  window.addEventListener('focus', triggerDueAlarmCheck);
+  } else {
+    window.addEventListener('load', () => {
+      navigator.serviceWorker.register('/sw.js').then(async (registration) => {
+        try {
+          if ('periodicSync' in registration) {
+            const status = await (navigator as any).permissions.query({ name: 'periodic-background-sync' });
+            if (status.state === 'granted') {
+              await (registration as any).periodicSync.register('sanctuary-prayer-alarm-check', {
+                minInterval: 15 * 60 * 1000,
+              });
+            }
+          }
+          if ('sync' in registration) {
+            await (registration as any).sync.register('sanctuary-alarm-sync');
+          }
+        } catch {}
+      }).catch(registrationError => {
+        console.log('SW registration failed: ', registrationError);
+      });
+    });
+
+    const triggerDueAlarmCheck = () => {
+      navigator.serviceWorker.ready.then((registration) => {
+        registration.active?.postMessage({ type: 'CHECK_DUE_ALARMS' });
+      }).catch(() => {});
+    };
+    document.addEventListener('visibilitychange', () => {
+      if (document.visibilityState === 'visible') triggerDueAlarmCheck();
+    });
+    window.addEventListener('focus', triggerDueAlarmCheck);
+  }
 }
 
 createRoot(document.getElementById('root')!).render(

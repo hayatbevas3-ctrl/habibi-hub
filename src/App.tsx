@@ -661,7 +661,7 @@ export default function App() {
           : prev
       );
 
-      addHasanat(Math.round(planConfig.hasanatBonus / 10));
+      addHasanat(planConfig.hasanatBonus);
 
       const activatedLabel =
         planConfig.id === 'vip'
@@ -2411,7 +2411,7 @@ export default function App() {
 
   const incrementDua = useCallback(() => {
     setDuaCount(prev => prev + 1);
-    addHasanat(2);
+    addHasanat(1);
   }, [addHasanat]);
 
   const updateStreak = useCallback(() => {
@@ -2434,11 +2434,11 @@ export default function App() {
 
   const incrementVerse = useCallback(() => {
     setVersesRead(prev => prev + 1);
-    addHasanat(10);
+    addHasanat(1);
   }, [addHasanat]);
 
-  const level = Math.floor(hasanat / 500) + 1;
-  const levelProgress = ((hasanat % 500) / 500) * 100;
+  const level = Math.floor(hasanat / 100) + 1;
+  const levelProgress = ((hasanat % 100) / 100) * 100;
   const prevLevel = useRef(level);
 
   useEffect(() => {
@@ -2814,6 +2814,13 @@ export default function App() {
     } catch {}
   }, [selectedReciter]);
 
+  // Listen for tour readiness signals queued during signup/onboarding
+  useEffect(() => {
+    const onTourReady = () => setTourPendingTick((t) => t + 1);
+    window.addEventListener('sanctuary_tour_ready', onTourReady);
+    return () => window.removeEventListener('sanctuary_tour_ready', onTourReady);
+  }, []);
+
   // Automatically launch guided tour strictly once for each genuinely brand-new user
   useEffect(() => {
     if (authLoading || showSplash || !currentUser || needsOnboarding) return;
@@ -2934,7 +2941,7 @@ export default function App() {
           createdAt: serverTimestamp()
         });
         notificationService.notify('Sanctuary Expanded', 'Verse added to your curated wisdom.', 'system', '/bookmarks');
-        addHasanat(5);
+        addHasanat(2);
       }
     } catch (error) {
       handleFirestoreError(error, OperationType.WRITE, `users/${currentUser.uid}/ayahBookmarks/${bookmarkId}`);
@@ -3412,8 +3419,12 @@ export default function App() {
         </header>
 
       {/* Content Scroll Area */}
-        <div className={`flex-1 min-w-0 pt-16 md:pt-0 md:pb-12 ${isChatKeyboardOpen && activeTab === 'chat' ? 'pb-0' : 'pb-36'}`}>
-          <div className={`max-w-6xl mx-auto md:p-10 ${isChatKeyboardOpen && activeTab === 'chat' ? 'px-2 py-1 sm:px-6 sm:py-3' : 'px-3 py-3 sm:px-6 sm:py-6'}`}>
+        <div className={`flex-1 min-w-0 pt-16 md:pt-0 ${['/memorise', '/aliyah', '/aliyah-memorise', '/hifz'].includes(location.pathname) ? 'md:pb-0 pb-20' : `md:pb-12 ${isChatKeyboardOpen && activeTab === 'chat' ? 'pb-0' : 'pb-36'}`}`}>
+          <div className={
+            ['/memorise', '/aliyah', '/aliyah-memorise', '/hifz'].includes(location.pathname)
+              ? 'w-full'
+              : `max-w-6xl mx-auto md:p-10 ${isChatKeyboardOpen && activeTab === 'chat' ? 'px-2 py-1 sm:px-6 sm:py-3' : 'px-3 py-3 sm:px-6 sm:py-6'}`
+          }>
             {currentUser && (
               <Suspense fallback={<div className="py-16 text-center text-sm font-bold text-app-text-muted">Loading...</div>}>
                 <Routes location={location}>

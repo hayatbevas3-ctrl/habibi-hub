@@ -121,9 +121,12 @@ export default function OnboardingView({ user, onComplete }: OnboardingViewProps
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
           contents: [{ role: 'user', parts: [{ text: `Generate a short (max 15 words), poetic, spiritual bio for a person named ${displayName} who is starting their journey in a digital sanctuary app. Return only the bio text.` }] }],
-          systemInstruction: "You are a specialized spiritual bio generator. Output only the bio, no quotes."
+          systemInstruction: "You are a specialized spiritual bio generator. Output only the bio, no quotes.",
+          responseLength: 'short',
+          webSearch: false
         })
       });
+      if (!response.ok) throw new Error(`Status ${response.status}`);
       const data = await response.json();
       if (data.text) {
         setBio(data.text.trim());

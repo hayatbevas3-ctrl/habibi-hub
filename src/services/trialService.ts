@@ -207,7 +207,11 @@ class TrialService {
       localStorage.removeItem(STORAGE_PREMIUM_STARTED_KEY);
       localStorage.removeItem(STORAGE_PAID_AMOUNT_KEY);
       localStorage.removeItem(CONFIRMED_PAYMENT_SYNC_KEY);
-      localStorage.setItem(STORAGE_SUBSCRIPTION_EXPIRED_KEY, 'true');
+      if (uid) {
+        localStorage.setItem(`${STORAGE_SUBSCRIPTION_EXPIRED_KEY}_${uid}`, 'true');
+      } else {
+        localStorage.setItem(STORAGE_SUBSCRIPTION_EXPIRED_KEY, 'true');
+      }
 
       const updateCachedProfile = (key: string) => {
         const raw = localStorage.getItem(key);
@@ -342,7 +346,9 @@ class TrialService {
 
     let subscriptionExpired = false;
     try {
-      subscriptionExpired = localStorage.getItem(STORAGE_SUBSCRIPTION_EXPIRED_KEY) === 'true';
+      subscriptionExpired = currentUid
+        ? localStorage.getItem(`${STORAGE_SUBSCRIPTION_EXPIRED_KEY}_${currentUid}`) === 'true'
+        : localStorage.getItem(STORAGE_SUBSCRIPTION_EXPIRED_KEY) === 'true';
     } catch {
       subscriptionExpired = false;
     }
@@ -488,7 +494,7 @@ class TrialService {
       daysRemaining,
       hoursRemaining,
       minutesRemaining,
-      tier: 'free_trial'
+      tier: isTrialExpired ? 'free' : 'free_trial'
     };
   }
 
@@ -757,6 +763,7 @@ class TrialService {
     const startedIso = new Date(now).toISOString();
     const expiresDate = new Date(now + days * 86400000).toISOString();
     localStorage.removeItem(STORAGE_SUBSCRIPTION_EXPIRED_KEY);
+    if (uid) localStorage.removeItem(`${STORAGE_SUBSCRIPTION_EXPIRED_KEY}_${uid}`);
     localStorage.setItem(STORAGE_PREMIUM_KEY, 'true');
     const resolvedUid =
       uid ||

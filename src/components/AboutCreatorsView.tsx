@@ -85,7 +85,7 @@ export default function AboutCreatorsView({ onBack, addHasanat }: AboutCreatorsV
     const next = duasSent + 1;
     setDuasSent(next);
     localStorage.setItem('sanctuary_creator_duas_sent', String(next));
-    if (addHasanat) addHasanat(15);
+    if (addHasanat) addHasanat(3);
     setDuaToast(true);
     setTimeout(() => setDuaToast(false), 2500);
   };
@@ -145,7 +145,7 @@ export default function AboutCreatorsView({ onBack, addHasanat }: AboutCreatorsV
     setSupportMessage('');
     setIsSendingMessage(false);
     setMessageSent(true);
-    if (addHasanat) addHasanat(25);
+    if (addHasanat) addHasanat(5);
   };
 
   const handleDirectEmailApp = () => {

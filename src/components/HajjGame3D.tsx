@@ -209,7 +209,7 @@ export default function HajjGame3D({ onClose, addHasanat }: HajjGame3DProps) {
   const selectGender = (g: 'brother' | 'sister') => {
     setGender(g);
     playBeep();
-    awardPoints(30);
+    awardPoints(5);
     setCurrentStep('talbiyah');
   };
 
@@ -220,7 +220,7 @@ export default function HajjGame3D({ onClose, addHasanat }: HajjGame3DProps) {
     setTalbiyahBeats(prev => [...prev, Date.now()]);
     if (talbiyahBeats.length >= 6) {
       playSuccess();
-      awardPoints(40);
+      awardPoints(8);
       setCurrentStep('tawaf');
     }
   };
@@ -240,7 +240,7 @@ export default function HajjGame3D({ onClose, addHasanat }: HajjGame3DProps) {
               if (nr >= 7) {
                 setIsWalkingTawaf(false);
                 setTimeout(() => {
-                  awardPoints(60);
+                  awardPoints(10);
                   setCurrentStep('sai');
                 }, 1000);
               }
@@ -270,7 +270,7 @@ export default function HajjGame3D({ onClose, addHasanat }: HajjGame3DProps) {
           const nl = l + 1;
           if (nl >= 7) {
             setTimeout(() => {
-              awardPoints(60);
+              awardPoints(10);
               setCurrentStep('mina');
             }, 1000);
           }
@@ -285,7 +285,7 @@ export default function HajjGame3D({ onClose, addHasanat }: HajjGame3DProps) {
           const nl = l + 1;
           if (nl >= 7) {
             setTimeout(() => {
-              awardPoints(60);
+              awardPoints(10);
               setCurrentStep('mina');
             }, 1000);
           }
@@ -304,7 +304,7 @@ export default function HajjGame3D({ onClose, addHasanat }: HajjGame3DProps) {
       const next = prev + 1;
       if (next >= dhikrRequired) {
         playSuccess();
-        awardPoints(40);
+        awardPoints(8);
         setTimeout(() => {
           setCurrentStep('arafat');
         }, 1200);
@@ -326,7 +326,7 @@ export default function HajjGame3D({ onClose, addHasanat }: HajjGame3DProps) {
   const completeArafat = () => {
     if (selectedDuas.length < 3) return;
     playSuccess();
-    awardPoints(50);
+    awardPoints(10);
     setArafatCompleted(true);
     setTimeout(() => {
       setCurrentStep('muzdalifah');
@@ -341,7 +341,7 @@ export default function HajjGame3D({ onClose, addHasanat }: HajjGame3DProps) {
       const next = prev + 1;
       if (next >= 7) {
         playSuccess();
-        awardPoints(40);
+        awardPoints(8);
         setTimeout(() => {
           setCurrentStep('jamarat');
         }, 1200);
@@ -369,7 +369,7 @@ export default function HajjGame3D({ onClose, addHasanat }: HajjGame3DProps) {
           const next = h + 1;
           if (next >= 7) {
             setTimeout(() => {
-              awardPoints(50);
+              awardPoints(10);
               setCurrentStep('completion');
             }, 1500);
           }

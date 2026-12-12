@@ -705,7 +705,7 @@ export default function HomeView({
     playTactileChime('like');
     const res = await IslamicWisdomService.toggleLikeTeaching(id, currentUser);
     if (res.liked && addHasanat) {
-      addHasanat(2);
+      addHasanat(1);
     }
   };
 
@@ -728,7 +728,7 @@ export default function HomeView({
         setTeachingComments(prev => [...prev.filter(c => c.id !== created.id), created]);
         setTeachingCommentText('');
         setReplyingToTeachingComment(null);
-        if (addHasanat) addHasanat(5);
+        if (addHasanat) addHasanat(2);
       }
     } finally {
       setIsSubmittingTeachingComment(false);
@@ -881,7 +881,7 @@ export default function HomeView({
     });
 
     if (!prayersCompleted[name] && addHasanat) {
-      addHasanat(2);
+      addHasanat(1);
     }
   };
 
@@ -890,7 +890,7 @@ export default function HomeView({
     setHadithReflected(next);
     localStorage.setItem(`daily_vigor_hadith_${todayKey}`, String(next));
     if (next && addHasanat) {
-      addHasanat(2);
+      addHasanat(1);
     }
   };
 
@@ -1153,7 +1153,7 @@ export default function HomeView({
 
     if (res.added) {
       setShowHeartPop(true);
-      if (addHasanat) addHasanat(2);
+      if (addHasanat) addHasanat(1);
       setTimeout(() => setShowHeartPop(false), 900);
     }
   };
@@ -1187,7 +1187,7 @@ export default function HomeView({
         setWisdomCommentText('');
         setReplyingToWisdomComment(null);
         setShowWisdomComments(true);
-        if (addHasanat) addHasanat(5);
+        if (addHasanat) addHasanat(2);
       }
     } finally {
       setIsSubmittingWisdomComment(false);
@@ -2461,7 +2461,7 @@ export default function HomeView({
                     next[idx] = !next[idx];
                     setShawwalFastDays(next);
                     localStorage.setItem('sanctuary_shawwal_six_days', JSON.stringify(next));
-                    if (next[idx] && addHasanat) addHasanat(25);
+                    if (next[idx] && addHasanat) addHasanat(5);
                   }}
                   className={`min-w-[40px] min-h-[40px] rounded-xl border text-xs font-mono font-bold cursor-pointer transition-colors ${
                     done
@@ -2568,7 +2568,7 @@ export default function HomeView({
           type="button"
           onClick={() => {
             if (updateStreak) updateStreak();
-            if (addHasanat) addHasanat(5);
+            if (addHasanat) addHasanat(1);
           }}
           className={`min-h-[42px] px-5 py-2 rounded-xl font-bold text-xs transition-colors cursor-pointer flex items-center gap-2 shrink-0 ${
             streak >= 7
@@ -2577,8 +2577,52 @@ export default function HomeView({
           }`}
         >
           <Flame size={14} className={streak >= 7 ? 'fill-current' : ''} />
-          <span>{streak >= 7 ? 'Stoke The Flame (+5)' : 'Claim Daily Streak (+5)'}</span>
+          <span>{streak >= 7 ? 'Stoke The Flame (+2)' : 'Claim Daily Streak (+2)'}</span>
         </button>
+      </section>
+
+      {/* 6. INVITE FRIENDS & START TODAY'S CHALLENGE */}
+      <section className="py-5 border-b border-slate-200 dark:border-white/10 flex flex-col md:flex-row md:items-center justify-between gap-4">
+        <div className="space-y-1 max-w-2xl">
+          <p className="text-[11px] font-bold uppercase tracking-[0.2em] text-emerald-700 dark:text-emerald-400">
+            Sadaqah Jariyah · Share the Light
+          </p>
+          <h4 className="text-base sm:text-lg font-bold text-slate-900 dark:text-white tracking-tight">
+            Invite someone you care about to recite one page today
+          </h4>
+          <p className="text-xs text-slate-600 dark:text-slate-400 leading-relaxed">
+            &ldquo;Whoever guides someone to goodness will have a reward like one who did it.&rdquo; — Sahih Muslim 1893
+          </p>
+        </div>
+        <div className="flex flex-wrap items-center gap-2.5 shrink-0">
+          <button
+            type="button"
+            onClick={() => onNavigate('resources', { resId: 'memorise' })}
+            className="min-h-[42px] px-4 py-2 rounded-xl bg-slate-100 hover:bg-slate-200 dark:bg-white/[0.06] dark:hover:bg-white/10 text-slate-900 dark:text-white text-xs font-semibold flex items-center gap-2 transition-colors cursor-pointer whitespace-nowrap shrink-0"
+          >
+            <BookOpen size={14} className="text-emerald-600 dark:text-emerald-400" />
+            <span>Practice Aliyah Memorise</span>
+          </button>
+          <button
+            type="button"
+            onClick={() =>
+              shareService.open({
+                title: 'Join me on Habibi Sanctuary',
+                arabic: 'وَتَعَاوَنُوا عَلَى الْبِرِّ وَالتَّقْوَىٰ',
+                text: 'Practice Quran memorisation with live word-by-word checking, track prayer timings, and share daily reflections on Habibi Sanctuary.',
+                source: 'Surah Al-Ma\'idah 5:2',
+                url: 'https://muslimhabibi.com',
+                onShared: () => {
+                  if (addHasanat) addHasanat(3);
+                },
+              })
+            }
+            className="min-h-[42px] px-4 py-2 rounded-xl bg-emerald-600 hover:bg-emerald-500 text-white dark:bg-emerald-500 dark:hover:bg-emerald-400 dark:text-slate-950 text-xs font-bold flex items-center gap-2 transition-colors cursor-pointer whitespace-nowrap shrink-0"
+          >
+            <Share2 size={14} />
+            <span>Share Habibi Sanctuary</span>
+          </button>
+        </div>
       </section>
 
       {/* 7. DAILY SPIRITUAL VIGOR & DISCIPLINES (Open Editorial) */}
@@ -2700,7 +2744,7 @@ export default function HomeView({
                     : 'bg-brand-primary text-on-primary hover:brightness-110'
                 }`}
               >
-                {hadithReflected ? 'Reflected ✓' : 'Mark Reflected (+2)'}
+                {hadithReflected ? 'Reflected ✓' : 'Mark Reflected (+1)'}
               </button>
               <button
                 type="button"
@@ -2916,7 +2960,7 @@ export default function HomeView({
                       >
                         <Heart size={13} className={isTeachingLiked ? 'fill-current' : ''} />
                         <span className="tabular-nums">{teachingLikesCount}</span>
-                        <span>{isTeachingLiked ? 'Liked' : 'Like (+2)'}</span>
+                        <span>{isTeachingLiked ? 'Liked' : 'Like (+1)'}</span>
                       </button>
 
                       <button

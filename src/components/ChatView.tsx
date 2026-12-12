@@ -745,7 +745,7 @@ export default function ChatView({
 
     const nextSent = [...sentRequests, member.id];
     saveSentRequests(nextSent);
-    if (addHasanat) addHasanat(3);
+    if (addHasanat) addHasanat(1);
 
     const senderDisplayName =
       myUser.displayName || (myUser.email ? myUser.email.split('@')[0] : 'Sanctuary Member');
@@ -880,7 +880,7 @@ export default function ChatView({
     setActiveRoom(existingRoom);
     setActiveTab('messages');
     setMobileViewState('chat');
-    if (addHasanat) addHasanat(10);
+    if (addHasanat) addHasanat(2);
   };
 
   // Decline request
@@ -1466,7 +1466,7 @@ export default function ChatView({
       localStorage.setItem(localRoomsKey, JSON.stringify(prevRooms));
       setRooms(prev => prev.map(r => r.id === activeRoom.id ? updatedRoom : r));
 
-      if (addHasanat) addHasanat(5);
+      if (addHasanat) addHasanat(1);
 
       if (activeRoom.id === 'group_general_circle' || activeRoom.id === 'group_quran_study') {
         setIsTyping(true);
@@ -1518,7 +1518,7 @@ export default function ChatView({
       if (msgData.replyTo) payload.replyTo = msgData.replyTo;
 
       await addDoc(collection(db, `rooms/${activeRoom.id}/messages`), payload);
-      if (addHasanat) addHasanat(5);
+      if (addHasanat) addHasanat(1);
 
       const previewText = audioToSend ? '🎙️ Voice Note' : (imageToSend ? '📷 Photo' : textToSend);
       await setDoc(doc(db, 'rooms', activeRoom.id), {

@@ -393,8 +393,8 @@ export default function KhatamJourneyView({
         setKhatamComments(prev => [...prev.filter(c => c.id !== created.id), created]);
         setCommentText('');
         setReplyingToComment(null);
-        if (addHasanat) addHasanat(10);
-        showToast('Reflection comment posted! +10 Hasanat ✨');
+        if (addHasanat) addHasanat(2);
+        showToast('Reflection comment posted! +2 Hasanat ✨');
       }
     } finally {
       setIsSubmittingComment(false);
@@ -443,8 +443,8 @@ export default function KhatamJourneyView({
       next = completedJuz.filter(j => j !== juzNum);
     } else {
       next = [...completedJuz, juzNum];
-      if (addHasanat) addHasanat(50);
-      showToast(`Juz ${juzNum} marked completed! +50 Hasanat earned 🌟`);
+      if (addHasanat) addHasanat(8);
+      showToast(`Juz ${juzNum} marked completed! +8 Hasanat earned 🌟`);
     }
     setCompletedJuz(next);
     localStorage.setItem('sanctuary_khatam_completed_juz', JSON.stringify(next));
@@ -463,8 +463,8 @@ export default function KhatamJourneyView({
     const next = [...watchedVideoIds, video.id];
     setWatchedVideoIds(next);
     localStorage.setItem('sanctuary_khatam_watched_videos', JSON.stringify(next));
-    if (addHasanat) addHasanat(25);
-    showToast(`Claimed +25 Hasanat for watching "${video.title.slice(0, 30)}..." ✨`);
+    if (addHasanat) addHasanat(5);
+    showToast(`Claimed +5 Hasanat for watching "${video.title.slice(0, 30)}..." ✨`);
   };
 
   const handleVideoReaction = async (
@@ -556,8 +556,8 @@ export default function KhatamJourneyView({
     if (!isRemoving) {
       const emojiMap = { heart: '❤️', like: '👍', sparkle: '✨', dua: '🤲' };
       setActiveBurst({ videoId: video.id, emoji: emojiMap[reactionType], id: Date.now() });
-      if (addHasanat) addHasanat(5);
-      showToast(`${emojiMap[reactionType]} Reacted to video reflection! +5 Hasanat ✨`);
+      if (addHasanat) addHasanat(1);
+      showToast(`${emojiMap[reactionType]} Reacted to video reflection! +1 Hasanat ✨`);
     } else {
       showToast("Reaction removed.");
     }
@@ -680,8 +680,8 @@ export default function KhatamJourneyView({
     setIsPostingToHub(false);
     if (res.success) {
       setHubPostSuccess(true);
-      if (addHasanat) addHasanat(15);
-      showToast(`Shared to Ummah Hub! +15 Hasanat ✨`);
+      if (addHasanat) addHasanat(3);
+      showToast(`Shared to Ummah Hub! +3 Hasanat ✨`);
       setTimeout(() => {
         setSharingVideo(null);
         setHubPostSuccess(false);
@@ -1701,12 +1701,12 @@ export default function KhatamJourneyView({
               <button
                 type="button"
                 onClick={() => {
-                  if (addHasanat) addHasanat(15);
-                  showToast('Ameen Ya Rabb! +15 Hasanat earned ✨');
+                  if (addHasanat) addHasanat(3);
+                  showToast('Ameen Ya Rabb! +3 Hasanat earned ✨');
                 }}
                 className="min-h-[44px] px-4 py-2.5 rounded-xl bg-amber-400 hover:bg-amber-300 text-black text-xs sm:text-sm font-black transition-colors flex items-center justify-center gap-2 cursor-pointer"
               >
-                <span>Say Ameen (+15)</span>
+                <span>Say Ameen (+3)</span>
               </button>
               <button
                 type="button"

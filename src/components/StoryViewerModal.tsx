@@ -469,7 +469,7 @@ export const StoryViewerModal: React.FC<StoryViewerModalProps> = ({
     }));
 
     if (newLikedState && addHasanat) {
-      addHasanat(5);
+      addHasanat(1);
     }
 
     if (onLikeStory) {
@@ -508,7 +508,7 @@ export const StoryViewerModal: React.FC<StoryViewerModalProps> = ({
       onStoryCommented(currentStory.id, comments.length + 1);
     }
 
-    if (addHasanat) addHasanat(10);
+    if (addHasanat) addHasanat(2);
 
     setTimeout(() => {
       setHasSentReply(false);

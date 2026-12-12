@@ -3,38 +3,22 @@ import { motion, AnimatePresence } from 'motion/react';
 import { 
   Send, 
   Mic, 
-  MicOff,
   Volume2, 
   VolumeX, 
   Trash2, 
   Sparkles, 
   MessageSquare,
-  User,
-  Bot,
-  Crown,
   Plus,
-  History,
   X,
   PanelLeftClose,
   PanelLeftOpen,
-  ChevronRight,
-  MoreVertical,
   BookOpen,
   FileText,
   Paperclip,
-  Play,
-  StopCircle,
   Loader2,
-  PhoneCall,
-  PhoneOff,
   Radio,
   RefreshCw,
   Heart,
-  Smile,
-  Compass,
-  Lightbulb,
-  Headphones,
-  Sliders,
   Copy,
   Check,
   Globe,
@@ -279,12 +263,9 @@ export default function CompanionView({
   };
 
   // Live Talk Pal Voice Call Mode
-  const [isCallActive, setIsCallActive] = useState(false);
   const [autoListenContinuous, setAutoListenContinuous] = useState(true);
   const [liveTranscript, setLiveTranscript] = useState('');
   const [audioWaveLevel, setAudioWaveLevel] = useState<number[]>([12, 24, 18, 32, 16, 28, 14, 20]);
-  const [selectedVoice, setSelectedVoice] = useState<string>('default');
-  const [availableVoices, setAvailableVoices] = useState<SpeechSynthesisVoice[]>([]);
 
   const scrollRef = useRef<HTMLDivElement>(null);
   const fileInputRef = useRef<HTMLInputElement>(null);
@@ -293,22 +274,10 @@ export default function CompanionView({
   const isSpeakingRef = useRef(false);
   const handleTalkSendRef = useRef<(spokenText: string) => void>(() => {});
 
-  // Initialize Speech Synthesis Voices
-  useEffect(() => {
-    if ('speechSynthesis' in window) {
-      const updateVoices = () => {
-        const voices = window.speechSynthesis.getVoices();
-        setAvailableVoices(voices);
-      };
-      updateVoices();
-      window.speechSynthesis.onvoiceschanged = updateVoices;
-    }
-  }, []);
-
   // Audio wave animation simulation when speaking or listening
   useEffect(() => {
     let interval: any;
-    if (isSpeaking || isListening || isCallActive) {
+    if (isSpeaking || isListening) {
       interval = setInterval(() => {
         setAudioWaveLevel(
           Array.from({ length: 8 }, () => Math.floor(Math.random() * 38) + 8)
@@ -318,7 +287,7 @@ export default function CompanionView({
       setAudioWaveLevel([10, 16, 12, 20, 14, 18, 10, 12]);
     }
     return () => clearInterval(interval);
-  }, [isSpeaking, isListening, isCallActive]);
+  }, [isSpeaking, isListening]);
 
   // Subscribe to VoiceService for audio playback state
   useEffect(() => {
@@ -699,18 +668,34 @@ export default function CompanionView({
       }
       activeTargetConvId = currentConvId;
 
-      // 2. Add user message (keep optimistic React UI updated immediately)
-      const userMsg: Message = {
-        id: `msg_user_${Date.now()}`,
-        role: 'user',
-        content: userText,
-        attachments: currentAttachments,
-        timestamp: new Date().toISOString()
-      };
+      const baseHistory = messages.filter(m => !m.isError && m.id !== dismissErrorId);
+      const lastExistingMsg = baseHistory[baseHistory.length - 1];
+      const isRetryingExistingUserMsg =
+        Boolean(dismissErrorId) &&
+        lastExistingMsg?.role === 'user' &&
+        (lastExistingMsg.content || '').trim() === userText.trim() &&
+        currentAttachments.length === 0;
+
+      // 2. Add user message (avoid duplicating it if retrying an existing failed turn)
+      const userMsg: Message = isRetryingExistingUserMsg
+        ? lastExistingMsg
+        : {
+            id: `msg_user_${Date.now()}`,
+            role: 'user',
+            content: userText,
+            attachments: currentAttachments,
+            timestamp: new Date().toISOString()
+          };
 
       if (useLocalStorageOnly) {
-        appendLocalMessage(currentConvId, userMsg);
-      } else {
+        const keyMsgs = `sanctuary_ai_msgs_${currentConvId}`;
+        const rawMsgs = localStorage.getItem(keyMsgs);
+        const existingMsgs: Message[] = rawMsgs ? JSON.parse(rawMsgs) : [];
+        const cleaned = dismissErrorId ? existingMsgs.filter(m => m.id !== dismissErrorId) : existingMsgs;
+        const updatedMsgs = isRetryingExistingUserMsg ? cleaned : [...cleaned, userMsg];
+        localStorage.setItem(keyMsgs, JSON.stringify(updatedMsgs));
+        setMessages(updatedMsgs);
+      } else if (!isRetryingExistingUserMsg) {
         setMessages(prev => [...prev, userMsg]);
         try {
           const msgRef = collection(db, `ai_conversations/${currentConvId}/messages`);
@@ -731,8 +716,7 @@ export default function CompanionView({
       }
 
       // 3. Build conversation history (excluding previous transient error notices)
-      const baseHistory = messages.filter(m => !m.isError && m.id !== dismissErrorId);
-      const allMsgs = baseHistory.concat(userMsg);
+      const allMsgs = isRetryingExistingUserMsg ? baseHistory : baseHistory.concat(userMsg);
       const contents = allMsgs.map(m => {
         const parts: any[] = [];
         if (m.content && m.content.trim()) {
@@ -931,12 +915,12 @@ export default function CompanionView({
         }
       }
 
-      addHasanat(25);
+      addHasanat(3);
 
       // Voice response handling
-      if (voiceEnabled || isFromTalkMode || isCallActive) {
+      if (voiceEnabled || isFromTalkMode) {
         speakText(assistantText, () => {
-          if ((isFromTalkMode || isCallActive) && autoListenContinuous) {
+          if (isFromTalkMode && autoListenContinuous) {
             setTimeout(() => {
               startTalkListening();
             }, 400);

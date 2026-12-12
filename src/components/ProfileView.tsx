@@ -473,9 +473,12 @@ export default function ProfileView({
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
           contents: [{ role: 'user', parts: [{ text: `Generate a short (max 20 words), poetic, spiritual bio for a person named ${editName}. Focus on peace, growth, and the ummah. Return only the bio text.` }] }],
-          systemInstruction: "You are a specialized spiritual bio generator for the Sanctuary app. Output only the bio, no quotes or intro."
+          systemInstruction: "You are a specialized spiritual bio generator for the Sanctuary app. Output only the bio, no quotes or intro.",
+          responseLength: 'short',
+          webSearch: false
         })
       });
+      if (!response.ok) throw new Error(`Status ${response.status}`);
       const data = await response.json();
       if (data.text) {
         setEditBio(data.text.trim());

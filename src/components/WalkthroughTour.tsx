@@ -701,9 +701,9 @@ export default function WalkthroughTour({
       try {
         localStorage.setItem(rewardKey, 'true');
       } catch {}
-      addHasanat(50);
+      addHasanat(10);
       window.dispatchEvent(new CustomEvent('hasanat_earned_popup', { 
-        detail: { amount: 50, reason: "Sanctuary Tour Completed! +50 Hasanat!" } 
+        detail: { amount: 10, reason: "Sanctuary Tour Completed! +10 Hasanat!" } 
       }));
     }
     try {

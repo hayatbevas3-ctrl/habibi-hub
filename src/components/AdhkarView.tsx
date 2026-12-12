@@ -208,7 +208,7 @@ export default function AdhkarView({
 
     if (targetState) {
       triggerHaptic();
-      addHasanat(2);
+      addHasanat(1);
       incrementDua();
     }
 
@@ -256,7 +256,7 @@ export default function AdhkarView({
         } else {
           sessionActiveRef.current = false;
           setIsSessionActive(false);
-          addHasanat(5);
+          addHasanat(2);
         }
       }, 1000);
     });

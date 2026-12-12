@@ -14,6 +14,26 @@ export interface ShareablePayload {
 
 type ShareListener = (payload: ShareablePayload | null) => void;
 
+export const CANONICAL_PUBLIC_WEB_URL = 'https://muslimhabibi.com';
+
+export function getPublicShareUrl(rawUrl?: string): string {
+  const candidate = rawUrl || (typeof window !== 'undefined' ? window.location.href : CANONICAL_PUBLIC_WEB_URL);
+  if (!candidate) return CANONICAL_PUBLIC_WEB_URL;
+  try {
+    const parsed = new URL(candidate, CANONICAL_PUBLIC_WEB_URL);
+    const isLocalOrigin =
+      parsed.protocol === 'capacitor:' ||
+      parsed.hostname === 'localhost' ||
+      parsed.hostname === '127.0.0.1';
+    if (isLocalOrigin) {
+      return `${CANONICAL_PUBLIC_WEB_URL}${parsed.hash || ''}`;
+    }
+    return parsed.toString();
+  } catch {
+    return CANONICAL_PUBLIC_WEB_URL;
+  }
+}
+
 class ShareManager {
   private activePayload: ShareablePayload | null = null;
   private listeners: Set<ShareListener> = new Set();
@@ -31,10 +51,9 @@ class ShareManager {
   }
 
   open(payload: ShareablePayload) {
-    // Ensure URL has a fallback to current web domain
     const cleanPayload: ShareablePayload = {
       ...payload,
-      url: payload.url || (typeof window !== 'undefined' ? window.location.href : 'https://habibisanctuary.app')
+      url: getPublicShareUrl(payload.url)
     };
     this.activePayload = cleanPayload;
     this.notify();
@@ -51,52 +70,59 @@ class ShareManager {
 
   // Generate platform-specific share URLs
   getWhatsAppUrl(payload: ShareablePayload): string {
+    const shareUrl = getPublicShareUrl(payload.url);
     const lines = [
       `*${payload.title}*`,
       payload.arabic ? `\n"${payload.arabic}"\n` : '',
       payload.text,
       payload.source ? `\n— _${payload.source}_` : (payload.author ? `\n— _${payload.author}_` : ''),
-      payload.url ? `\n\n🔗 ${payload.url}` : ''
+      shareUrl ? `\n\n${shareUrl}` : ''
     ].filter(Boolean).join('\n');
     return `https://api.whatsapp.com/send?text=${encodeURIComponent(lines.trim())}`;
   }
 
   getTelegramUrl(payload: ShareablePayload): string {
+    const shareUrl = getPublicShareUrl(payload.url);
     const text = [
       payload.title,
       payload.arabic ? `\n${payload.arabic}\n` : '',
       payload.text,
       payload.source ? `— ${payload.source}` : (payload.author ? `— ${payload.author}` : '')
     ].filter(Boolean).join('\n');
-    return `https://t.me/share/url?url=${encodeURIComponent(payload.url || window.location.href)}&text=${encodeURIComponent(text)}`;
+    return `https://t.me/share/url?url=${encodeURIComponent(shareUrl)}&text=${encodeURIComponent(text)}`;
   }
 
   getTwitterUrl(payload: ShareablePayload): string {
+    const shareUrl = getPublicShareUrl(payload.url);
     const text = [
       payload.arabic ? `${payload.arabic}\n` : '',
       payload.text.length > 180 ? `${payload.text.slice(0, 175)}...` : payload.text,
       payload.source ? `— ${payload.source}` : ''
     ].filter(Boolean).join(' ');
-    return `https://twitter.com/intent/tweet?text=${encodeURIComponent(text)}&url=${encodeURIComponent(payload.url || window.location.href)}`;
+    return `https://twitter.com/intent/tweet?text=${encodeURIComponent(text)}&url=${encodeURIComponent(shareUrl)}`;
   }
 
   getFacebookUrl(payload: ShareablePayload): string {
-    return `https://www.facebook.com/sharer/sharer.php?u=${encodeURIComponent(payload.url || window.location.href)}&quote=${encodeURIComponent(payload.text)}`;
+    const shareUrl = getPublicShareUrl(payload.url);
+    return `https://www.facebook.com/sharer/sharer.php?u=${encodeURIComponent(shareUrl)}&quote=${encodeURIComponent(payload.text)}`;
   }
 
   getLinkedInUrl(payload: ShareablePayload): string {
-    return `https://www.linkedin.com/sharing/share-offsite/?url=${encodeURIComponent(payload.url || window.location.href)}`;
+    const shareUrl = getPublicShareUrl(payload.url);
+    return `https://www.linkedin.com/sharing/share-offsite/?url=${encodeURIComponent(shareUrl)}`;
   }
 
   getEmailUrl(payload: ShareablePayload): string {
-    const subject = encodeURIComponent(`Aloha Sanctuary: ${payload.title}`);
+    const shareUrl = getPublicShareUrl(payload.url);
+    const subject = encodeURIComponent(`Habibi Sanctuary: ${payload.title}`);
     const body = encodeURIComponent(
-      `${payload.title}\n\n${payload.arabic ? payload.arabic + '\n\n' : ''}${payload.text}\n\n${payload.source || payload.author || ''}\n\nShared via Aloha Sanctuary:\n${payload.url || window.location.href}`
+      `${payload.title}\n\n${payload.arabic ? payload.arabic + '\n\n' : ''}${payload.text}\n\n${payload.source || payload.author || ''}\n\nShared via Habibi Sanctuary:\n${shareUrl}`
     );
     return `mailto:?subject=${subject}&body=${body}`;
   }
 
   async triggerNativeShare(payload: ShareablePayload): Promise<boolean> {
+    const shareUrl = getPublicShareUrl(payload.url);
     if (typeof navigator !== 'undefined' && navigator.share) {
       try {
         await navigator.share({
@@ -106,7 +132,7 @@ class ShareManager {
             payload.text,
             payload.source ? `\n— ${payload.source}` : ''
           ].filter(Boolean).join(' '),
-          url: payload.url || window.location.href
+          url: shareUrl
         });
         return true;
       } catch (e: any) {

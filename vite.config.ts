@@ -32,8 +32,9 @@ function maplibreWorkerEs2020Plugin(): Plugin {
 }
 
 export default defineConfig(() => {
+  const isCapacitorBuild = process.env.BUILD_TARGET === 'capacitor';
   return {
-    base: './',
+    base: isCapacitorBuild ? './' : '/',
     plugins: [react(), tailwindcss(), maplibreWorkerEs2020Plugin()],
     resolve: {
       alias: {

@@ -652,7 +652,7 @@ export default function RamadanHub({
 
     if (newLogs[key]) {
       playLocalChime('deed');
-      if (addHasanat) addHasanat(10);
+      if (addHasanat) addHasanat(2);
       if (key === 'fasting') {
         const nextCal = { ...fastCalendar, [ramadanDay]: 'fasted' as FastDayStatus };
         setFastCalendar(nextCal);
@@ -670,7 +670,7 @@ export default function RamadanHub({
     localStorage.setItem('ramadan_30day_fast_status', JSON.stringify(updated));
     if (next === 'fasted') {
       playLocalChime('deed');
-      if (addHasanat) addHasanat(15);
+      if (addHasanat) addHasanat(3);
     }
   };
 
@@ -683,7 +683,7 @@ export default function RamadanHub({
     localStorage.setItem('ramadan_completed_juz', JSON.stringify(nextMap));
     playLocalChime('deed');
     if (!completedJuzMap[juzNum] && addHasanat) {
-      addHasanat(25);
+      addHasanat(5);
     }
   };
 
@@ -693,7 +693,7 @@ export default function RamadanHub({
     localStorage.setItem(`ramadan_prayer_pages_day_${ramadanDay}`, JSON.stringify(next));
     if (next[prayer]) {
       playLocalChime('deed');
-      if (addHasanat) addHasanat(10);
+      if (addHasanat) addHasanat(2);
     }
   };
 
@@ -705,7 +705,7 @@ export default function RamadanHub({
     localStorage.setItem(`ramadan_laylatul_checks_day_${ramadanDay}`, JSON.stringify(next));
     if (next[key]) {
       playLocalChime('deed');
-      if (addHasanat) addHasanat(20);
+      if (addHasanat) addHasanat(4);
     }
   };
 
@@ -714,7 +714,7 @@ export default function RamadanHub({
     setHydrationGlasses(next);
     localStorage.setItem(`ramadan_hydration_day_${ramadanDay}`, String(next));
     playLocalChime('water');
-    if (addHasanat) addHasanat(5);
+    if (addHasanat) addHasanat(1);
   };
 
   const resetHydration = () => {
@@ -728,7 +728,7 @@ export default function RamadanHub({
     localStorage.setItem(`ramadan_taraweeh_rakats_day_${ramadanDay}`, String(next));
     playLocalChime('deed');
     if (addHasanat && next > currentTaraweehRakats) {
-      addHasanat(10);
+      addHasanat(2);
     }
     if (next >= taraweehMaxRakats && !logs.taraweeh) {
       toggleLog('taraweeh');
@@ -741,7 +741,7 @@ export default function RamadanHub({
     localStorage.setItem(`ramadan_witr_day_${ramadanDay}`, String(next));
     if (next) {
       playLocalChime('deed');
-      if (addHasanat) addHasanat(15);
+      if (addHasanat) addHasanat(3);
     }
   };
 
@@ -751,7 +751,7 @@ export default function RamadanHub({
     localStorage.setItem('ramadan_zakat_fitr_paid', String(next));
     if (next) {
       playLocalChime('iftar');
-      if (addHasanat) addHasanat(50);
+      if (addHasanat) addHasanat(10);
     }
   };
 
@@ -778,7 +778,7 @@ export default function RamadanHub({
     }
     if (next % 33 === 0) {
       playLocalChime('deed');
-      if (addHasanat) addHasanat(15);
+      if (addHasanat) addHasanat(3);
     } else if (addHasanat) {
       addHasanat(1);
     }
@@ -1448,11 +1448,11 @@ export default function RamadanHub({
                 type="button"
                 onClick={() => {
                   handleSpeak('اللَّهُمَّ إِنَّكَ عَفُوٌّ تُحِبُّ الْعَفْوَ فَاعْفُ عَنِّي', 'ar');
-                  if (addHasanat) addHasanat(10);
+                  if (addHasanat) addHasanat(2);
                 }}
                 className="min-h-[44px] px-4 py-2 rounded-xl bg-amber-400 hover:bg-amber-300 text-slate-950 text-xs font-black flex items-center gap-2 cursor-pointer shrink-0"
               >
-                <Volume2 size={14} /> Recite (+10)
+                <Volume2 size={14} /> Recite (+2)
               </button>
             </div>
           </div>
@@ -1785,13 +1785,13 @@ export default function RamadanHub({
                   <button
                     type="button"
                     onClick={() => {
-                      if (addHasanat) addHasanat(5);
+                      if (addHasanat) addHasanat(1);
                       playLocalChime('deed');
                     }}
                     className="min-h-[40px] px-4 py-2 rounded-xl bg-white/5 border border-white/10 hover:border-emerald-400/40 text-slate-200 hover:text-emerald-300 font-bold text-xs transition-colors cursor-pointer flex items-center gap-1.5 self-start"
                   >
                     <CheckCircle2 size={14} />
-                    <span>Log Sunnah Meal (+5)</span>
+                    <span>Log Sunnah Meal (+1)</span>
                   </button>
                 </div>
               ))}

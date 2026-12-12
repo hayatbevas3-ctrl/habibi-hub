@@ -55,7 +55,7 @@ function getActionsForType(type) {
     return [
       { action: 'listen_athan', title: '🔊 Listen Adhan & Du\'a' },
       { action: 'open_qibla', title: '🧭 Qibla Compass' },
-      { action: 'mark_prayed', title: '🤲 Claim +50 Hasanat' }
+      { action: 'mark_prayed', title: '🤲 Claim +5 Hasanat' }
     ];
   }
   if (type === 'adhkar') {
@@ -733,7 +733,7 @@ self.addEventListener('notificationclick', (event) => {
   } else if (action === 'open_qibla') {
     targetPath = '/#/qibla';
   } else if (action === 'mark_prayed') {
-    targetPath = `/?claimed_prayer=${encodeURIComponent(prayerName)}&hasanat=50#/prayers`;
+    targetPath = `/?claimed_prayer=${encodeURIComponent(prayerName)}&hasanat=5#/prayers`;
   } else if (action === 'open_tahajjud') {
     targetPath = '/#/resources?resId=adhkar&category=sleep';
   } else if (action === 'open_calendar' || action === 'open_fasting') {

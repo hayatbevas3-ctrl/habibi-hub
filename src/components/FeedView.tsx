@@ -1560,9 +1560,9 @@ export default function FeedView({
       poll: payload.poll
     };
 
-    if (addHasanat) addHasanat(50);
+    if (addHasanat) addHasanat(5);
     setPosts([optimisticPost, ...posts]);
-    setPublishSuccessMessage(`✨ Reflection published to ${payload.privacy === 'public' ? 'Global Ummah' : 'Friends Circle'}! (+50 Hasanat)`);
+    setPublishSuccessMessage(`✨ Reflection published to ${payload.privacy === 'public' ? 'Global Ummah' : 'Friends Circle'}! (+5 Hasanat)`);
     setTimeout(() => setPublishSuccessMessage(null), 4500);
 
     try {
@@ -1622,7 +1622,7 @@ export default function FeedView({
           'poll.options': newOptions,
           [`poll.userSelections.${userId}`]: optionId
         });
-        if (addHasanat) addHasanat(5);
+        if (addHasanat) addHasanat(1);
       } catch (e) {
         handleFirestoreError(e, OperationType.UPDATE, `posts/${postId}/poll`);
       }
@@ -1877,7 +1877,7 @@ export default function FeedView({
     }
 
     setExpandedCommentsPostId(postId);
-    if (addHasanat) addHasanat(attachedImage ? 25 : 10);
+    if (addHasanat) addHasanat(attachedImage ? 3 : 2);
     
     if (parentCommentId) {
       setReplyingTo(null);
@@ -1950,7 +1950,7 @@ export default function FeedView({
     if (!activeUser) return;
 
     playHapticAudio('like');
-    if (addHasanat) addHasanat(5);
+    if (addHasanat) addHasanat(1);
 
     const post = posts.find(p => p.id === postId);
     if (!post) return;

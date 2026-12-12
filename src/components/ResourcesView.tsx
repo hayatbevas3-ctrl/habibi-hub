@@ -397,9 +397,9 @@ export default function ResourcesView({
   ]);
 
   return (
-    <div className="space-y-8 min-h-screen pb-32">
-      {/* Header Container (Unboxed when browsing Quran) */}
-      {!selectedSurah && (
+    <div className={activeRes === 'memorise' ? 'min-h-screen -mx-3 sm:-mx-6 -my-3 sm:-my-6 md:-m-10' : 'space-y-8 min-h-screen pb-32'}>
+      {/* Header Container (Unboxed when browsing Quran, hidden on Memorise free page) */}
+      {!selectedSurah && activeRes !== 'memorise' && (
         <div
           className={
             activeRes === 'quran'

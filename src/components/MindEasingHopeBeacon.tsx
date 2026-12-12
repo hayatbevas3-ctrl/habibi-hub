@@ -125,7 +125,7 @@ export default function MindEasingHopeBeacon({
         list.push(dailyItem.id);
         setIsBookmarked(true);
         notificationService.notify('Heart Solace Saved', `"${dailyItem.title}" saved to your sanctuary reflections.`, 'system');
-        if (addHasanat) addHasanat(10);
+        if (addHasanat) addHasanat(2);
       }
       localStorage.setItem('sanctuary_hope_bookmarks', JSON.stringify(list));
     } catch (err) {
@@ -139,7 +139,7 @@ export default function MindEasingHopeBeacon({
     navigator.clipboard.writeText(shareText);
     setCopiedText(true);
     setTimeout(() => setCopiedText(false), 2200);
-    if (addHasanat) addHasanat(5);
+    if (addHasanat) addHasanat(1);
   };
 
   const handleShareHope = (e: React.MouseEvent) => {

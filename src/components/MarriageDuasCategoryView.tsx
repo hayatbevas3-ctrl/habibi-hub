@@ -152,7 +152,7 @@ export default function MarriageDuasCategoryView({
 
     if (isFinished && !completedMap[dua.id]) {
       setCompletedMap(prev => ({ ...prev, [dua.id]: true }));
-      addHasanat(5);
+      addHasanat(2);
       incrementDua();
     }
   };

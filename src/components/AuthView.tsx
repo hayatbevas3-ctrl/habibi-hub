@@ -2,17 +2,22 @@ import React, { useState, useRef } from 'react';
 import { motion, AnimatePresence } from 'motion/react';
 import {
   AlertCircle,
+  BookOpen,
   CheckCircle2,
+  Compass,
   Copy,
   Check,
   Eye,
   EyeOff,
   Lock,
   Mail,
+  Mic,
   Moon,
   RefreshCw,
+  Share2,
   ShieldCheck,
   Smartphone,
+  Sparkles,
   User as UserIcon,
 } from 'lucide-react';
 import {
@@ -23,6 +28,7 @@ import {
   mapFirebaseAuthError,
 } from '../lib/sanctuaryAuth.ts';
 import { NativeAudioBridge } from '../services/nativeAudioService.ts';
+import { CANONICAL_PUBLIC_WEB_URL, shareService } from '../services/shareService.ts';
 import kaabaDuaThemeBg from '../assets/images/kaaba_dua_theme_bg_1786900551467.jpg';
 
 interface AuthViewProps {
@@ -50,6 +56,8 @@ export default function AuthView({ onSuccess }: AuthViewProps) {
   const isAndroidNative = NativeAudioBridge.hasGoogleSignIn();
   const anyLoading = emailLoading || googleLoading;
   const [isShakingAuth, setIsShakingAuth] = useState(false);
+  const [activeShowcaseTab, setActiveShowcaseTab] = useState<'memorise' | 'prayer' | 'reflection'>('memorise');
+  const [copiedInvite, setCopiedInvite] = useState(false);
   const shakeTimerRef = useRef<number | null>(null);
 
   const triggerAuthShake = () => {
@@ -184,38 +192,217 @@ export default function AuthView({ onSuccess }: AuthViewProps) {
     setNotice(null);
   };
 
+  const handleShareSanctuary = async () => {
+    const payload = {
+      title: 'Habibi Sanctuary — Quran, Salah & Memorisation',
+      arabic: 'وَرَتِّلِ الْقُرْآنَ تَرْتِيلًا',
+      text: 'Join me on Habibi Sanctuary for live word-by-word Quran memorisation, prayer times, Qibla compass, and daily Prophetic wisdom.',
+      source: 'Surah Al-Muzzammil 73:4',
+      url: CANONICAL_PUBLIC_WEB_URL,
+    };
+    const shared = await shareService.triggerNativeShare(payload);
+    if (!shared) {
+      try {
+        await navigator.clipboard.writeText(`${payload.title}\n${payload.text}\n${CANONICAL_PUBLIC_WEB_URL}`);
+        setCopiedInvite(true);
+        setTimeout(() => setCopiedInvite(false), 2400);
+      } catch {}
+    }
+  };
+
   return (
-    <div className="relative min-h-screen w-full flex flex-col items-center justify-center p-4 sm:p-6 overflow-x-clip">
+    <div className="relative min-h-screen w-full flex flex-col items-center justify-center px-4 py-6 sm:px-8 sm:py-10 overflow-x-clip">
       <div
         className="fixed inset-0 pointer-events-none bg-cover bg-center bg-no-repeat opacity-20 dark:opacity-30 scale-105 transform-gpu z-0"
         style={{ backgroundImage: `url(${kaabaDuaThemeBg})` }}
       />
       <div className="fixed inset-0 pointer-events-none bg-gradient-to-t from-brand-depth via-brand-depth/90 to-brand-depth/75 z-0" />
 
-      <motion.div
-        initial={{ opacity: 0, y: 12 }}
-        animate={{ opacity: 1, y: 0 }}
-        transition={{ duration: 0.3, ease: [0.16, 1, 0.3, 1] }}
-        className="relative z-10 w-full max-w-md my-auto bg-white/95 dark:bg-brand-depth/92 backdrop-blur-xl border border-slate-200 dark:border-white/10 rounded-3xl p-6 sm:p-8 shadow-2xl flex flex-col gap-5"
-      >
-        {/* Header Branding */}
-        <div className="flex flex-col items-center text-center gap-2.5">
-          <div className="w-14 h-14 rounded-2xl bg-brand-primary/15 border border-brand-primary/30 flex items-center justify-center shadow-lg shadow-brand-primary/15">
-            <Moon size={28} className="text-brand-primary fill-brand-primary/20 -rotate-12" />
+      <div className="relative z-10 w-full max-w-6xl mx-auto my-auto grid grid-cols-1 lg:grid-cols-12 gap-8 lg:gap-10 items-stretch">
+        {/* Engaging Sanctuary Showcase (Desktop left, compact top on mobile) */}
+        <motion.section
+          initial={{ opacity: 0, y: 12 }}
+          animate={{ opacity: 1, y: 0 }}
+          transition={{ duration: 0.3, ease: [0.16, 1, 0.3, 1] }}
+          className="lg:col-span-7 flex flex-col justify-between rounded-3xl bg-white/90 dark:bg-brand-depth/85 border border-slate-200 dark:border-white/10 p-6 sm:p-9 shadow-xl"
+        >
+          <div className="space-y-6">
+            <div className="flex items-center justify-between gap-4 border-b border-slate-200 dark:border-white/10 pb-4">
+              <div className="flex items-center gap-3">
+                <div className="w-10 h-10 rounded-xl bg-brand-primary/15 border border-brand-primary/30 flex items-center justify-center shrink-0">
+                  <Moon size={20} className="text-brand-primary fill-brand-primary/20 -rotate-12" />
+                </div>
+                <span className="font-serif text-lg sm:text-xl font-bold tracking-tight text-slate-900 dark:text-white whitespace-nowrap">
+                  Habibi Sanctuary
+                </span>
+              </div>
+              <button
+                type="button"
+                onClick={handleShareSanctuary}
+                className="min-h-[38px] px-3.5 py-1.5 rounded-xl border border-slate-200 dark:border-white/15 bg-slate-50 dark:bg-white/5 hover:bg-slate-100 dark:hover:bg-white/10 text-xs font-semibold text-slate-700 dark:text-sky-200 flex items-center gap-1.5 transition-colors cursor-pointer whitespace-nowrap shrink-0"
+              >
+                {copiedInvite ? <Check size={14} className="text-emerald-500" /> : <Share2 size={14} />}
+                <span>{copiedInvite ? 'Link Copied' : 'Invite Friends'}</span>
+              </button>
+            </div>
+
+            <div className="space-y-3">
+              <p className="text-xs font-semibold text-brand-primary tracking-wide">
+                Quran Memorisation · Prayer &amp; Qibla · Daily Adhkar
+              </p>
+              <h1 className="text-2xl sm:text-4xl font-bold tracking-tight text-slate-900 dark:text-white leading-tight [text-wrap:balance]">
+                A calm digital sanctuary for daily recitation, Salah, and steady spiritual growth.
+              </h1>
+              <p className="text-sm sm:text-base text-slate-600 dark:text-slate-300 leading-relaxed max-w-2xl">
+                Recite aloud with live word-by-word highlighting, follow accurate Makkah &amp; local prayer windows, and connect with a mindful global Ummah.
+              </p>
+            </div>
+
+            {/* Interactive Sanctuary Feature Preview */}
+            <div className="space-y-3 pt-1">
+              <div className="inline-flex items-center gap-1 p-1 rounded-xl bg-slate-100 dark:bg-white/5 border border-slate-200 dark:border-white/10">
+                <button
+                  type="button"
+                  onClick={() => setActiveShowcaseTab('memorise')}
+                  className={`min-h-[38px] px-3.5 py-1.5 rounded-lg text-xs font-semibold transition-colors cursor-pointer flex items-center gap-1.5 whitespace-nowrap shrink-0 ${
+                    activeShowcaseTab === 'memorise'
+                      ? 'bg-white dark:bg-brand-primary text-slate-900 dark:text-[var(--color-on-primary)] shadow-sm'
+                      : 'text-slate-600 dark:text-slate-300 hover:text-slate-900 dark:hover:text-white'
+                  }`}
+                >
+                  <Mic size={13} />
+                  <span>Aliyah Memorise</span>
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setActiveShowcaseTab('prayer')}
+                  className={`min-h-[38px] px-3.5 py-1.5 rounded-lg text-xs font-semibold transition-colors cursor-pointer flex items-center gap-1.5 whitespace-nowrap shrink-0 ${
+                    activeShowcaseTab === 'prayer'
+                      ? 'bg-white dark:bg-brand-primary text-slate-900 dark:text-[var(--color-on-primary)] shadow-sm'
+                      : 'text-slate-600 dark:text-slate-300 hover:text-slate-900 dark:hover:text-white'
+                  }`}
+                >
+                  <Compass size={13} />
+                  <span>Salah &amp; Qibla</span>
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setActiveShowcaseTab('reflection')}
+                  className={`min-h-[38px] px-3.5 py-1.5 rounded-lg text-xs font-semibold transition-colors cursor-pointer flex items-center gap-1.5 whitespace-nowrap shrink-0 ${
+                    activeShowcaseTab === 'reflection'
+                      ? 'bg-white dark:bg-brand-primary text-slate-900 dark:text-[var(--color-on-primary)] shadow-sm'
+                      : 'text-slate-600 dark:text-slate-300 hover:text-slate-900 dark:hover:text-white'
+                  }`}
+                >
+                  <BookOpen size={13} />
+                  <span>Daily Ayah</span>
+                </button>
+              </div>
+
+              <div className="rounded-2xl border border-slate-200 dark:border-white/10 bg-slate-50/90 dark:bg-white/[0.03] p-5 min-h-[146px] flex flex-col justify-center">
+                {activeShowcaseTab === 'memorise' && (
+                  <div className="space-y-3">
+                    <div className="flex items-center justify-between text-xs text-slate-500 dark:text-slate-400">
+                      <span>Surah Al-Fatihah · Live Word Verification</span>
+                      <span className="font-mono tabular-nums text-emerald-600 dark:text-emerald-400 font-semibold">
+                        Self-correcting feedback
+                      </span>
+                    </div>
+                    <p dir="rtl" className="font-arabic text-2xl sm:text-3xl leading-loose text-right">
+                      <span className="text-emerald-600 dark:text-emerald-400">بِسْمِ اللَّهِ</span>{' '}
+                      <span className="text-emerald-600 dark:text-emerald-400">الرَّحْمَـٰنِ</span>{' '}
+                      <span className="text-rose-600 dark:text-rose-400 underline decoration-rose-400/60 underline-offset-8">الرَّحِيمِ</span>
+                    </p>
+                    <p className="text-xs text-slate-600 dark:text-slate-300 leading-relaxed">
+                      Words turn green as you recite accurately. Any slip stays gently marked in red without interrupting your flow until you re-read and correct it.
+                    </p>
+                  </div>
+                )}
+
+                {activeShowcaseTab === 'prayer' && (
+                  <div className="space-y-2.5">
+                    <div className="flex items-center justify-between text-xs text-slate-500 dark:text-slate-400">
+                      <span>Automated Global Prayer Windows</span>
+                      <span className="font-mono tabular-nums text-amber-600 dark:text-amber-300 font-semibold">
+                        Fajr · Dhuhr · Asr · Maghrib · Isha
+                      </span>
+                    </div>
+                    <p className="text-base sm:text-lg font-bold text-slate-900 dark:text-white">
+                      GPS Prayer Timings, Qibla Bearing &amp; Adhan Alerts
+                    </p>
+                    <p className="text-xs text-slate-600 dark:text-slate-300 leading-relaxed">
+                      Follow real-time salah progress, prepare for Tahajjud in the last third of the night, and keep consistent with daily Adhkar.
+                    </p>
+                  </div>
+                )}
+
+                {activeShowcaseTab === 'reflection' && (
+                  <div className="space-y-2.5">
+                    <p dir="rtl" className="font-arabic text-xl sm:text-2xl text-right text-amber-700 dark:text-amber-200 leading-relaxed">
+                      أَلَا بِذِكْرِ اللَّهِ تَطْمَئِنُّ الْقُلُوبُ
+                    </p>
+                    <p className="text-xs sm:text-sm italic text-slate-700 dark:text-slate-200">
+                      "Unquestionably, by the remembrance of Allah hearts are assured." — Ar-Ra&apos;d 13:28
+                    </p>
+                  </div>
+                )}
+              </div>
+            </div>
           </div>
-          <div className="space-y-1">
-            <h2 className="text-2xl sm:text-3xl font-black text-[#0b4f8c] dark:text-sky-300 italic uppercase tracking-tight">
-              Habibi Sanctuary
-            </h2>
-            <p className="text-slate-600 dark:text-slate-400 font-bold uppercase text-[10px] tracking-[0.22em]">
-              {authMode === 'signup'
-                ? 'Create Your Sanctuary Account'
-                : authMode === 'reset'
-                ? 'Reset Account Password'
-                : 'Sign In to Your Sanctuary'}
-            </p>
+
+          <div className="pt-6 mt-6 border-t border-slate-200 dark:border-white/10 grid grid-cols-1 sm:grid-cols-3 gap-4 text-xs">
+            <div className="space-y-1">
+              <p className="font-bold text-slate-900 dark:text-white">01. Guided Recitation</p>
+              <p className="text-slate-600 dark:text-slate-400 leading-relaxed">
+                Open Mushaf memorisation with page grading and Juz directory.
+              </p>
+            </div>
+            <div className="space-y-1">
+              <p className="font-bold text-slate-900 dark:text-white">02. Daily Consistency</p>
+              <p className="text-slate-600 dark:text-slate-400 leading-relaxed">
+                Earn steady Hasanat milestones for prayers, dhikr, and reading.
+              </p>
+            </div>
+            <div className="space-y-1">
+              <p className="font-bold text-slate-900 dark:text-white">03. Android &amp; Web Sync</p>
+              <p className="text-slate-600 dark:text-slate-400 leading-relaxed">
+                {isAndroidNative
+                  ? 'Includes a 3-day full Sanctuary Pass trial in the Android app.'
+                  : 'Free sanctuary tools online with seamless Android app sync.'}
+              </p>
+            </div>
           </div>
-        </div>
+        </motion.section>
+
+        {/* Sign-In / Sign-Up Panel */}
+        <motion.div
+          initial={{ opacity: 0, y: 12 }}
+          animate={{ opacity: 1, y: 0 }}
+          transition={{ duration: 0.3, ease: [0.16, 1, 0.3, 1] }}
+          className="lg:col-span-5 w-full bg-white/95 dark:bg-brand-depth/92 backdrop-blur-xl border border-slate-200 dark:border-white/10 rounded-3xl p-6 sm:p-8 shadow-2xl flex flex-col justify-center gap-5"
+        >
+          {/* Header Branding */}
+          <div className="flex flex-col items-center text-center gap-2">
+            <div className="w-12 h-12 rounded-2xl bg-brand-primary/15 border border-brand-primary/30 flex items-center justify-center shadow-lg shadow-brand-primary/15">
+              <Sparkles size={22} className="text-brand-primary" />
+            </div>
+            <div className="space-y-1">
+              <h2 className="text-xl sm:text-2xl font-bold text-[#0b4f8c] dark:text-sky-300 tracking-tight">
+                {authMode === 'signup'
+                  ? 'Join Habibi Sanctuary'
+                  : authMode === 'reset'
+                  ? 'Reset Account Password'
+                  : 'Welcome Back'}
+              </h2>
+              <p className="text-slate-600 dark:text-slate-400 text-xs">
+                {authMode === 'signup'
+                  ? 'Create a free account to save streaks, bookmarks, and Hifz progress.'
+                  : authMode === 'reset'
+                  ? 'We will send a secure reset link to your email.'
+                  : 'Sign in to continue your Quran, prayer, and spiritual journey.'}
+              </p>
+            </div>
+          </div>
 
         {/* Mode Switcher */}
         {authMode !== 'reset' ? (
@@ -496,7 +683,8 @@ export default function AuthView({ onSuccess }: AuthViewProps) {
             )}
           </div>
         </div>
-      </motion.div>
+        </motion.div>
+      </div>
     </div>
   );
 }

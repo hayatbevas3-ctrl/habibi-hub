@@ -9,14 +9,14 @@
     "start": "node dist/server.cjs",
     "clean": "rm -rf dist",
     "lint": "tsc --noEmit",
-    "cap:build": "npm run clean && vite build && npx cap sync android",
+    "cap:build": "npm run clean && BUILD_TARGET=capacitor vite build && npx cap sync android",
     "cap:sync": "npx cap sync android",
     "cap:open": "npx cap open android",
-    "build:mobile": "npm run clean && vite build && npx cap sync android",
-    "build:android": "npm run clean && vite build && npx cap sync android",
-    "build:apk": "npm run clean && vite build && npx cap sync android && cd android && ./gradlew assembleDebug",
-    "build:apk:release": "npm run clean && vite build && npx cap sync android && cd android && ./gradlew assembleRelease",
-    "build:aab": "npm run clean && vite build && npx cap sync android && cd android && ./gradlew bundleRelease"
+    "build:mobile": "npm run clean && BUILD_TARGET=capacitor vite build && npx cap sync android",
+    "build:android": "npm run clean && BUILD_TARGET=capacitor vite build && npx cap sync android",
+    "build:apk": "npm run clean && BUILD_TARGET=capacitor vite build && npx cap sync android && cd android && ./gradlew assembleDebug",
+    "build:apk:release": "npm run clean && BUILD_TARGET=capacitor vite build && npx cap sync android && cd android && ./gradlew assembleRelease",
+    "build:aab": "npm run clean && BUILD_TARGET=capacitor vite build && npx cap sync android && cd android && ./gradlew bundleRelease"
   },
   "dependencies": {
     "@capacitor/android": "^8.3.3",

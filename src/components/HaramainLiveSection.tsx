@@ -294,7 +294,7 @@ export default function HaramainLiveSection({
       showToast('Reward already claimed for this broadcast!');
       return;
     }
-    const rewardAmount = isSubscribed ? 50 : 25;
+    const rewardAmount = isSubscribed ? 10 : 5;
     const next = [...watchedVideoIds, video.id];
     setWatchedVideoIds(next);
     localStorage.setItem('sanctuary_haramain_watched_videos', JSON.stringify(next));
@@ -366,8 +366,8 @@ export default function HaramainLiveSection({
     if (!isRemoving) {
       const emojiMap = { heart: '❤️', like: '👍', sparkle: '✨', dua: '🤲' };
       setActiveBurst({ videoId: video.id, emoji: emojiMap[reactionType], id: Date.now() });
-      if (addHasanat) addHasanat(5);
-      showToast(`${emojiMap[reactionType]} Reacted to Haramain broadcast! +5 Hasanat ✨`);
+      if (addHasanat) addHasanat(1);
+      showToast(`${emojiMap[reactionType]} Reacted to Haramain broadcast! +1 Hasanat ✨`);
     } else {
       showToast('Reaction removed.');
     }
@@ -393,8 +393,8 @@ export default function HaramainLiveSection({
         setComments((prev) => [...prev.filter((c) => c.id !== created.id), created]);
         setCommentText('');
         setReplyingToComment(null);
-        if (addHasanat) addHasanat(10);
-        showToast('Dua / reflection posted! +10 Hasanat ✨');
+        if (addHasanat) addHasanat(2);
+        showToast('Dua / reflection posted! +2 Hasanat ✨');
       }
     } finally {
       setIsSubmittingComment(false);
@@ -518,8 +518,8 @@ export default function HaramainLiveSection({
     setIsPostingToHub(false);
     if (res.success) {
       setHubPostSuccess(true);
-      if (addHasanat) addHasanat(15);
-      showToast('Shared to Ummah Hub! +15 Hasanat ✨');
+      if (addHasanat) addHasanat(3);
+      showToast('Shared to Ummah Hub! +3 Hasanat ✨');
       setTimeout(() => {
         setSharingVideo(null);
         setHubPostSuccess(false);

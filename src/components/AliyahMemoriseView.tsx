@@ -5,9 +5,6 @@ import * as d3 from 'd3';
 import {
   Mic,
   MicOff,
-  Volume2,
-  VolumeX,
-  Sparkles,
   RefreshCw,
   CheckCircle2,
   AlertTriangle,
@@ -22,56 +19,26 @@ import {
   Hash,
   Brain,
   ChevronDown,
-  Compass,
   Crown,
   Wand2,
   FastForward,
   X,
   Award,
-  MessageSquare,
-  Send,
-  Bot,
-  User,
-  Trash2,
-  Radio,
-  History,
-  Loader2,
-  EyeOff,
-  Flame,
-  Layers,
-  Repeat,
-  Construction
+  Sparkles,
+  Eye
 } from 'lucide-react';
-import {
-  collection,
-  doc,
-  setDoc,
-  addDoc,
-  getDocs,
-  query,
-  orderBy,
-  onSnapshot,
-  serverTimestamp,
-  deleteDoc,
-  updateDoc,
-  db
-} from '../lib/sanctuaryStore.ts';
-import { auth, onAuthStateChanged } from '../lib/sanctuaryAuth.ts';
-import { handleFirestoreError, OperationType } from '../lib/utils.ts';
 import { SURAH_LIST, JUZ_LIST } from '../constants.ts';
 import { apiFetch } from '../lib/api.ts';
 import {
   normalizeArabicText,
-  calculateArabicSimilarity,
   isWordMatch,
+  isOpeningDevotionalWord,
   diagnoseTajweedDiscrepancy,
   toArabicDigits
 } from '../services/tarteelSpeechEngine.ts';
-import { tarteelAudio, RECITER_PROFILES, ReciterProfile, getReciterProfileAudioUrls } from '../services/tarteelAudioEngine.ts';
-import { FALLBACK_PAGES, FallbackAyah } from '../data/quranFallbackData.ts';
-import { VoiceService } from '../services/voiceService.ts';
+import { tarteelAudio, RECITER_PROFILES, getReciterProfileAudioUrls } from '../services/tarteelAudioEngine.ts';
+import { FALLBACK_PAGES } from '../data/quranFallbackData.ts';
 import { NativeAudioBridge } from '../services/nativeAudioService.ts';
-import ConstructionBanner from './ConstructionBanner.tsx';
 
 export interface AyahWord {
   id: string;
@@ -105,6 +72,7 @@ export interface PageAyah {
 export interface MistakeLogItem {
   id: string;
   wordIndex: number;
+  ayahIdx: number;
   expectedWord: string;
   spokenWord: string;
   problemReason: string;
@@ -116,16 +84,43 @@ export interface MistakeLogItem {
   timestamp: number;
 }
 
-export interface AliyahMessage {
-  id: string;
-  role: 'user' | 'model';
-  content: string;
-  timestamp?: any;
-  topic?: string;
+export type TarteelHifzMode = 'case2_correction' | 'first_letters';
+export type MushafTheme = 'parchment' | 'emerald' | 'night';
+
+export interface PageVerdictInfo {
+  title: string;
+  subtitle: string;
+  bandLabel: string;
+  tone: 'emerald' | 'amber' | 'rose';
 }
 
-export type TarteelHifzMode = 'case1_detective' | 'case2_correction' | 'case3_reveal' | 'first_letters' | 'listen_loop';
-export type MushafTheme = 'parchment' | 'emerald' | 'night';
+export function getPageMistakeVerdict(mistakesAttained: number): PageVerdictInfo {
+  if (mistakesAttained <= 15) {
+    return {
+      title: 'Excellent, MashaAllah!',
+      subtitle:
+        mistakesAttained === 0
+          ? '0 mistakes attained — fluent, clear recitation.'
+          : `${mistakesAttained} mistake${mistakesAttained === 1 ? '' : 's'} attained — strong accuracy across this page.`,
+      bandLabel: '1–15 Mistakes',
+      tone: 'emerald'
+    };
+  }
+  if (mistakesAttained <= 30) {
+    return {
+      title: 'Promising',
+      subtitle: `${mistakesAttained} mistakes attained — good effort, continue refining the red words.`,
+      bandLabel: '16–30 Mistakes',
+      tone: 'amber'
+    };
+  }
+  return {
+    title: 'Please try again — improvement needed',
+    subtitle: `${mistakesAttained} mistakes attained — listen to the Qari slowly and recite the page once more.`,
+    bandLabel: 'Above 30 Mistakes',
+    tone: 'rose'
+  };
+}
 
 interface AliyahMemoriseViewProps {
   onBack?: () => void;
@@ -134,6 +129,28 @@ interface AliyahMemoriseViewProps {
   onShowPremium?: () => void;
   currentUser?: any;
 }
+
+// Exact Madani 604-page Mushaf start pages for Surahs 1–114 (instant & offline-safe)
+const SURAH_START_PAGES: number[] = [
+  1, 2, 50, 77, 106, 128, 151, 177, 187, 208,
+  221, 235, 249, 255, 262, 267, 282, 293, 305, 312,
+  322, 332, 342, 350, 359, 367, 377, 385, 396, 404,
+  411, 415, 418, 428, 434, 440, 446, 453, 458, 467,
+  477, 483, 489, 496, 499, 502, 507, 511, 515, 518,
+  520, 523, 526, 528, 531, 534, 537, 542, 545, 549,
+  551, 553, 554, 556, 558, 560, 562, 564, 566, 568,
+  570, 572, 574, 575, 577, 578, 580, 582, 583, 585,
+  586, 587, 587, 589, 590, 591, 591, 592, 593, 594,
+  595, 595, 596, 596, 597, 597, 598, 598, 599, 599,
+  600, 600, 601, 601, 601, 602, 602, 602, 603, 603,
+  603, 604, 604, 604
+];
+
+const JUZ_START_PAGES: number[] = [
+  1, 22, 42, 62, 82, 102, 121, 142, 162, 182,
+  201, 222, 242, 262, 282, 302, 322, 342, 362, 382,
+  402, 422, 442, 462, 482, 502, 522, 542, 562, 582
+];
 
 // Famous Passages Quick List
 const FAMOUS_PASSAGES = [
@@ -150,7 +167,11 @@ const FAMOUS_PASSAGES = [
 ];
 
 // D3 Circular Accuracy Visualizer
-const D3AccuracyGauge: React.FC<{ percentage: number; size?: number }> = ({ percentage, size = 44 }) => {
+const D3AccuracyGauge: React.FC<{ percentage: number; size?: number; isLight?: boolean }> = ({
+  percentage,
+  size = 44,
+  isLight = false
+}) => {
   const svgRef = useRef<SVGSVGElement | null>(null);
 
   useEffect(() => {
@@ -161,7 +182,7 @@ const D3AccuracyGauge: React.FC<{ percentage: number; size?: number }> = ({ perc
     const width = size;
     const height = size;
     const radius = Math.min(width, height) / 2;
-    const thickness = 5;
+    const thickness = 4.5;
 
     const g = svg
       .append('g')
@@ -175,7 +196,7 @@ const D3AccuracyGauge: React.FC<{ percentage: number; size?: number }> = ({ perc
 
     g.append('path')
       .attr('d', arcBg as any)
-      .attr('fill', 'rgba(255, 255, 255, 0.12)');
+      .attr('fill', isLight ? 'rgba(29, 22, 11, 0.12)' : 'rgba(255, 255, 255, 0.14)');
 
     const endAngle = (Math.min(100, Math.max(0, percentage)) / 100) * Math.PI * 2;
     const arcProgress = d3.arc<any>()
@@ -187,26 +208,31 @@ const D3AccuracyGauge: React.FC<{ percentage: number; size?: number }> = ({ perc
 
     g.append('path')
       .attr('d', arcProgress as any)
-      .attr('fill', percentage >= 90 ? '#10B981' : percentage >= 75 ? '#F59E0B' : '#EF4444');
+      .attr('fill', percentage >= 90 ? '#059669' : percentage >= 75 ? '#D97706' : '#E11D48');
 
     g.append('text')
       .attr('text-anchor', 'middle')
       .attr('dy', '0.35em')
       .attr('font-size', '10px')
-      .attr('font-weight', '900')
-      .attr('fill', '#FFFFFF')
+      .attr('font-weight', '800')
+      .attr('fill', isLight ? '#1D160B' : '#F8FAFC')
       .text(`${percentage}%`);
-  }, [percentage, size]);
+  }, [percentage, size, isLight]);
 
   return <svg ref={svgRef} width={size} height={size} className="shrink-0" />;
 };
+
+interface TokenCandidate {
+  token: string;
+  alts: string[];
+  nextToken?: string;
+}
 
 export default function AliyahMemoriseView({
   onBack,
   addHasanat,
   isPremium = true,
-  onShowPremium,
-  currentUser
+  onShowPremium
 }: AliyahMemoriseViewProps) {
   const navigate = useNavigate();
 
@@ -220,6 +246,9 @@ export default function AliyahMemoriseView({
   const [mushafTheme, setMushafTheme] = useState<MushafTheme>(savedTheme);
   const [showTranslation, setShowTranslation] = useState<boolean>(false);
   const [toastMessage, setToastMessage] = useState<string | null>(null);
+  const [isSurahDirectoryOpen, setIsSurahDirectoryOpen] = useState<boolean>(false);
+  const [pickerTab, setPickerTab] = useState<'surahs' | 'passages' | 'juz' | 'pages'>('surahs');
+  const [searchQuery, setSearchQuery] = useState<string>('');
 
   // Quran Page Dataset
   const [pageAyahs, setPageAyahs] = useState<PageAyah[]>([]);
@@ -227,47 +256,45 @@ export default function AliyahMemoriseView({
   const [activeWordIdx, setActiveWordIdx] = useState<number>(0);
   const [loadingPage, setLoadingPage] = useState<boolean>(true);
 
-  // 5 Tarteel Modes
-  const [tarteelMode, setTarteelMode] = useState<TarteelHifzMode>('case1_detective');
+  // Two Memorise Modes: Live Correction & #1st Letters
+  const [tarteelMode, setTarteelMode] = useState<TarteelHifzMode>('case2_correction');
   const [isListening, setIsListening] = useState<boolean>(false);
   const [spokenTranscript, setSpokenTranscript] = useState<string>('');
-  const [isCase1Locked, setIsCase1Locked] = useState<boolean>(false);
-  const [detectedSurahBanner, setDetectedSurahBanner] = useState<{
-    surahName: string;
-    surahArabicName: string;
-    ayahNumber: number;
-    page: number;
-  } | null>(null);
+  const [peekedWordId, setPeekedWordId] = useState<string | null>(null);
+  const [recentCorrectionBadge, setRecentCorrectionBadge] = useState<string | null>(null);
 
-  // Immediate Real-Time Tajweed Feedback Alert
+  // Real-Time Tajweed / Word Correction Alert
   const [activeTajweedAlert, setActiveTajweedAlert] = useState<{
     word: string;
+    spoken?: string;
     reason: string;
     tip: string;
+    ayahIdx?: number;
+    wordIdx?: number;
   } | null>(null);
 
-  // Session Mistakes Log
+  // Mistakes Drawer, Page Score & Final Verdict
   const [mistakesLog, setMistakesLog] = useState<MistakeLogItem[]>([]);
-  const [showMistakesModal, setShowMistakesModal] = useState<boolean>(false);
+  const [showMistakesDrawer, setShowMistakesDrawer] = useState<boolean>(false);
+  const [pageMistakeHits, setPageMistakeHits] = useState<number>(0);
+  const [pageHasanatEarned, setPageHasanatEarned] = useState<number>(0);
+  const [pageCompleted, setPageCompleted] = useState<boolean>(false);
+  const [showFinalVerdictModal, setShowFinalVerdictModal] = useState<boolean>(false);
+  const pageMistakeHitsRef = useRef<number>(0);
 
   // Audio Playback
   const [selectedQariId, setSelectedQariId] = useState<string>('alafasy');
   const [isPlayingQari, setIsPlayingQari] = useState<boolean>(false);
-  const [playbackSpeed, setPlaybackSpeed] = useState<number>(1.0);
-  const [repeatMode, setRepeatMode] = useState<'once' | '3x' | 'infinite'>('once');
+  const [playbackSpeed] = useState<number>(1.0);
+  const [repeatMode] = useState<'once' | '3x' | 'infinite'>('once');
   const audioRef = useRef<HTMLAudioElement | null>(null);
 
-  // Test & Simulation Dock
+  // Test & Simulation Toolbar
   const [isTestModeOpen, setIsTestModeOpen] = useState<boolean>(false);
   const [isAutoSimulating, setIsAutoSimulating] = useState<boolean>(false);
   const autoSimIntervalRef = useRef<any>(null);
 
-  // Modals
-  const [showPagePickerModal, setShowPagePickerModal] = useState<boolean>(false);
-  const [pickerTab, setPickerTab] = useState<'pages' | 'surahs' | 'passages' | 'juz'>('pages');
-  const [searchQuery, setSearchQuery] = useState<string>('');
-
-  // Google Gemini Pro AI Tajweed Audit
+  // Tajweed Masterclass Audit Modal
   const [showGeminiAuditModal, setShowGeminiAuditModal] = useState<boolean>(false);
   const [isAnalyzingGemini, setIsAnalyzingGemini] = useState<boolean>(false);
   const [geminiAuditResult, setGeminiAuditResult] = useState<{
@@ -280,124 +307,91 @@ export default function AliyahMemoriseView({
     pacingAdvice: string;
   } | null>(null);
 
-  // Aliyah Conversational Talk Pal & Firestore Sync
-  const [showAliyahTalkModal, setShowAliyahTalkModal] = useState<boolean>(false);
-  const [aliyahTab, setAliyahTab] = useState<'talk' | 'chat'>('talk');
-  const [aliyahMessages, setAliyahMessages] = useState<AliyahMessage[]>([]);
-  const [aliyahTopicsSummary, setAliyahTopicsSummary] = useState<string[]>([
-    'Quran Memorisation Guidance',
-    'Tajweed Articulation & Makharij',
-    'Spiritual Reflections & Peace'
-  ]);
-  const [aliyahChatInput, setAliyahChatInput] = useState<string>('');
-  const [isAliyahGenerating, setIsAliyahGenerating] = useState<boolean>(false);
-  const [aliyahVoiceEnabled, setAliyahVoiceEnabled] = useState<boolean>(true);
-  const [isAliyahSpeaking, setIsAliyahSpeaking] = useState<boolean>(false);
-  const [isAliyahListening, setIsAliyahListening] = useState<boolean>(false);
-  const [aliyahLiveTranscript, setAliyahLiveTranscript] = useState<string>('');
-  const [firestoreSynced, setFirestoreSynced] = useState<boolean>(false);
-
-  const aliyahRecognitionRef = useRef<any>(null);
-  const aliyahMessagesEndRef = useRef<HTMLDivElement | null>(null);
-
   // Speech Recognition Engine References
   const recognitionRef = useRef<any>(null);
   const isListeningRef = useRef<boolean>(false);
   const activeAyahRef = useRef<number>(0);
   const activeWordRef = useRef<number>(0);
   const pageAyahsRef = useRef<PageAyah[]>([]);
+  const consumedTokensPerResultRef = useRef<Record<number, number>>({});
+  const toastTimerRef = useRef<any>(null);
+  const correctionBadgeTimerRef = useRef<any>(null);
 
   // Keep refs synchronized for speech callback closures
   activeAyahRef.current = activeAyahPageIdx;
   activeWordRef.current = activeWordIdx;
   pageAyahsRef.current = pageAyahs;
 
-  const activeUser = currentUser || auth.currentUser;
-  const convId = activeUser ? `aliyah_memorise_${activeUser.uid}` : 'aliyah_memorise_guest';
+  const isLightTheme = mushafTheme === 'parchment';
+
+  const themeTokens = useMemo(() => {
+    if (mushafTheme === 'parchment') {
+      return {
+        pageBg: 'bg-[#F8F3EA] text-[#1F170C]',
+        headerBg: 'bg-[#F8F3EA]/95 border-[#DFD4C1]',
+        border: 'border-[#DFD4C1]',
+        mutedText: 'text-[#6E5D48]',
+        subtleBg: 'bg-[#EFE7D8]',
+        hoverBg: 'hover:bg-[#E7DEC9]',
+        inputBg: 'bg-white/80 border-[#D4C5AE] text-[#1F170C] placeholder-[#8A7963]',
+        accentText: 'text-emerald-800',
+        activeAyahTint: 'bg-amber-500/10'
+      };
+    }
+    if (mushafTheme === 'emerald') {
+      return {
+        pageBg: 'bg-[#051B14] text-[#E6F6ED]',
+        headerBg: 'bg-[#051B14]/95 border-emerald-500/20',
+        border: 'border-emerald-500/20',
+        mutedText: 'text-emerald-200/70',
+        subtleBg: 'bg-emerald-950/60',
+        hoverBg: 'hover:bg-emerald-900/40',
+        inputBg: 'bg-white/5 border-emerald-500/25 text-white placeholder-emerald-200/40',
+        accentText: 'text-emerald-400',
+        activeAyahTint: 'bg-emerald-400/10'
+      };
+    }
+    return {
+      pageBg: 'bg-[#080D12] text-[#EDF2F7]',
+      headerBg: 'bg-[#080D12]/95 border-white/10',
+      border: 'border-white/10',
+      mutedText: 'text-slate-400',
+      subtleBg: 'bg-white/[0.04]',
+      hoverBg: 'hover:bg-white/[0.08]',
+      inputBg: 'bg-white/[0.05] border-white/15 text-white placeholder-slate-500',
+      accentText: 'text-emerald-400',
+      activeAyahTint: 'bg-amber-400/10'
+    };
+  }, [mushafTheme]);
 
   // Toast Notifier
-  const showToast = (msg: string) => {
+  const showToast = useCallback((msg: string) => {
     setToastMessage(msg);
-    setTimeout(() => setToastMessage(null), 3500);
-  };
+    if (toastTimerRef.current) clearTimeout(toastTimerRef.current);
+    toastTimerRef.current = setTimeout(() => setToastMessage(null), 3200);
+  }, []);
 
-  // 1. FIRESTORE SYNC: Load Aliyah Conversation Context
-  useEffect(() => {
-    if (!activeUser || activeUser.uid.startsWith('local_') || activeUser.uid.startsWith('rest_')) return;
+  const showCorrectionFlash = useCallback((arabicWord: string) => {
+    setRecentCorrectionBadge(arabicWord);
+    if (correctionBadgeTimerRef.current) clearTimeout(correctionBadgeTimerRef.current);
+    correctionBadgeTimerRef.current = setTimeout(() => setRecentCorrectionBadge(null), 2600);
+  }, []);
 
-    let unsubConv: (() => void) | null = null;
-    let unsubMsgs: (() => void) | null = null;
-
-    const unsubAuth = onAuthStateChanged(auth, (fbUser) => {
-      if (unsubConv) { unsubConv(); unsubConv = null; }
-      if (unsubMsgs) { unsubMsgs(); unsubMsgs = null; }
-      if (!fbUser) return;
-
-      const scopedConvId = `aliyah_memorise_${fbUser.uid}`;
-      const convDocRef = doc(db, 'ai_conversations', scopedConvId);
-      unsubConv = onSnapshot(convDocRef, (snap) => {
-        if (snap.exists()) {
-          const data = snap.data();
-          if (data?.topicsSummary && Array.isArray(data.topicsSummary)) {
-            setAliyahTopicsSummary(data.topicsSummary);
-          }
-          setFirestoreSynced(true);
-        } else {
-          setDoc(convDocRef, {
-            userId: fbUser.uid,
-            title: 'Aliyah Talk Pal & Memorisation Companion',
-            topicsSummary: [
-              'Quran Memorisation Guidance',
-              'Tajweed Articulation & Makharij',
-              'Spiritual Reflections & Peace'
-            ],
-            createdAt: serverTimestamp(),
-            updatedAt: serverTimestamp()
-          }).catch(err => console.warn('Could not initialize Aliyah conversation doc:', err));
-        }
-      }, (err) => {
-        console.warn('Firestore Aliyah conversation listener fallback:', err);
-      });
-
-      const msgsQuery = query(
-        collection(db, 'ai_conversations', scopedConvId, 'messages'),
-        orderBy('timestamp', 'asc')
-      );
-
-      unsubMsgs = onSnapshot(msgsQuery, (snapshot) => {
-        const msgs: AliyahMessage[] = snapshot.docs.map(docSnap => ({
-          id: docSnap.id,
-          role: docSnap.data().role || 'user',
-          content: docSnap.data().content || docSnap.data().text || '',
-          timestamp: docSnap.data().timestamp,
-          topic: docSnap.data().topic
-        }));
-        setAliyahMessages(msgs);
-        setFirestoreSynced(true);
-      }, (err) => {
-        console.warn('Firestore Aliyah messages listener fallback:', err);
-      });
-    });
-
-    return () => {
-      unsubAuth();
-      if (unsubConv) unsubConv();
-      if (unsubMsgs) unsubMsgs();
-    };
-  }, [activeUser?.uid, convId]);
-
-  // 2. PARSE RAW AYAHS TO WORD STATE OBJECTS
+  // 1. PARSE RAW AYAHS TO WORD STATE OBJECTS
   const parseAyahData = useCallback((rawAyahs: any[], transAyahs: any[], pageNum: number): PageAyah[] => {
     return rawAyahs.map((a: any, idx: number) => {
       const rawWords = a.text.trim().split(/\s+/).filter(Boolean);
-      const words: AyahWord[] = rawWords.map((w: string, wIdx: number) => ({
-        id: `w_${a.number}_${wIdx}`,
-        index: wIdx,
-        arabic: w,
-        normalized: normalizeArabicText(w),
-        firstLetter: normalizeArabicText(w)[0] || 'ب',
-        status: idx === 0 && wIdx === 0 ? 'active' : 'unrecited'
-      }));
+      const words: AyahWord[] = rawWords.map((w: string, wIdx: number) => {
+        const norm = normalizeArabicText(w);
+        return {
+          id: `w_${a.number}_${wIdx}`,
+          index: wIdx,
+          arabic: w,
+          normalized: norm,
+          firstLetter: norm[0] || w[0] || 'ب',
+          status: 'unrecited'
+        };
+      });
 
       const surahNumber = a.surah?.number || a.surahNumber || 1;
       const candidateUrls = getReciterProfileAudioUrls(selectedQariId, surahNumber, a.numberInSurah, a.number);
@@ -421,15 +415,22 @@ export default function AliyahMemoriseView({
     });
   }, [selectedQariId]);
 
-  // 3. FETCH QURAN PAGE DATA (WITH OFFLINE FALLBACK)
+  // 2. FETCH QURAN PAGE DATA (WITH OFFLINE FALLBACK)
   const loadPage = useCallback(async (pageNum: number, targetAyahInSurah?: number) => {
     setLoadingPage(true);
+    consumedTokensPerResultRef.current = {};
+    pageMistakeHitsRef.current = 0;
+    setPageMistakeHits(0);
+    setPageHasanatEarned(0);
+    setPageCompleted(false);
+    setShowFinalVerdictModal(false);
+    setActiveTajweedAlert(null);
+    setSpokenTranscript('');
+
     try {
-      // 1. Try local server proxy first
       let resArabic = await fetch(`/api/proxy/alquran/page/${pageNum}/quran-uthmani`).catch(() => null);
       let resTrans = await fetch(`/api/proxy/alquran/page/${pageNum}/en.sahih`).catch(() => null);
 
-      // 2. Direct upstream if proxy didn't respond
       if (!resArabic || !resArabic.ok) {
         resArabic = await fetch(`https://api.alquran.cloud/v1/page/${pageNum}/quran-uthmani`).catch(() => null);
       }
@@ -448,7 +449,6 @@ export default function AliyahMemoriseView({
         }
       }
 
-      // 3. If remote failed, use embedded offline fallback cache
       if (parsed.length === 0 && FALLBACK_PAGES[pageNum]) {
         const fallback = FALLBACK_PAGES[pageNum];
         parsed = parseAyahData(fallback, fallback, pageNum);
@@ -469,12 +469,13 @@ export default function AliyahMemoriseView({
         setActiveAyahPageIdx(targetIdx);
         setActiveWordIdx(0);
         setPageInputVal(String(pageNum));
+        setMistakesLog([]);
         localStorage.setItem('aliyah_memorise_last_page', String(pageNum));
       } else {
-        showToast("⚠️ Reconnecting to Quran server...");
+        showToast('Unable to load Quran page. Check connection and try again.');
       }
     } catch (e) {
-      console.warn("Quran page load error:", e);
+      console.warn('Quran page load error:', e);
       if (FALLBACK_PAGES[pageNum]) {
         const fallback = FALLBACK_PAGES[pageNum];
         const parsed = parseAyahData(fallback, fallback, pageNum);
@@ -483,14 +484,13 @@ export default function AliyahMemoriseView({
     } finally {
       setLoadingPage(false);
     }
-  }, [parseAyahData]);
+  }, [parseAyahData, showToast]);
 
-  // Load page on currentPageNumber change
   useEffect(() => {
     loadPage(currentPageNumber);
   }, [currentPageNumber, loadPage]);
 
-  // Derive Active Ayah & Surah metadata
+  // Derived Metadata
   const activeAyah = pageAyahs[activeAyahPageIdx];
   const pageSurahInfo = useMemo(() => {
     if (pageAyahs.length === 0) {
@@ -504,6 +504,31 @@ export default function AliyahMemoriseView({
       juz: first.juz,
       juzArabic: juzInfo ? juzInfo.nameArabic : `الجزء ${toArabicDigits(first.juz)}`
     };
+  }, [pageAyahs]);
+
+  // All current red mistake words on the page (derived live from pageAyahs)
+  const activePageMistakes = useMemo(() => {
+    const list: Array<{
+      ayahIdx: number;
+      wordIdx: number;
+      ayahNumberInSurah: number;
+      surahName: string;
+      word: AyahWord;
+    }> = [];
+    pageAyahs.forEach((ayah, aIdx) => {
+      ayah.words.forEach((word, wIdx) => {
+        if (word.status === 'mistake') {
+          list.push({
+            ayahIdx: aIdx,
+            wordIdx: wIdx,
+            ayahNumberInSurah: ayah.numberInSurah,
+            surahName: ayah.surahEnglishName,
+            word
+          });
+        }
+      });
+    });
+    return list;
   }, [pageAyahs]);
 
   // Page Accuracy
@@ -523,270 +548,395 @@ export default function AliyahMemoriseView({
     return Math.round((totalCorrect / (totalCorrect + totalMistakes)) * 100);
   }, [pageAyahs]);
 
-  // 4. ADVANCE AYAH / PAGE FLOW
-  const handleAyahCompleted = useCallback((completedIdx: number) => {
-    if (addHasanat) addHasanat(20);
-    const currentList = pageAyahsRef.current;
-    const isLastAyahOnPage = completedIdx >= currentList.length - 1;
-
-    if (isLastAyahOnPage) {
-      tarteelAudio.playTone('complete');
-      if (addHasanat) addHasanat(100);
-      showToast(`🏆 Alhamdulillah! Completed Page ${currentPageNumber}! (+100 Hasanat)`);
-
-      if (currentPageNumber < 604) {
-        const nextPage = currentPageNumber + 1;
-        setCurrentPageNumber(nextPage);
-        showToast(`📖 Turning to Quran Page ${nextPage}... Continuous Flow Active 🌊`);
-      }
-    } else {
-      tarteelAudio.playTone('advance');
-      showToast("✨ MashaAllah! Ayah verified (+20 Hasanat) • Flowing forward 🌊");
-
-      const nextIdx = completedIdx + 1;
-      setActiveAyahPageIdx(nextIdx);
-      setActiveWordIdx(0);
-
-      setPageAyahs(prev => prev.map((a, i) => ({
-        ...a,
-        isActive: i === nextIdx,
-        words: a.words.map((w, wI) => ({
-          ...w,
-          status: i === nextIdx && wI === 0 ? 'active' : (i < nextIdx ? 'correct' : 'unrecited')
-        }))
-      })));
+  // Helper: checks if any candidate token (primary or ASR alternative or merged pair) matches an expected Arabic word
+  const matchesAnyCandidate = useCallback((expectedArabic: string, candidate: TokenCandidate, strict = false): string | null => {
+    if (isWordMatch(expectedArabic, candidate.token, { strict })) return candidate.token;
+    for (const alt of candidate.alts) {
+      if (alt && isWordMatch(expectedArabic, alt, { strict })) return alt;
     }
-  }, [currentPageNumber, addHasanat]);
+    if (candidate.nextToken) {
+      const merged = `${candidate.token}${candidate.nextToken}`;
+      if (isWordMatch(expectedArabic, merged, { strict })) return `${candidate.token} ${candidate.nextToken}`;
+    }
+    return null;
+  }, []);
 
-  // 5. LIVE WORD RECOGNITION MATCHER
-  const processSpokenTokens = useCallback((spokenText: string) => {
+  // 3. IMPROVED LIVE WORD RECOGNISER WITH PERSISTENT RED MISTAKES + SELF-CORRECTION
+  const processTokenCandidates = useCallback((candidates: TokenCandidate[]) => {
     const currAyahs = pageAyahsRef.current;
-    const currAyahIdx = activeAyahRef.current;
-    const currWordIdx = activeWordRef.current;
+    if (!currAyahs || currAyahs.length === 0 || candidates.length === 0) return;
 
-    if (!currAyahs || currAyahs.length === 0 || currAyahIdx >= currAyahs.length) return;
-    const currAyahObj = currAyahs[currAyahIdx];
-    if (!currAyahObj) return;
+    // Deep-clone ayahs & words for clean atomic state update across multiple tokens/ayahs
+    const workingAyahs: PageAyah[] = currAyahs.map(a => ({
+      ...a,
+      words: a.words.map(w => ({ ...w }))
+    }));
 
-    const normalizedSpoken = normalizeArabicText(spokenText);
-    const tokens = normalizedSpoken.split(/\s+/).filter(Boolean);
-    if (tokens.length === 0) return;
+    let aIdx = Math.min(activeAyahRef.current, workingAyahs.length - 1);
+    let wIdx = activeWordRef.current;
+    let completedPageCleanly = false;
+    let completedAyahDelta = 0;
 
-    let pointer = currWordIdx;
-    const updatedWords = [...currAyahObj.words];
-
-    // Check if user is reciting start of NEXT ayah (Seamless Lookahead)
-    const nextAyahObj = currAyahIdx + 1 < currAyahs.length ? currAyahs[currAyahIdx + 1] : null;
-    if (nextAyahObj && pointer >= Math.floor(updatedWords.length * 0.7)) {
-      const nextWordNorm = nextAyahObj.words[0]?.normalized;
-      const lastToken = tokens[tokens.length - 1];
-      if (nextWordNorm && isWordMatch(nextWordNorm, lastToken)) {
-        const autoNextAyahs = [...currAyahs];
-        autoNextAyahs[currAyahIdx] = {
-          ...currAyahObj,
-          isRecited: true,
-          words: updatedWords.map(w => ({ ...w, status: 'correct' }))
-        };
-        setPageAyahs(autoNextAyahs);
-        handleAyahCompleted(currAyahIdx);
-        return;
+    // Ensure pointer points inside current ayah bounds
+    if (workingAyahs[aIdx] && wIdx >= workingAyahs[aIdx].words.length) {
+      if (aIdx + 1 < workingAyahs.length) {
+        aIdx++;
+        wIdx = 0;
+      } else {
+        wIdx = workingAyahs[aIdx].words.length;
       }
     }
 
-    for (const token of tokens) {
-      if (pointer >= updatedWords.length) break;
+    const pushMistakeEntry = (
+      ayahObj: PageAyah,
+      ayahIndex: number,
+      wordIndex: number,
+      expectedWord: string,
+      spokenWord: string,
+      reason: string,
+      tip: string
+    ) => {
+      pageMistakeHitsRef.current += 1;
+      setPageMistakeHits(pageMistakeHitsRef.current);
+      setMistakesLog(prev => {
+        const filtered = prev.filter(
+          item => !(item.surahNumber === ayahObj.surahNumber && item.ayahNumberInSurah === ayahObj.numberInSurah && item.wordIndex === wordIndex)
+        );
+        return [
+          {
+            id: `m_${Date.now()}_${ayahIndex}_${wordIndex}`,
+            wordIndex,
+            ayahIdx: ayahIndex,
+            expectedWord,
+            spokenWord,
+            problemReason: reason,
+            tajweedTip: tip,
+            ayahNumberInSurah: ayahObj.numberInSurah,
+            surahNumber: ayahObj.surahNumber,
+            surahName: ayahObj.surahEnglishName,
+            pageNumber: currentPageNumber,
+            timestamp: Date.now()
+          },
+          ...filtered.slice(0, 39)
+        ];
+      });
+    };
 
-      const expected = updatedWords[pointer].arabic;
-      const match = isWordMatch(expected, token);
+    const resolveMistakeEntry = (ayahObj: PageAyah, wordIndex: number) => {
+      setMistakesLog(prev =>
+        prev.filter(
+          item => !(item.surahNumber === ayahObj.surahNumber && item.ayahNumberInSurah === ayahObj.numberInSurah && item.wordIndex === wordIndex)
+        )
+      );
+    };
 
-      if (match) {
-        tarteelAudio.playTone('correct');
-        updatedWords[pointer] = {
-          ...updatedWords[pointer],
-          status: 'correct',
-          detectedSpoken: token
-        };
-        pointer++;
-        if (pointer < updatedWords.length) {
-          updatedWords[pointer] = { ...updatedWords[pointer], status: 'active' };
-        }
-        setActiveTajweedAlert(null);
+    const advancePointerPastWord = () => {
+      const curAyah = workingAyahs[aIdx];
+      if (!curAyah) return;
+      if (wIdx + 1 < curAyah.words.length) {
+        wIdx++;
       } else {
-        // Lookahead 1-2 words to check if user skipped a word
-        let lookAheadMatch = -1;
-        for (let next = pointer + 1; next < Math.min(pointer + 3, updatedWords.length); next++) {
-          if (isWordMatch(updatedWords[next].arabic, token)) {
-            lookAheadMatch = next;
+        // Finished this ayah — preserve all 'mistake' words as red!
+        if (!curAyah.isRecited) {
+          curAyah.isRecited = true;
+          completedAyahDelta++;
+        }
+        if (aIdx + 1 < workingAyahs.length) {
+          aIdx++;
+          wIdx = 0;
+          tarteelAudio.playTone('advance');
+        } else {
+          wIdx = curAyah.words.length;
+          completedPageCleanly = true;
+        }
+      }
+    };
+
+    for (let cIdx = 0; cIdx < candidates.length; cIdx++) {
+      const cand = candidates[cIdx];
+      const token = cand.token;
+      if (!token) continue;
+
+      const curAyah = workingAyahs[aIdx];
+      if (!curAyah) break;
+
+      // Skip optional Isti'adha / Basmala at the very beginning of a non-Fatiha page
+      if (
+        aIdx === 0 &&
+        wIdx === 0 &&
+        curAyah.surahNumber !== 1 &&
+        curAyah.words[0] &&
+        isOpeningDevotionalWord(token) &&
+        !matchesAnyCandidate(curAyah.words[0].arabic, cand)
+      ) {
+        continue;
+      }
+
+      const activeWord = wIdx < curAyah.words.length ? curAyah.words[wIdx] : null;
+
+      // A. Primary check: Does spoken word match current active expected word?
+      if (activeWord) {
+        const matchedStr = matchesAnyCandidate(activeWord.arabic, cand, false);
+        if (matchedStr) {
+          const wasMistake = activeWord.status === 'mistake';
+          activeWord.status = 'correct';
+          activeWord.detectedSpoken = matchedStr;
+          activeWord.problemReason = undefined;
+          activeWord.tajweedTip = undefined;
+
+          tarteelAudio.playTone('correct');
+          if (wasMistake) {
+            resolveMistakeEntry(curAyah, wIdx);
+            showCorrectionFlash(activeWord.arabic);
+          }
+          setActiveTajweedAlert(null);
+
+          // If match used merged nextToken, consume nextToken too
+          if (matchedStr.includes(' ') && cand.nextToken) {
+            cIdx++;
+          }
+
+          advancePointerPastWord();
+          continue;
+        }
+      }
+
+      // B. Self-Correction Check: Did user re-read ANY previous red 'mistake' word on this page?
+      // Check current ayah first (nearest backward, then any other words), then other ayahs on page (most recent first).
+      let correctedLocation: { ayahIdx: number; wordIdx: number; matched: string } | null = null;
+
+      // Scan current ayah mistake words
+      for (let back = wIdx - 1; back >= 0; back--) {
+        if (curAyah.words[back].status === 'mistake') {
+          const m = matchesAnyCandidate(curAyah.words[back].arabic, cand, true);
+          if (m) {
+            correctedLocation = { ayahIdx: aIdx, wordIdx: back, matched: m };
             break;
           }
         }
-
-        if (lookAheadMatch !== -1) {
-          for (let s = pointer; s < lookAheadMatch; s++) {
-            const diag = diagnoseTajweedDiscrepancy(updatedWords[s].arabic, token);
-            updatedWords[s] = {
-              ...updatedWords[s],
-              status: 'mistake',
-              problemReason: 'Word Skipped',
-              tajweedTip: diag.tip,
-              detectedSpoken: '(Skipped)'
-            };
-
-            setActiveTajweedAlert({
-              word: updatedWords[s].arabic,
-              reason: 'Word Skipped in Flow',
-              tip: diag.tip
-            });
-
-            setMistakesLog(prev => [
-              {
-                id: `m_${Date.now()}_${s}`,
-                wordIndex: s,
-                expectedWord: updatedWords[s].arabic,
-                spokenWord: '(Skipped)',
-                problemReason: 'Word Skipped',
-                tajweedTip: diag.tip,
-                ayahNumberInSurah: currAyahObj.numberInSurah,
-                surahNumber: currAyahObj.surahNumber,
-                surahName: currAyahObj.surahEnglishName,
-                pageNumber: currentPageNumber,
-                timestamp: Date.now()
-              },
-              ...prev.slice(0, 29)
-            ]);
+      }
+      if (!correctedLocation) {
+        for (let fwd = wIdx + 1; fwd < curAyah.words.length; fwd++) {
+          if (curAyah.words[fwd].status === 'mistake') {
+            const m = matchesAnyCandidate(curAyah.words[fwd].arabic, cand, true);
+            if (m) {
+              correctedLocation = { ayahIdx: aIdx, wordIdx: fwd, matched: m };
+              break;
+            }
           }
-
-          updatedWords[lookAheadMatch] = {
-            ...updatedWords[lookAheadMatch],
-            status: 'correct',
-            detectedSpoken: token
-          };
-          pointer = lookAheadMatch + 1;
-          if (pointer < updatedWords.length) {
-            updatedWords[pointer] = { ...updatedWords[pointer], status: 'active' };
-          }
-        } else if (token.length >= 3) {
-          const diag = diagnoseTajweedDiscrepancy(expected, token);
-          updatedWords[pointer] = {
-            ...updatedWords[pointer],
-            status: 'mistake',
-            problemReason: diag.reason,
-            tajweedTip: diag.tip,
-            detectedSpoken: token
-          };
-
-          setActiveTajweedAlert({
-            word: expected,
-            reason: diag.reason,
-            tip: diag.tip
-          });
-
-          tarteelAudio.playTone('mistake');
-
-          setMistakesLog(prev => [
-            {
-              id: `m_${Date.now()}_${pointer}`,
-              wordIndex: pointer,
-              expectedWord: expected,
-              spokenWord: token,
-              problemReason: diag.reason,
-              tajweedTip: diag.tip,
-              ayahNumberInSurah: currAyahObj.numberInSurah,
-              surahNumber: currAyahObj.surahNumber,
-              surahName: currAyahObj.surahEnglishName,
-              pageNumber: currentPageNumber,
-              timestamp: Date.now()
-            },
-            ...prev.slice(0, 29)
-          ]);
         }
       }
-    }
-
-    setActiveWordIdx(pointer);
-
-    const nextAyahs = [...currAyahs];
-    nextAyahs[currAyahIdx] = {
-      ...currAyahObj,
-      words: updatedWords
-    };
-
-    const isFinished = pointer >= updatedWords.length;
-    if (isFinished && !currAyahObj.isRecited) {
-      nextAyahs[currAyahIdx].isRecited = true;
-      setPageAyahs(nextAyahs);
-      handleAyahCompleted(currAyahIdx);
-    } else {
-      setPageAyahs(nextAyahs);
-    }
-  }, [currentPageNumber, handleAyahCompleted]);
-
-  // 6. AUTO-DETECT SURAH ANYWHERE IN 604 PAGES (CASE 1)
-  const tryAutoDetectSurah = async (spoken: string): Promise<boolean> => {
-    const norm = normalizeArabicText(spoken);
-    if (!norm || norm.length < 4) return false;
-
-    // Check Surah Names
-    for (const surah of SURAH_LIST) {
-      const normName = normalizeArabicText(surah.name);
-      const normEng = surah.englishName.toLowerCase().replace(/[^a-z0-9]/g, '');
-      const spokenEng = spoken.toLowerCase().replace(/[^a-z0-9]/g, '');
-
-      if (norm.includes(normName) || spokenEng.includes(normEng)) {
-        tarteelAudio.playTone('detected');
-        setDetectedSurahBanner({
-          surahName: surah.englishName,
-          surahArabicName: surah.name,
-          ayahNumber: 1,
-          page: 1
-        });
-
-        try {
-          const res = await fetch(`https://api.alquran.cloud/v1/ayah/${surah.number}:1/editions/quran-uthmani`);
-          const data = await res.json();
-          if (data?.code === 200 && data.data?.length > 0) {
-            const p = data.data[0].page;
-            setCurrentPageNumber(p);
-            loadPage(p, 1);
-            setIsCase1Locked(true);
-            showToast(`🎯 Locked on Surah ${surah.englishName} (Page ${p})!`);
-            return true;
+      // Scan other ayahs on the current page (most recent first)
+      if (!correctedLocation) {
+        for (let oa = workingAyahs.length - 1; oa >= 0; oa--) {
+          if (oa === aIdx) continue;
+          const otherAyah = workingAyahs[oa];
+          for (let ow = otherAyah.words.length - 1; ow >= 0; ow--) {
+            if (otherAyah.words[ow].status === 'mistake') {
+              const m = matchesAnyCandidate(otherAyah.words[ow].arabic, cand, true);
+              if (m) {
+                correctedLocation = { ayahIdx: oa, wordIdx: ow, matched: m };
+                break;
+              }
+            }
           }
-        } catch {}
+          if (correctedLocation) break;
+        }
+      }
+
+      if (correctedLocation) {
+        const targetAyah = workingAyahs[correctedLocation.ayahIdx];
+        const targetWord = targetAyah.words[correctedLocation.wordIdx];
+        targetWord.status = 'correct';
+        targetWord.detectedSpoken = correctedLocation.matched;
+        targetWord.problemReason = undefined;
+        targetWord.tajweedTip = undefined;
+
+        tarteelAudio.playTone('correct');
+        resolveMistakeEntry(targetAyah, correctedLocation.wordIdx);
+        setActiveTajweedAlert(prev =>
+          prev && prev.ayahIdx === correctedLocation!.ayahIdx && prev.wordIdx === correctedLocation!.wordIdx ? null : prev
+        );
+        showCorrectionFlash(targetWord.arabic);
+
+        if (correctedLocation.matched.includes(' ') && cand.nextToken) {
+          cIdx++;
+        }
+        // Keep recitation pointer unblocked where user left off so they can keep reading seamlessly!
+        continue;
+      }
+
+      // If pointer is already past the end of the page, stop after self-correction checks
+      if (!activeWord) continue;
+
+      // C. Lookahead 1–3 words ahead in current ayah (reciter skipped words — mark skipped red, advance!)
+      let lookAheadIdx = -1;
+      let lookMatchedStr: string | null = null;
+      for (let next = wIdx + 1; next < Math.min(wIdx + 4, curAyah.words.length); next++) {
+        const m = matchesAnyCandidate(curAyah.words[next].arabic, cand, false);
+        if (m) {
+          lookAheadIdx = next;
+          lookMatchedStr = m;
+          break;
+        }
+      }
+
+      if (lookAheadIdx !== -1 && lookMatchedStr) {
+        for (let s = wIdx; s < lookAheadIdx; s++) {
+          const skippedW = curAyah.words[s];
+          if (skippedW.status !== 'correct') {
+            const diag = diagnoseTajweedDiscrepancy(skippedW.arabic, '(Skipped)');
+            skippedW.status = 'mistake';
+            skippedW.problemReason = diag.reason;
+            skippedW.tajweedTip = diag.tip;
+            skippedW.detectedSpoken = '(Skipped)';
+            pushMistakeEntry(curAyah, aIdx, s, skippedW.arabic, '(Skipped)', diag.reason, diag.tip);
+            setActiveTajweedAlert({
+              word: skippedW.arabic,
+              spoken: '(Skipped)',
+              reason: diag.reason,
+              tip: diag.tip,
+              ayahIdx: aIdx,
+              wordIdx: s
+            });
+          }
+        }
+
+        const landedWord = curAyah.words[lookAheadIdx];
+        const wasMistake = landedWord.status === 'mistake';
+        landedWord.status = 'correct';
+        landedWord.detectedSpoken = lookMatchedStr;
+        landedWord.problemReason = undefined;
+        landedWord.tajweedTip = undefined;
+        tarteelAudio.playTone('correct');
+        if (wasMistake) {
+          resolveMistakeEntry(curAyah, lookAheadIdx);
+          showCorrectionFlash(landedWord.arabic);
+        }
+
+        if (lookMatchedStr.includes(' ') && cand.nextToken) {
+          cIdx++;
+        }
+        wIdx = lookAheadIdx;
+        advancePointerPastWord();
+        continue;
+      }
+
+      // D. Next-Ayah Lookahead (if reciter is near end of current ayah and starts next ayah)
+      const nextAyahObj = aIdx + 1 < workingAyahs.length ? workingAyahs[aIdx + 1] : null;
+      if (nextAyahObj && nextAyahObj.words[0] && wIdx >= Math.max(0, curAyah.words.length - 3)) {
+        const nextWordMatch = matchesAnyCandidate(nextAyahObj.words[0].arabic, cand, true);
+        if (nextWordMatch) {
+          // Mark any remaining unrecited words at tail of current ayah as skipped mistakes (keep red!)
+          for (let tail = wIdx; tail < curAyah.words.length; tail++) {
+            const tailW = curAyah.words[tail];
+            if (tailW.status !== 'correct') {
+              const diag = diagnoseTajweedDiscrepancy(tailW.arabic, '(Skipped)');
+              tailW.status = 'mistake';
+              tailW.problemReason = diag.reason;
+              tailW.tajweedTip = diag.tip;
+              tailW.detectedSpoken = '(Skipped)';
+              pushMistakeEntry(curAyah, aIdx, tail, tailW.arabic, '(Skipped)', diag.reason, diag.tip);
+            }
+          }
+          if (!curAyah.isRecited) {
+            curAyah.isRecited = true;
+            completedAyahDelta++;
+          }
+          aIdx++;
+          wIdx = 0;
+          const firstNextW = nextAyahObj.words[0];
+          firstNextW.status = 'correct';
+          firstNextW.detectedSpoken = nextWordMatch;
+          firstNextW.problemReason = undefined;
+          firstNextW.tajweedTip = undefined;
+          tarteelAudio.playTone('advance');
+          advancePointerPastWord();
+          continue;
+        }
+      }
+
+      // E. Genuine mismatch on active word -> Mark RED ('mistake') AND ADVANCE forward so reciter can continue!
+      if (token.length >= 2) {
+        const diag = diagnoseTajweedDiscrepancy(activeWord.arabic, token);
+        activeWord.status = 'mistake';
+        activeWord.problemReason = diag.reason;
+        activeWord.tajweedTip = diag.tip;
+        activeWord.detectedSpoken = token;
+
+        tarteelAudio.playTone('mistake');
+        setActiveTajweedAlert({
+          word: activeWord.arabic,
+          spoken: token,
+          reason: diag.reason,
+          tip: diag.tip,
+          ayahIdx: aIdx,
+          wordIdx: wIdx
+        });
+        pushMistakeEntry(curAyah, aIdx, wIdx, activeWord.arabic, token, diag.reason, diag.tip);
+
+        // Advance pointer so the reciter never gets blocked on a mistake
+        advancePointerPastWord();
       }
     }
 
-    // Search 6,236 Ayah database
-    try {
-      const searchTokens = norm.split(/\s+/).slice(0, 5).join(' ');
-      const searchRes = await fetch(`https://api.alquran.cloud/v1/search/${encodeURIComponent(searchTokens)}/all/ar`);
-      const searchData = await searchRes.json();
+    // Update Ayah active flags without wiping red mistake words!
+    const finalizedAyahs = workingAyahs.map((a, idx) => ({
+      ...a,
+      isActive: idx === aIdx
+    }));
 
-      if (searchData?.code === 200 && searchData.data?.matches?.length > 0) {
-        const topMatch = searchData.data.matches[0];
-        tarteelAudio.playTone('detected');
-        setDetectedSurahBanner({
-          surahName: topMatch.surah.englishName,
-          surahArabicName: topMatch.surah.name,
-          ayahNumber: topMatch.numberInSurah,
-          page: topMatch.page
-        });
+    setPageAyahs(finalizedAyahs);
+    setActiveAyahPageIdx(aIdx);
+    setActiveWordIdx(wIdx);
+    setPeekedWordId(null);
 
-        setCurrentPageNumber(topMatch.page);
-        loadPage(topMatch.page, topMatch.numberInSurah);
-        setIsCase1Locked(true);
-        showToast(`🔒 Auto-Detected & Locked: Surah ${topMatch.surah.englishName} Ayah ${topMatch.numberInSurah} (Page ${topMatch.page})`);
-        return true;
+    if (completedAyahDelta > 0) {
+      const ayahReward = completedAyahDelta; // Modest: +1 Hasanat per ayah completed
+      if (addHasanat) addHasanat(ayahReward);
+      setPageHasanatEarned(prev => prev + ayahReward);
+    }
+
+    const remainingMistakes = finalizedAyahs.reduce(
+      (sum, ayah) => sum + ayah.words.filter(w => w.status === 'mistake').length,
+      0
+    );
+    const allWordsAttempted = finalizedAyahs.every(ayah =>
+      ayah.words.every(w => w.status === 'correct' || w.status === 'mistake')
+    );
+
+    if (completedPageCleanly || (pageCompleted && remainingMistakes === 0 && allWordsAttempted)) {
+      setPageCompleted(true);
+      if (remainingMistakes === 0) {
+        tarteelAudio.playTone('complete');
+        const pageBonus = 5; // Modest page completion reward
+        if (addHasanat) addHasanat(pageBonus);
+        setPageHasanatEarned(prev => prev + pageBonus);
+        setShowFinalVerdictModal(true);
+      } else {
+        tarteelAudio.playTone('advance');
+        setShowFinalVerdictModal(true);
       }
-    } catch {}
+    }
+  }, [addHasanat, matchesAnyCandidate, pageCompleted, showCorrectionFlash]);
 
-    return false;
-  };
+  // Convenience wrapper for plain text (used by Simulator buttons)
+  const processSpokenTokens = useCallback((spokenText: string) => {
+    const tokens = normalizeArabicText(spokenText).split(/\s+/).filter(Boolean);
+    if (tokens.length === 0) return;
+    const candidates: TokenCandidate[] = tokens.map((t, i) => ({
+      token: t,
+      alts: [],
+      nextToken: tokens[i + 1]
+    }));
+    processTokenCandidates(candidates);
+  }, [processTokenCandidates]);
 
-  // 7. SPEECH RECOGNITION LIFECYCLE
+  // 4. SPEECH RECOGNITION LIFECYCLE (Incremental Token Tracking — No Double-Firing on Interim Results)
   const stopListening = useCallback(() => {
     setIsListening(false);
     isListeningRef.current = false;
+    consumedTokensPerResultRef.current = {};
     if (recognitionRef.current) {
       try { recognitionRef.current.abort(); } catch {}
       try { recognitionRef.current.stop(); } catch {}
@@ -797,7 +947,7 @@ export default function AliyahMemoriseView({
   const startListening = useCallback(() => {
     const SpeechRecognition = (window as any).SpeechRecognition || (window as any).webkitSpeechRecognition;
     if (!SpeechRecognition) {
-      showToast("⚠️ Speech recognition requires Chrome, Safari, or Edge. You can also use the Test Engine!");
+      showToast('Speech recognition requires Chrome, Safari, or Edge. You can use the Simulator below.');
       setIsTestModeOpen(true);
       return;
     }
@@ -807,6 +957,7 @@ export default function AliyahMemoriseView({
         try { recognitionRef.current.abort(); } catch {}
       }
 
+      consumedTokensPerResultRef.current = {};
       const recognition = new SpeechRecognition();
       recognition.continuous = true;
       recognition.interimResults = true;
@@ -815,46 +966,103 @@ export default function AliyahMemoriseView({
       recognitionRef.current = recognition;
 
       recognition.onstart = () => {
+        consumedTokensPerResultRef.current = {};
         setIsListening(true);
         isListeningRef.current = true;
       };
 
-      recognition.onresult = async (event: any) => {
-        let interimText = '';
-        for (let i = event.resultIndex; i < event.results.length; i++) {
-          interimText += event.results[i][0].transcript + ' ';
+      recognition.onresult = (event: any) => {
+        const displayParts: string[] = [];
+        const readyCandidates: TokenCandidate[] = [];
+
+        for (let rIdx = event.resultIndex; rIdx < event.results.length; rIdx++) {
+          const result = event.results[rIdx];
+          const primaryRaw = result[0]?.transcript || '';
+          if (primaryRaw.trim()) displayParts.push(primaryRaw.trim());
+
+          const primaryTokens = normalizeArabicText(primaryRaw).split(/\s+/).filter(Boolean);
+          if (primaryTokens.length === 0) continue;
+
+          // Collect alternative token lists from ASR alternatives 1..2
+          const altTokenLists: string[][] = [];
+          for (let altIdx = 1; altIdx < result.length; altIdx++) {
+            const altStr = normalizeArabicText(result[altIdx]?.transcript || '');
+            if (altStr) altTokenLists.push(altStr.split(/\s+/).filter(Boolean));
+          }
+
+          let consumed = consumedTokensPerResultRef.current[rIdx] ?? 0;
+          if (consumed > primaryTokens.length) consumed = primaryTokens.length;
+
+          // For interim results, hold the very last token unless it ALREADY matches expected active word or a mistake word
+          const limit = result.isFinal ? primaryTokens.length : Math.max(consumed, primaryTokens.length - 1);
+
+          for (let t = consumed; t < limit; t++) {
+            const altsForToken = altTokenLists
+              .map(list => list[t])
+              .filter((v): v is string => Boolean(v && v !== primaryTokens[t]));
+            readyCandidates.push({
+              token: primaryTokens[t],
+              alts: altsForToken,
+              nextToken: primaryTokens[t + 1]
+            });
+            consumed = t + 1;
+          }
+
+          // Opportunistic instant-match for the trailing interim token (zero latency green highlight!)
+          if (!result.isFinal && consumed === primaryTokens.length - 1) {
+            const tailToken = primaryTokens[consumed];
+            const curAyahs = pageAyahsRef.current;
+            const curAyah = curAyahs[activeAyahRef.current];
+            const curWord = curAyah?.words[activeWordRef.current];
+            const tailAlts = altTokenLists
+              .map(list => list[consumed])
+              .filter((v): v is string => Boolean(v && v !== tailToken));
+            const cand: TokenCandidate = { token: tailToken, alts: tailAlts };
+
+            const matchesExpected = curWord && matchesAnyCandidate(curWord.arabic, cand, false);
+            const matchesAnyMistake = curAyahs.some(a =>
+              a.words.some(w => w.status === 'mistake' && matchesAnyCandidate(w.arabic, cand, true))
+            );
+            const matchesLookahead = curAyah?.words
+              .slice(activeWordRef.current + 1, activeWordRef.current + 3)
+              .some(w => matchesAnyCandidate(w.arabic, cand, true));
+
+            if (matchesExpected || matchesAnyMistake || matchesLookahead) {
+              readyCandidates.push(cand);
+              consumed = primaryTokens.length;
+            }
+          }
+
+          consumedTokensPerResultRef.current[rIdx] = consumed;
         }
 
-        const cleanSpeech = interimText.trim();
-        setSpokenTranscript(cleanSpeech);
-
-        if (cleanSpeech) {
-          if (tarteelMode === 'case1_detective' && !isCase1Locked) {
-            const detected = await tryAutoDetectSurah(cleanSpeech);
-            if (detected) return;
-          }
-          processSpokenTokens(cleanSpeech);
+        const cleanDisplay = displayParts.join(' ').trim();
+        if (cleanDisplay) setSpokenTranscript(cleanDisplay);
+        if (readyCandidates.length > 0) {
+          processTokenCandidates(readyCandidates);
         }
       };
 
       recognition.onerror = (event: any) => {
-        if (event.error === 'not-allowed') {
+        if (event.error === 'not-allowed' || event.error === 'service-not-allowed') {
           stopListening();
-          showToast("⚠️ Microphone access required. Please allow mic permissions.");
+          showToast('Microphone permission is required to listen to your recitation.');
+        } else if (event.error === 'audio-capture') {
+          stopListening();
+          showToast('No microphone detected on this device.');
         }
       };
 
       recognition.onend = () => {
+        consumedTokensPerResultRef.current = {};
         if (isListeningRef.current) {
-          try {
-            recognition.start();
-          } catch {
-            setTimeout(() => {
-              if (isListeningRef.current) {
-                try { recognitionRef.current?.start(); } catch {}
-              }
-            }, 300);
-          }
+          setTimeout(() => {
+            if (isListeningRef.current) {
+              try {
+                recognition.start();
+              } catch {}
+            }
+          }, 220);
         } else {
           setIsListening(false);
         }
@@ -864,7 +1072,7 @@ export default function AliyahMemoriseView({
     } catch {
       stopListening();
     }
-  }, [tarteelMode, isCase1Locked, stopListening, processSpokenTokens]);
+  }, [matchesAnyCandidate, processTokenCandidates, showToast, stopListening]);
 
   // Clean up speech recognition & audio on unmount
   useEffect(() => {
@@ -874,32 +1082,31 @@ export default function AliyahMemoriseView({
         audioRef.current.pause();
         audioRef.current = null;
       }
-      if (autoSimIntervalRef.current) {
-        clearInterval(autoSimIntervalRef.current);
-      }
+      if (autoSimIntervalRef.current) clearInterval(autoSimIntervalRef.current);
+      if (toastTimerRef.current) clearTimeout(toastTimerRef.current);
+      if (correctionBadgeTimerRef.current) clearTimeout(correctionBadgeTimerRef.current);
     };
   }, [stopListening]);
 
-  // 8. TEST ENGINE SIMULATOR CONTROLS
+  // 5. TEST ENGINE SIMULATOR CONTROLS
   const handleSimulateNextWord = () => {
     const currAyahs = pageAyahsRef.current;
     const currAyahIdx = activeAyahRef.current;
     const currWordIdx = activeWordRef.current;
-
     if (!currAyahs || currAyahs.length === 0) return;
     const currAyah = currAyahs[currAyahIdx];
     if (!currAyah) return;
 
     if (currWordIdx < currAyah.words.length) {
-      const w = currAyah.words[currWordIdx];
-      processSpokenTokens(w.arabic);
-    } else {
-      handleAyahCompleted(currAyahIdx);
+      processSpokenTokens(currAyah.words[currWordIdx].arabic);
+    } else if (currAyahIdx + 1 < currAyahs.length) {
+      const nextW = currAyahs[currAyahIdx + 1]?.words[0];
+      if (nextW) processSpokenTokens(nextW.arabic);
     }
   };
 
   const handleSimulateMistakeDemo = () => {
-    processSpokenTokens("غلطة غير مطابقة تجويد");
+    processSpokenTokens('كلمة خاطئة');
   };
 
   const toggleAutoSimulation = () => {
@@ -910,19 +1117,25 @@ export default function AliyahMemoriseView({
       setIsAutoSimulating(true);
       autoSimIntervalRef.current = setInterval(() => {
         handleSimulateNextWord();
-      }, 600);
+      }, 550);
     }
   };
 
   // Reset Page
   const handleResetPage = () => {
+    consumedTokensPerResultRef.current = {};
+    pageMistakeHitsRef.current = 0;
+    setPageMistakeHits(0);
+    setPageHasanatEarned(0);
+    setPageCompleted(false);
+    setShowFinalVerdictModal(false);
     setPageAyahs(prev => prev.map((a, i) => ({
       ...a,
       isRecited: false,
       isActive: i === 0,
-      words: a.words.map((w, wI) => ({
+      words: a.words.map(w => ({
         ...w,
-        status: i === 0 && wI === 0 ? 'active' : 'unrecited',
+        status: 'unrecited',
         detectedSpoken: undefined,
         problemReason: undefined,
         tajweedTip: undefined
@@ -932,10 +1145,31 @@ export default function AliyahMemoriseView({
     setActiveWordIdx(0);
     setSpokenTranscript('');
     setActiveTajweedAlert(null);
-    showToast("🔄 Page recitation reset.");
+    setMistakesLog([]);
+    setPeekedWordId(null);
+    showToast('Page recitation reset.');
   };
 
-  // 9. QARI AUDIO PLAYBACK
+  // Jump pointer cleanly to a specific word (e.g. a red mistake word to re-recite it)
+  const jumpToWord = (ayahIdx: number, wordIdx: number) => {
+    setActiveAyahPageIdx(ayahIdx);
+    setActiveWordIdx(wordIdx);
+    setShowMistakesDrawer(false);
+    const targetWord = pageAyahs[ayahIdx]?.words[wordIdx];
+    if (targetWord && targetWord.status === 'mistake') {
+      const diag = diagnoseTajweedDiscrepancy(targetWord.arabic, targetWord.detectedSpoken || '');
+      setActiveTajweedAlert({
+        word: targetWord.arabic,
+        spoken: targetWord.detectedSpoken,
+        reason: targetWord.problemReason || diag.reason,
+        tip: targetWord.tajweedTip || diag.tip,
+        ayahIdx,
+        wordIdx
+      });
+    }
+  };
+
+  // 6. QARI AUDIO PLAYBACK
   const toggleQariAudio = () => {
     if (isPlayingQari) {
       if (audioRef.current) audioRef.current.pause();
@@ -959,7 +1193,7 @@ export default function AliyahMemoriseView({
       const url = candidates[idx];
       if (!url || !NativeAudioBridge.isAndroidNative()) {
         setIsPlayingQari(false);
-        showToast("⚠️ Could not load reciter audio stream.");
+        showToast('Could not load reciter audio stream.');
         return;
       }
       const started = NativeAudioBridge.playUrlNative(url, {
@@ -976,7 +1210,7 @@ export default function AliyahMemoriseView({
             attemptNativePlayback(idx + 1);
           } else {
             setIsPlayingQari(false);
-            showToast("⚠️ Could not load reciter audio stream.");
+            showToast('Could not load reciter audio stream.');
           }
         }
       });
@@ -985,7 +1219,7 @@ export default function AliyahMemoriseView({
           attemptNativePlayback(idx + 1);
         } else {
           setIsPlayingQari(false);
-          showToast("⚠️ Could not load reciter audio stream.");
+          showToast('Could not load reciter audio stream.');
         }
       } else {
         setIsPlayingQari(true);
@@ -1032,7 +1266,7 @@ export default function AliyahMemoriseView({
     playCandidate(0);
   };
 
-  // 10. GOOGLE GEMINI PRO AI TAJWEED MASTERCLASS AUDIT
+  // 7. TAJWEED MASTERCLASS AUDIT
   const requestGeminiTajweedAudit = async () => {
     if (!activeAyah) return;
     if (!isPremium && onShowPremium) {
@@ -1044,7 +1278,7 @@ export default function AliyahMemoriseView({
     setShowGeminiAuditModal(true);
 
     try {
-      const prompt = `You are a world-renowned Grand Master of Quranic Tajweed & Hifz.
+      const prompt = `You are a Grand Master of Quranic Tajweed & Hifz.
 Analyze this Quranic Ayah recitation session:
 Surah: ${activeAyah.surahEnglishName} (${activeAyah.surahName})
 Ayah Number: ${activeAyah.numberInSurah}
@@ -1052,21 +1286,15 @@ Arabic Text: "${activeAyah.text}"
 English Translation: "${activeAyah.translation}"
 Recited Words Accuracy: ${pageAccuracy}%
 
-Provide a structured, deep Tajweed Audit. Return ONLY valid JSON in this exact structure:
+Provide a structured Tajweed Audit. Return ONLY valid JSON in this exact structure:
 {
   "score": 96,
   "grade": "Mumtaz (Exceptional)",
-  "summary": "MashaAllah, your rhythm and reverence capture the majestic flow of Surah ${activeAyah.surahEnglishName}.",
-  "makharijNotes": [
-    "Focus on clear separation of throat letters (Al-Halq) when transitioning.",
-    "Ensure heavy letters (Tafkheem) maintain full resonance."
-  ],
-  "tajweedRules": [
-    "Ghunnah timing: Maintain 2 full counts on Nūn and Mīm with Shaddah.",
-    "Qalqalah: Give crisp, un-voweled bounce on Sughra letters."
-  ],
-  "spiritualReflection": "Reflect on how this verse elevates your heart and strengthens your connection with Allah.",
-  "pacingAdvice": "Take a steady, calm breath between stops (Waqf) for optimal lung capacity."
+  "summary": "Brief summary",
+  "makharijNotes": ["Note 1", "Note 2"],
+  "tajweedRules": ["Rule 1", "Rule 2"],
+  "spiritualReflection": "Short reflection",
+  "pacingAdvice": "Short pacing advice"
 }`;
 
       const res = await apiFetch('/api/ai/chat', {
@@ -1074,362 +1302,156 @@ Provide a structured, deep Tajweed Audit. Return ONLY valid JSON in this exact s
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
           contents: [{ role: 'user', parts: [{ text: prompt }] }],
-          systemInstruction: "You are the Sanctuary Grand Tajweed Coach. Always respond in structured, encouraging JSON."
+          systemInstruction: 'You are the Sanctuary Tajweed Coach. Always respond in structured JSON.',
+          webSearch: false
         })
       });
 
+      if (!res.ok) throw new Error(`Tajweed audit returned status ${res.status}`);
       const data = await res.json();
-      let rawText = (data.text || '').replace(/```json/g, '').replace(/```/g, '').trim();
+      const rawText = (data.text || '').replace(/```json/g, '').replace(/```/g, '').trim();
       const parsed = JSON.parse(rawText);
       setGeminiAuditResult(parsed);
-      if (addHasanat) addHasanat(50);
-    } catch (err) {
-      console.warn("Gemini Tajweed Audit fallback:", err);
+      if (addHasanat) addHasanat(5);
+    } catch {
       setGeminiAuditResult({
-        score: Math.max(92, pageAccuracy),
-        grade: pageAccuracy >= 90 ? "Mumtaz (Exceptional)" : "Jayyid Jiddan (Very Good)",
-        summary: `MashaAllah! Beautiful recitation of Surah ${activeAyah.surahEnglishName} (Ayah ${activeAyah.numberInSurah}).`,
+        score: Math.max(85, pageAccuracy),
+        grade: pageAccuracy >= 90 ? 'Mumtaz (Exceptional)' : 'Jayyid Jiddan (Very Good)',
+        summary: `Focused practice on Surah ${activeAyah.surahEnglishName}, Ayah ${activeAyah.numberInSurah}.`,
         makharijNotes: [
-          "Makhraj Al-Halq (Throat): Maintain open, relaxed throat articulation on letters like 'Ayn (ع) and Ha (ح).",
-          "Tafkheem (Heaviness): Elevate the back of the tongue on heavy letters for resonant depth."
+          "Makhraj Al-Halq (Throat): Keep throat letters like 'Ayn (ع) and Ha (ح) crisp and unforced.",
+          'Tafkheem (Heaviness): Elevate the back of the tongue on heavy letters for balanced depth.'
         ],
         tajweedRules: [
-          "Ghunnah: Ensure 2 full counts of nasal vibration through the Khayshoom on Shaddah vowels.",
-          "Madd Asli: Keep natural 2-count elongation even across verses."
+          'Ghunnah: Hold 2 full counts of nasal resonance on Shaddah Noon and Meem.',
+          'Madd Asli: Maintain steady 2-count elongation across verse endings.'
         ],
-        spiritualReflection: "Every letter you recite carries 10 rewards (Hasanat), illuminating your heart with tranquility.",
-        pacingAdvice: "Pace your recitation with rhythmic Murattal cadence, taking steady pauses at Waqf symbols."
+        spiritualReflection: 'Consistent revision turns recited verses into anchored light in memory.',
+        pacingAdvice: 'Take calm breaths at Waqf pauses so each letter receives its full due.'
       });
     } finally {
       setIsAnalyzingGemini(false);
     }
   };
 
-  // 11. ALIYAH TALK PAL VOICE & CHAT
-  const sendAliyahMessage = async (customPrompt?: string) => {
-    const messageText = (customPrompt || aliyahChatInput).trim();
-    if (!messageText || isAliyahGenerating) return;
-
-    setAliyahChatInput('');
-    setIsAliyahGenerating(true);
-
-    const canSyncCloud = Boolean(auth.currentUser && activeUser && !activeUser.uid.startsWith('local_') && !activeUser.uid.startsWith('rest_'));
-    const userPayload = {
-      role: 'user' as const,
-      sender: 'user',
-      text: messageText.slice(0, 12000),
-      content: messageText,
-      timestamp: serverTimestamp(),
-      createdAt: serverTimestamp(),
-      topic: `Page ${currentPageNumber} • ${pageSurahInfo.englishName}`
-    };
-
-    if (canSyncCloud) {
-      try {
-        await addDoc(collection(db, 'ai_conversations', convId, 'messages'), userPayload);
-      } catch (err) {
-        console.warn('Could not persist Aliyah user message to Firestore:', err);
-      }
-    } else {
-      setAliyahMessages(prev => [...prev, { id: `user_${Date.now()}`, ...userPayload }]);
-    }
-
-    try {
-      const contentsPayload = aliyahMessages.slice(-6).map(m => ({
-        role: m.role === 'model' ? 'model' : 'user',
-        parts: [{ text: m.content }]
-      }));
-      contentsPayload.push({ role: 'user', parts: [{ text: messageText }] });
-
-      const systemInstruction = `You are "Aliyah", Habibi Sanctuary's warm, knowledgeable Islamic AI and Quran Memorisation Companion.
-Context: Page ${currentPageNumber} (${pageSurahInfo.englishName} - ${pageSurahInfo.surahName}, Juz ${pageSurahInfo.juz}), Accuracy: ${pageAccuracy}%.
-Remembered Topics: ${aliyahTopicsSummary.join(', ')}.
-Respond warmly and supportively with Islamic wisdom, mnemonic Hifz tips, Tajweed advice, and Quranic encouragement.`;
-
-      let replyText = '';
-      if (typeof navigator !== 'undefined' && !navigator.onLine) {
-        const { generateOfflineIslamicResponse } = await import('../services/offlineIslamicKnowledge.ts');
-        replyText = generateOfflineIslamicResponse(messageText, 'short');
-      } else {
-        try {
-          const response = await apiFetch('/api/ai/chat', {
-            method: 'POST',
-            headers: { 'Content-Type': 'application/json' },
-            body: JSON.stringify({
-              contents: contentsPayload,
-              systemInstruction,
-              responseLength: 'short'
-            })
-          });
-
-          const { generateOfflineIslamicResponse, isEndpointUnavailableResponse } = await import('../services/offlineIslamicKnowledge.ts');
-          if (isEndpointUnavailableResponse(response)) {
-            replyText = generateOfflineIslamicResponse(messageText, 'short');
-          } else if (!response.ok) {
-            const errJson = await response.json().catch(() => ({}));
-            throw new Error(errJson?.error || `Aliyah returned status ${response.status}`);
-          } else {
-            const data = await response.json();
-            replyText = data.text || '';
-            if (!replyText.trim()) {
-              throw new Error('Aliyah returned an empty response.');
-            }
-          }
-        } catch (fetchErr: any) {
-          const { generateOfflineIslamicResponse, isOfflineNetworkError } = await import('../services/offlineIslamicKnowledge.ts');
-          if (isOfflineNetworkError(fetchErr)) {
-            replyText = generateOfflineIslamicResponse(messageText, 'short');
-          } else {
-            replyText = `Unable to reach Aliyah AI: ${fetchErr?.message || 'Unknown error'}`;
-          }
-        }
-      }
-
-      if (canSyncCloud) {
-        try {
-          await addDoc(collection(db, 'ai_conversations', convId, 'messages'), {
-            role: 'model',
-            sender: 'assistant',
-            text: replyText.slice(0, 12000),
-            content: replyText,
-            timestamp: serverTimestamp(),
-            createdAt: serverTimestamp(),
-            topic: `Page ${currentPageNumber}`
-          });
-
-          const cleanSnippet = messageText.length > 28 ? messageText.slice(0, 28) + '...' : messageText;
-          const updatedTopics = Array.from(new Set([cleanSnippet, ...aliyahTopicsSummary])).slice(0, 6);
-
-          await updateDoc(doc(db, 'ai_conversations', convId), {
-            updatedAt: serverTimestamp(),
-            lastMessage: replyText.slice(0, 1000),
-            lastTopic: cleanSnippet,
-            topicsSummary: updatedTopics
-          });
-        } catch (err) {
-          console.warn('Could not persist Aliyah reply to Firestore:', err);
-        }
-      } else {
-        setAliyahMessages(prev => [...prev, {
-          id: `model_${Date.now()}`,
-          role: 'model',
-          content: replyText,
-          timestamp: new Date().toISOString()
-        }]);
-      }
-
-      // Voice synthesis via VoiceService (works in APK/AAB native TTS & web)
-      if (aliyahVoiceEnabled) {
-        const cleanReply = replyText.replace(/[*#_`]/g, '');
-        const hasArabic = /[\u0600-\u06FF]/.test(cleanReply);
-        setIsAliyahSpeaking(true);
-        VoiceService.speak(cleanReply, hasArabic ? 'ar' : 'en', 'aliyah-memorise', () => {
-          setIsAliyahSpeaking(false);
-        });
-      }
-
-      if (addHasanat) addHasanat(10);
-    } catch (err) {
-      console.warn("Aliyah chat failed:", err);
-      showToast("⚠️ Reconnecting Aliyah Talk Pal...");
-    } finally {
-      setIsAliyahGenerating(false);
-    }
-  };
-
-  const startAliyahVoiceInput = () => {
-    const SpeechRecognition = (window as any).SpeechRecognition || (window as any).webkitSpeechRecognition;
-    if (!SpeechRecognition) {
-      showToast("⚠️ Voice input requires Chrome, Safari, or Edge.");
-      return;
-    }
-
-    try {
-      if (aliyahRecognitionRef.current) {
-        try { aliyahRecognitionRef.current.abort(); } catch {}
-      }
-
-      const recognition = new SpeechRecognition();
-      recognition.continuous = false;
-      recognition.interimResults = true;
-      recognition.lang = 'en-US';
-      aliyahRecognitionRef.current = recognition;
-
-      recognition.onstart = () => {
-        setIsAliyahListening(true);
-        setAliyahLiveTranscript('');
-      };
-
-      recognition.onresult = (event: any) => {
-        let text = '';
-        for (let i = event.resultIndex; i < event.results.length; i++) {
-          text += event.results[i][0].transcript;
-        }
-        setAliyahLiveTranscript(text);
-      };
-
-      recognition.onerror = () => setIsAliyahListening(false);
-
-      recognition.onend = () => {
-        setIsAliyahListening(false);
-        if (aliyahLiveTranscript.trim()) {
-          sendAliyahMessage(aliyahLiveTranscript.trim());
-          setAliyahLiveTranscript('');
-        }
-      };
-
-      recognition.start();
-    } catch {
-      setIsAliyahListening(false);
-    }
-  };
-
-  const stopAliyahVoiceInput = () => {
-    setIsAliyahListening(false);
-    if (aliyahRecognitionRef.current) {
-      try { aliyahRecognitionRef.current.stop(); } catch {}
-    }
-  };
-
-  const clearAliyahHistory = async () => {
-    if (!auth.currentUser || !activeUser || activeUser.uid.startsWith('local_') || activeUser.uid.startsWith('rest_')) {
-      setAliyahMessages([]);
-      return;
-    }
-    try {
-      const snap = await getDocs(collection(db, 'ai_conversations', convId, 'messages'));
-      const deletePromises = snap.docs.map(d => deleteDoc(d.ref));
-      await Promise.all(deletePromises);
-      await updateDoc(doc(db, 'ai_conversations', convId), {
-        topicsSummary: ['Fresh Topic Started'],
-        updatedAt: serverTimestamp()
-      });
-      showToast("✨ Aliyah memory refreshed!");
-    } catch (err) {
-      console.warn("Could not clear Aliyah cloud history:", err);
-      setAliyahMessages([]);
-    }
+  // Instant Surah open using verified Madani start page + background verification
+  const openSurahPage = (surahNumber: number, englishName: string) => {
+    const startPage = SURAH_START_PAGES[surahNumber - 1] || 1;
+    setIsSurahDirectoryOpen(false);
+    setCurrentPageNumber(startPage);
+    showToast(`Opened Surah ${englishName} · Page ${startPage}`);
   };
 
   return (
-    <div className={`min-h-screen pb-28 select-none transition-colors duration-300 ${
-      mushafTheme === 'parchment'
-        ? 'bg-[#F4EFE6] text-[#2C2416]'
-        : mushafTheme === 'emerald'
-        ? 'bg-[#061C14] text-[#E2F5EA]'
-        : 'bg-[#080D11] text-[#E8EDF2]'
-    }`}>
-
-      {/* Floating Toast Notification */}
+    <div className={`min-h-screen w-full pb-24 select-none transition-colors duration-300 ${themeTokens.pageBg}`}>
+      {/* Toast Notification */}
       <AnimatePresence>
         {toastMessage && (
           <motion.div
-            initial={{ opacity: 0, y: -20, scale: 0.9 }}
-            animate={{ opacity: 1, y: 0, scale: 1 }}
-            exit={{ opacity: 0, y: -20, scale: 0.9 }}
-            className="fixed top-5 left-1/2 -translate-x-1/2 z-50 px-5 py-2.5 rounded-full bg-slate-900/95 text-white border border-emerald-500/40 shadow-2xl backdrop-blur-md text-xs font-bold flex items-center gap-2"
+            initial={{ opacity: 0, y: -16 }}
+            animate={{ opacity: 1, y: 0 }}
+            exit={{ opacity: 0, y: -16 }}
+            className="fixed top-4 left-1/2 -translate-x-1/2 z-50 px-5 py-2.5 rounded-xl bg-slate-900/95 text-white border border-emerald-500/35 shadow-xl backdrop-blur-md text-xs font-semibold flex items-center gap-2 max-w-[92vw]"
           >
-            <Sparkles size={14} className="text-amber-400" />
-            <span>{toastMessage}</span>
+            <Sparkles size={14} className="text-amber-400 shrink-0" />
+            <span className="truncate">{toastMessage}</span>
           </motion.div>
         )}
       </AnimatePresence>
 
-      {/* TOP APPLICATION APPBAR */}
-      <header className={`sticky top-0 z-40 px-4 py-2.5 backdrop-blur-xl border-b transition-colors ${
-        mushafTheme === 'parchment'
-          ? 'bg-[#F4EFE6]/90 border-[#D4C8B5]'
-          : 'bg-[#080D11]/90 border-white/5'
-      }`}>
-        <div className="max-w-5xl mx-auto flex items-center justify-between gap-3">
-          <div className="flex items-center gap-3">
+      {/* FREE-PAGE TOP APP BAR */}
+      <header className={`sticky top-0 z-40 px-4 sm:px-8 py-3 backdrop-blur-xl border-b transition-colors ${themeTokens.headerBg}`}>
+        <div className="w-full flex flex-wrap items-center justify-between gap-3">
+          <div className="flex items-center gap-3 min-w-0">
             <button
               onClick={() => {
+                if (isSurahDirectoryOpen) {
+                  setIsSurahDirectoryOpen(false);
+                  return;
+                }
                 stopListening();
                 if (audioRef.current) audioRef.current.pause();
                 if (onBack) onBack();
                 else navigate('/resources');
               }}
-              className={`p-2 rounded-xl border transition-all cursor-pointer ${
-                mushafTheme === 'parchment'
-                  ? 'bg-white/80 border-[#D4C8B5] text-[#4A3B2C] hover:bg-white'
-                  : 'bg-white/5 border-white/10 text-slate-300 hover:text-white'
-              }`}
-              title="Return to Sanctuary"
+              className={`min-w-[44px] min-h-[44px] rounded-xl border flex items-center justify-center transition-colors cursor-pointer ${themeTokens.border} ${themeTokens.subtleBg} ${themeTokens.hoverBg}`}
+              title={isSurahDirectoryOpen ? 'Back to Mushaf Page' : 'Return to Sanctuary'}
             >
               <ArrowLeft size={18} />
             </button>
 
-            <div className="flex items-center gap-2.5">
-              <div className="w-9 h-9 rounded-xl overflow-hidden border border-emerald-500/30 bg-black/40 p-0.5 shrink-0 shadow-md">
-                <img src="/habibi-logo.svg" alt="Habibi Sanctuary" className="w-full h-full object-contain" />
+            <div className="min-w-0">
+              <div className={`flex items-center gap-2 text-[11px] font-bold uppercase tracking-wider ${themeTokens.mutedText}`}>
+                <span className={themeTokens.accentText}>Aliyah Memorise</span>
+                <span aria-hidden="true">·</span>
+                <span className="tabular-nums">Page {currentPageNumber} / 604</span>
+                {isPremium && (
+                  <>
+                    <span aria-hidden="true">·</span>
+                    <span className="text-amber-500 inline-flex items-center gap-1">
+                      <Crown size={11} /> Pro
+                    </span>
+                  </>
+                )}
               </div>
-              <div>
-                <div className="flex items-center gap-2 text-[10px] font-black uppercase tracking-[0.2em]">
-                  <span className="text-emerald-600 dark:text-emerald-400">
-                    Holy Aliyah Studio
-                  </span>
-                  <span className="text-slate-500" aria-hidden="true">·</span>
-                  <span className="text-emerald-600 dark:text-emerald-400 tabular-nums">
-                    604 Pages
-                  </span>
-                  {isPremium && (
-                    <>
-                      <span className="text-slate-500" aria-hidden="true">·</span>
-                      <span className="text-amber-400 inline-flex items-center gap-1">
-                        <Crown size={10} /> VIP
-                      </span>
-                    </>
-                  )}
-                </div>
-                <h1 className="text-base sm:text-lg font-black leading-tight">
-                  {pageSurahInfo.englishName} ({pageSurahInfo.surahName}) • Page {currentPageNumber}
+              <button
+                onClick={() => setIsSurahDirectoryOpen(!isSurahDirectoryOpen)}
+                className="text-left group flex items-center gap-1.5 cursor-pointer"
+                title="Browse all 114 Surahs"
+              >
+                <h1 className="text-base sm:text-lg font-black leading-tight truncate">
+                  {isSurahDirectoryOpen
+                    ? 'Browse Surahs, Passages & Juz'
+                    : `${pageSurahInfo.englishName} (${pageSurahInfo.surahName})`}
                 </h1>
-              </div>
+                <ChevronDown
+                  size={16}
+                  className={`shrink-0 transition-transform ${isSurahDirectoryOpen ? 'rotate-180' : ''} ${themeTokens.mutedText}`}
+                />
+              </button>
             </div>
           </div>
 
-          {/* Right Top Header Actions */}
-          <div className="flex items-center gap-2">
-            {/* Aliyah Talk Pal Button */}
+          {/* Right Header Actions */}
+          <div className="flex items-center gap-2 flex-wrap">
             <button
-              onClick={() => setShowAliyahTalkModal(true)}
-              className="px-3.5 py-1.5 rounded-xl bg-gradient-to-r from-emerald-500 via-teal-500 to-cyan-500 text-slate-950 font-black text-xs flex items-center gap-1.5 shadow-lg shadow-emerald-500/20 hover:opacity-95 transition-all cursor-pointer relative"
-              title="Talk with Aliyah AI Companion"
+              onClick={() => setIsSurahDirectoryOpen(!isSurahDirectoryOpen)}
+              className={`min-h-[40px] px-3.5 py-2 rounded-xl border text-xs font-bold flex items-center gap-1.5 transition-colors cursor-pointer ${
+                isSurahDirectoryOpen
+                  ? 'bg-emerald-600 border-emerald-500 text-white'
+                  : `${themeTokens.border} ${themeTokens.subtleBg} ${themeTokens.hoverBg}`
+              }`}
             >
-              <Bot size={14} />
-              <span className="hidden sm:inline">Aliyah Talk Pal</span>
-              <span className="sm:hidden">Aliyah</span>
+              <BookOpen size={14} />
+              <span>{isSurahDirectoryOpen ? 'Back to Page' : 'Surahs'}</span>
             </button>
 
-            {/* Google Gemini Pro Tajweed Audit Trigger */}
             <button
               onClick={requestGeminiTajweedAudit}
-              className="px-3.5 py-1.5 rounded-xl bg-gradient-to-r from-amber-500 to-orange-500 text-slate-950 font-black text-xs flex items-center gap-1.5 shadow-lg shadow-amber-500/20 hover:scale-105 transition-all cursor-pointer"
-              title="AI Tajweed Masterclass with Gemini Pro"
+              className="min-h-[40px] px-3.5 py-2 rounded-xl bg-amber-500 hover:bg-amber-400 text-slate-950 font-bold text-xs flex items-center gap-1.5 transition-colors cursor-pointer"
+              title="Tajweed & Makharij Audit"
             >
               <Brain size={14} />
-              <span className="hidden sm:inline">AI Tajweed Audit</span>
+              <span className="hidden sm:inline">Tajweed Audit</span>
               <span className="sm:hidden">Audit</span>
-              {!isPremium && <Crown size={12} className="text-slate-950" />}
+              {!isPremium && <Crown size={12} />}
             </button>
 
-            {/* Test Engine Simulator Toggle */}
             <button
               onClick={() => setIsTestModeOpen(!isTestModeOpen)}
-              className={`px-3 py-1.5 rounded-xl text-xs font-bold border transition-all flex items-center gap-1.5 cursor-pointer ${
+              className={`min-h-[40px] px-3 py-2 rounded-xl text-xs font-bold border transition-colors flex items-center gap-1.5 cursor-pointer ${
                 isTestModeOpen
-                  ? 'bg-purple-600 text-white border-purple-500 shadow-lg shadow-purple-500/25'
-                  : 'bg-white/5 border-white/10 text-slate-300 hover:text-white hover:bg-white/10'
+                  ? 'bg-purple-600 text-white border-purple-500'
+                  : `${themeTokens.border} ${themeTokens.subtleBg} ${themeTokens.hoverBg}`
               }`}
-              title="Toggle Recitation Test Engine"
+              title="Toggle Recitation Simulator"
             >
-              <Wand2 size={13} className={isAutoSimulating ? 'animate-spin' : ''} />
-              <span className="hidden sm:inline">Test Engine</span>
+              <Wand2 size={14} className={isAutoSimulating ? 'animate-spin' : ''} />
+              <span className="hidden sm:inline">Simulator</span>
             </button>
 
-            {/* Theme Selector */}
-            <div className="hidden sm:flex items-center bg-white/5 border border-white/10 rounded-xl p-0.5">
+            {/* Theme Switcher */}
+            <div className={`hidden sm:flex items-center border rounded-xl p-0.5 ${themeTokens.border} ${themeTokens.subtleBg}`}>
               {(['parchment', 'emerald', 'night'] as const).map(t => (
                 <button
                   key={t}
@@ -1437,825 +1459,838 @@ Respond warmly and supportively with Islamic wisdom, mnemonic Hifz tips, Tajweed
                     setMushafTheme(t);
                     localStorage.setItem('aliyah_memorise_theme', t);
                   }}
-                  className={`px-2.5 py-1 rounded-lg text-xs font-bold transition-all ${
+                  className={`px-2.5 py-1.5 rounded-lg text-xs font-bold transition-colors cursor-pointer ${
                     mushafTheme === t
-                      ? (t === 'parchment' ? 'bg-[#D4C8B5] text-[#1A1105]' : t === 'emerald' ? 'bg-emerald-600 text-white' : 'bg-slate-800 text-white')
-                      : 'text-slate-400 hover:text-white'
+                      ? t === 'parchment'
+                        ? 'bg-[#D6C7AF] text-[#1D160B]'
+                        : t === 'emerald'
+                        ? 'bg-emerald-600 text-white'
+                        : 'bg-slate-700 text-white'
+                      : `${themeTokens.mutedText} hover:opacity-100`
                   }`}
                 >
-                  {t === 'parchment' ? '📜 Parchment' : t === 'emerald' ? '🌿 Emerald' : '🌙 Night'}
+                  {t === 'parchment' ? 'Parchment' : t === 'emerald' ? 'Emerald' : 'Night'}
                 </button>
               ))}
             </div>
 
-            {/* Accuracy D3 Gauge */}
-            <D3AccuracyGauge percentage={pageAccuracy} size={42} />
+            <D3AccuracyGauge percentage={pageAccuracy} size={42} isLight={isLightTheme} />
           </div>
         </div>
       </header>
 
-      {/* MAIN CONTAINER */}
-      <main className="max-w-4xl mx-auto px-3 sm:px-4 pt-4 space-y-4">
-
-        {/* Top Under Construction Banner */}
-        <ConstructionBanner 
-          moduleName="Aliyah Memorise • Holy Quran Mushaf Studio" 
-          customMessage="This module is still under construction. Recitation engine, speech recognition, and Tajweed features are actively being calibrated."
-          allowDismiss={true}
-        />
-
-        {/* 1. TEST ENGINE SIMULATOR TOOLBAR */}
-        <AnimatePresence>
-          {isTestModeOpen && (
-            <motion.div
-              initial={{ opacity: 0, height: 0 }}
-              animate={{ opacity: 1, height: 'auto' }}
-              exit={{ opacity: 0, height: 0 }}
-              className="py-3.5 border-y border-purple-500/30 flex flex-wrap items-center justify-between gap-3 text-xs"
-            >
-              <div className="flex items-center gap-2">
-                <span className="font-black text-purple-300 uppercase tracking-wider">
-                  Recitation Simulator Engine
-                </span>
-                <span className="text-[10px] text-slate-400 hidden md:inline">
-                  (Test voice follow-along & Tajweed feedback)
-                </span>
-              </div>
-
-              <div className="flex flex-wrap items-center gap-2">
+      {/* FREE-PAGE SURAH / PASSAGES / JUZ / PAGES DIRECTORY */}
+      {isSurahDirectoryOpen ? (
+        <section className="w-full px-4 sm:px-8 lg:px-14 pt-6 space-y-6">
+          {/* Open Search + Hairline Filter Tabs */}
+          <div className={`pb-4 border-b flex flex-col md:flex-row md:items-center justify-between gap-4 ${themeTokens.border}`}>
+            <div className="flex items-center gap-6 overflow-x-auto">
+              {(['surahs', 'passages', 'juz', 'pages'] as const).map(tab => (
                 <button
-                  onClick={toggleAutoSimulation}
-                  className={`px-3 py-1.5 rounded-xl font-bold flex items-center gap-1.5 cursor-pointer transition-all ${
-                    isAutoSimulating
-                      ? 'bg-rose-500 text-white'
-                      : 'bg-gradient-to-r from-purple-500 to-indigo-500 text-white hover:opacity-90'
+                  key={tab}
+                  onClick={() => setPickerTab(tab)}
+                  className={`py-2.5 px-1 border-b-2 text-xs sm:text-sm font-bold uppercase tracking-wider transition-colors cursor-pointer whitespace-nowrap ${
+                    pickerTab === tab
+                      ? 'border-emerald-500 text-emerald-500'
+                      : `border-transparent ${themeTokens.mutedText} hover:opacity-100`
                   }`}
                 >
-                  {isAutoSimulating ? <Pause size={13} /> : <Play size={13} />}
-                  <span>{isAutoSimulating ? 'Pause Auto' : '▶ Auto-Recite Page'}</span>
+                  {tab === 'surahs' ? '114 Surahs' : tab === 'passages' ? 'Passages' : tab === 'juz' ? '30 Juz' : 'Pages (1–604)'}
                 </button>
-
-                <button
-                  onClick={handleSimulateNextWord}
-                  className="px-3 py-1.5 rounded-xl bg-white/10 hover:bg-white/20 border border-white/20 text-white font-bold flex items-center gap-1 cursor-pointer"
-                >
-                  <FastForward size={13} />
-                  <span>Step Word</span>
-                </button>
-
-                <button
-                  onClick={handleSimulateMistakeDemo}
-                  className="px-3 py-1.5 rounded-xl bg-amber-500/20 hover:bg-amber-500/30 border border-amber-500/40 text-amber-300 font-bold flex items-center gap-1 cursor-pointer"
-                >
-                  <AlertTriangle size={13} />
-                  <span>Simulate Mistake</span>
-                </button>
-
-                <button
-                  onClick={handleResetPage}
-                  className="px-3 py-1.5 rounded-xl bg-white/5 hover:bg-white/10 text-slate-300 text-xs font-bold flex items-center gap-1 cursor-pointer"
-                >
-                  <RotateCcw size={13} />
-                  <span>Reset</span>
-                </button>
-              </div>
-            </motion.div>
-          )}
-        </AnimatePresence>
-
-        {/* 2. DEDICATED PAGE SELECTION & JUMP STRIP */}
-        <div className={`py-3 border-b flex flex-wrap items-center justify-between gap-3 ${
-          mushafTheme === 'parchment'
-            ? 'border-[#D4C8B5]'
-            : 'border-white/10'
-        }`}>
-          {/* Quick Page Navigator */}
-          <div className="flex items-center gap-2">
-            <button
-              onClick={() => setCurrentPageNumber(prev => Math.max(1, prev - 1))}
-              disabled={currentPageNumber <= 1}
-              className="p-2 rounded-xl bg-black/10 hover:bg-black/20 disabled:opacity-30 transition-all cursor-pointer"
-              title="Previous Page"
-            >
-              <ChevronLeft size={16} />
-            </button>
-
-            <form
-              onSubmit={(e) => {
-                e.preventDefault();
-                const p = parseInt(pageInputVal, 10);
-                if (!isNaN(p) && p >= 1 && p <= 604) {
-                  setCurrentPageNumber(p);
-                  showToast(`📖 Opened Page ${p}`);
-                } else {
-                  showToast("⚠️ Enter a page between 1 and 604.");
-                  setPageInputVal(String(currentPageNumber));
-                }
-              }}
-              className="flex items-center gap-1.5"
-            >
-              <span className="text-xs font-black opacity-70">PAGE</span>
-              <input
-                type="number"
-                min={1}
-                max={604}
-                value={pageInputVal}
-                onChange={(e) => setPageInputVal(e.target.value)}
-                className="w-12 text-center font-black text-sm bg-black/10 border border-black/20 rounded-lg py-1 focus:outline-none focus:ring-2 focus:ring-emerald-500"
-              />
-              <span className="text-xs opacity-60">/ 604</span>
-            </form>
-
-            <button
-              onClick={() => setCurrentPageNumber(prev => Math.min(604, prev + 1))}
-              disabled={currentPageNumber >= 604}
-              className="p-2 rounded-xl bg-black/10 hover:bg-black/20 disabled:opacity-30 transition-all cursor-pointer"
-              title="Next Page"
-            >
-              <ChevronRight size={16} />
-            </button>
-          </div>
-
-          {/* Center: Surah / Passage Selector Button */}
-          <button
-            onClick={() => setShowPagePickerModal(true)}
-            className="px-4 py-1.5 rounded-xl bg-emerald-500/10 hover:bg-emerald-500/20 border border-emerald-500/30 text-emerald-600 dark:text-emerald-400 text-xs font-black flex items-center gap-2 cursor-pointer transition-all"
-          >
-            <BookOpen size={14} />
-            <span>Choose Surah / Juz / Passage</span>
-            <ChevronDown size={14} />
-          </button>
-
-          {/* Qari Reciter Audio Player */}
-          <div className="flex items-center gap-2">
-            <button
-              onClick={toggleQariAudio}
-              className={`px-3 py-1.5 rounded-xl font-bold text-xs flex items-center gap-1.5 transition-all cursor-pointer ${
-                isPlayingQari
-                  ? 'bg-amber-500 text-slate-950 shadow-md shadow-amber-500/30 animate-pulse'
-                  : 'bg-white/10 hover:bg-white/20 text-slate-200'
-              }`}
-              title="Listen to Master Reciter"
-            >
-              {isPlayingQari ? <Pause size={14} /> : <Play size={14} />}
-              <span>{isPlayingQari ? 'Playing' : 'Listen Qari'}</span>
-            </button>
-
-            <select
-              value={selectedQariId}
-              onChange={(e) => {
-                const targetQari = RECITER_PROFILES.find(r => r.id === e.target.value);
-                if (targetQari?.premium && !isPremium && onShowPremium) {
-                  onShowPremium();
-                  return;
-                }
-                setSelectedQariId(e.target.value);
-              }}
-              className="bg-black/10 text-xs font-bold rounded-xl px-2.5 py-1.5 border border-black/10 focus:outline-none max-w-[130px]"
-            >
-              {RECITER_PROFILES.map(q => (
-                <option key={q.id} value={q.id} className="bg-slate-900 text-white">
-                  {q.name} {q.premium ? '👑' : ''}
-                </option>
               ))}
-            </select>
-          </div>
-        </div>
+            </div>
 
-        {/* 3. 5 DISTINCT TARTEEL HIFZ MODES BAR */}
-        <div className={`pb-2 border-b flex flex-wrap items-center justify-between gap-2 ${
-          mushafTheme === 'parchment'
-            ? 'border-[#D4C8B5]'
-            : 'border-white/10'
-        }`}>
-          <div className="flex items-center gap-4 flex-1 min-w-[280px] overflow-x-auto">
-            <button
-              onClick={() => {
-                setTarteelMode('case1_detective');
-                setIsCase1Locked(false);
-              }}
-              className={`py-2 px-1 border-b-2 text-xs font-bold flex items-center gap-1.5 transition-all cursor-pointer whitespace-nowrap ${
-                tarteelMode === 'case1_detective'
-                  ? 'border-emerald-400 text-emerald-400 font-black'
-                  : 'border-transparent opacity-70 hover:opacity-100'
-              }`}
-            >
-              <Compass size={14} />
-              <span>Case 1: Auto-Detect</span>
-            </button>
-
-            <button
-              onClick={() => {
-                setTarteelMode('case2_correction');
-                setIsCase1Locked(false);
-              }}
-              className={`py-2 px-1 border-b-2 text-xs font-bold flex items-center gap-1.5 transition-all cursor-pointer whitespace-nowrap ${
-                tarteelMode === 'case2_correction'
-                  ? 'border-amber-400 text-amber-400 font-black'
-                  : 'border-transparent opacity-70 hover:opacity-100'
-              }`}
-            >
-              <CheckCircle2 size={14} />
-              <span>Case 2: Live Correction</span>
-            </button>
-
-            <button
-              onClick={() => {
-                setTarteelMode('case3_reveal');
-                setIsCase1Locked(false);
-              }}
-              className={`py-2 px-1 border-b-2 text-xs font-bold flex items-center gap-1.5 transition-all cursor-pointer whitespace-nowrap ${
-                tarteelMode === 'case3_reveal'
-                  ? 'border-cyan-400 text-cyan-400 font-black'
-                  : 'border-transparent opacity-70 hover:opacity-100'
-              }`}
-            >
-              <Sparkles size={14} />
-              <span>Case 3: Recite & Reveal</span>
-            </button>
-
-            <button
-              onClick={() => {
-                setTarteelMode('first_letters');
-                setIsCase1Locked(false);
-              }}
-              className={`py-2 px-1 border-b-2 text-xs font-bold flex items-center gap-1 transition-all cursor-pointer whitespace-nowrap ${
-                tarteelMode === 'first_letters'
-                  ? 'border-purple-400 text-purple-400 font-black'
-                  : 'border-transparent opacity-60 hover:opacity-90'
-              }`}
-              title="First Letters Memory Clues"
-            >
-              <Hash size={13} />
-              <span>1st Letters</span>
-            </button>
+            <div className="relative w-full md:w-80">
+              <Search size={16} className={`absolute left-3.5 top-1/2 -translate-y-1/2 ${themeTokens.mutedText}`} />
+              <input
+                type="text"
+                placeholder="Search Surah by name or number..."
+                value={searchQuery}
+                onChange={(e) => setSearchQuery(e.target.value)}
+                className={`w-full min-h-[42px] pl-10 pr-4 py-2 border rounded-xl text-sm focus:outline-none focus:ring-2 focus:ring-emerald-500 ${themeTokens.inputBg}`}
+              />
+            </div>
           </div>
 
-          <div className="flex items-center gap-1">
+          {pickerTab === 'surahs' && (
+            <div className={`grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-x-8 divide-y md:divide-y-0 ${themeTokens.border}`}>
+              {SURAH_LIST.filter(s =>
+                !searchQuery ||
+                s.englishName.toLowerCase().includes(searchQuery.toLowerCase()) ||
+                s.name.includes(searchQuery) ||
+                String(s.number).includes(searchQuery)
+              ).map(s => {
+                const startPage = SURAH_START_PAGES[s.number - 1] || 1;
+                return (
+                  <button
+                    key={s.number}
+                    onClick={() => openSurahPage(s.number, s.englishName)}
+                    className={`py-3.5 px-2 border-b flex items-center justify-between text-left transition-colors cursor-pointer ${themeTokens.border} ${themeTokens.hoverBg}`}
+                  >
+                    <div className="flex items-center gap-3.5 min-w-0">
+                      <span className={`w-8 text-center font-mono text-xs font-extrabold tabular-nums ${themeTokens.accentText}`}>
+                        {s.number}.
+                      </span>
+                      <div className="min-w-0">
+                        <p className="text-sm font-bold truncate">{s.englishName}</p>
+                        <p className={`text-xs ${themeTokens.mutedText}`}>
+                          {s.numberOfAyahs} Ayahs · {s.revelationType} · p.{startPage}
+                        </p>
+                      </div>
+                    </div>
+                    <span
+                      className="font-serif text-lg font-bold shrink-0 pl-3"
+                      dir="rtl"
+                      style={{ fontFamily: `'Amiri', 'Scheherazade New', 'Traditional Arabic', serif` }}
+                    >
+                      {s.name}
+                    </span>
+                  </button>
+                );
+              })}
+            </div>
+          )}
+
+          {pickerTab === 'passages' && (
+            <div className="grid grid-cols-1 md:grid-cols-2 gap-x-10">
+              {FAMOUS_PASSAGES.map((p, idx) => (
+                <button
+                  key={idx}
+                  onClick={() => {
+                    setIsSurahDirectoryOpen(false);
+                    setCurrentPageNumber(p.page);
+                    showToast(`Opened ${p.name} · Page ${p.page}`);
+                  }}
+                  className={`py-4 px-2 border-b text-left flex items-center justify-between gap-4 transition-colors cursor-pointer ${themeTokens.border} ${themeTokens.hoverBg}`}
+                >
+                  <div>
+                    <p className="text-sm font-bold">{p.name}</p>
+                    <p className={`text-xs mt-0.5 ${themeTokens.mutedText}`}>{p.desc}</p>
+                  </div>
+                  <span className={`font-mono text-xs font-bold shrink-0 ${themeTokens.accentText}`}>
+                    Page {p.page}
+                  </span>
+                </button>
+              ))}
+            </div>
+          )}
+
+          {pickerTab === 'juz' && (
+            <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-5 gap-x-6">
+              {JUZ_LIST.map(j => {
+                const startPage = JUZ_START_PAGES[j.index - 1] || (j.index - 1) * 20 + 2;
+                return (
+                  <button
+                    key={j.index}
+                    onClick={() => {
+                      setIsSurahDirectoryOpen(false);
+                      setCurrentPageNumber(startPage);
+                      showToast(`Opened Juz ${j.index} · Page ${startPage}`);
+                    }}
+                    className={`py-3.5 px-2 border-b text-left flex items-center justify-between transition-colors cursor-pointer ${themeTokens.border} ${themeTokens.hoverBg}`}
+                  >
+                    <div>
+                      <span className={`text-xs font-extrabold block ${themeTokens.accentText}`}>Juz {j.index}</span>
+                      <span className={`text-[11px] ${themeTokens.mutedText}`}>Page {startPage}</span>
+                    </div>
+                    <span
+                      className="font-serif text-base font-bold"
+                      dir="rtl"
+                      style={{ fontFamily: `'Amiri', 'Scheherazade New', 'Traditional Arabic', serif` }}
+                    >
+                      {j.nameArabic}
+                    </span>
+                  </button>
+                );
+              })}
+            </div>
+          )}
+
+          {pickerTab === 'pages' && (
+            <div className="grid grid-cols-5 sm:grid-cols-10 lg:grid-cols-12 gap-1.5">
+              {Array.from({ length: 604 }, (_, i) => i + 1).map(p => (
+                <button
+                  key={p}
+                  onClick={() => {
+                    setIsSurahDirectoryOpen(false);
+                    setCurrentPageNumber(p);
+                  }}
+                  className={`min-h-[40px] rounded-lg font-mono text-xs font-bold transition-colors cursor-pointer ${
+                    currentPageNumber === p
+                      ? 'bg-emerald-600 text-white'
+                      : `${themeTokens.subtleBg} ${themeTokens.hoverBg}`
+                  }`}
+                >
+                  {p}
+                </button>
+              ))}
+            </div>
+          )}
+        </section>
+      ) : (
+        /* FREE-PAGE READING & MEMORISATION CANVAS */
+        <main className="w-full px-4 sm:px-8 lg:px-14 pt-4 space-y-3">
+          {/* 1. SIMULATOR TOOLBAR (Optional Toggle) */}
+          <AnimatePresence>
+            {isTestModeOpen && (
+              <motion.div
+                initial={{ opacity: 0, height: 0 }}
+                animate={{ opacity: 1, height: 'auto' }}
+                exit={{ opacity: 0, height: 0 }}
+                className={`py-3 border-b flex flex-wrap items-center justify-between gap-3 text-xs ${themeTokens.border}`}
+              >
+                <span className="font-bold text-purple-500 uppercase tracking-wider">
+                  Recitation Simulator
+                </span>
+
+                <div className="flex flex-wrap items-center gap-2">
+                  <button
+                    onClick={toggleAutoSimulation}
+                    className={`min-h-[38px] px-3.5 py-1.5 rounded-xl font-bold flex items-center gap-1.5 cursor-pointer transition-colors ${
+                      isAutoSimulating
+                        ? 'bg-rose-600 text-white'
+                        : 'bg-purple-600 hover:bg-purple-500 text-white'
+                    }`}
+                  >
+                    {isAutoSimulating ? <Pause size={13} /> : <Play size={13} />}
+                    <span>{isAutoSimulating ? 'Pause Auto' : 'Auto-Recite Page'}</span>
+                  </button>
+
+                  <button
+                    onClick={handleSimulateNextWord}
+                    className={`min-h-[38px] px-3 py-1.5 rounded-xl border font-bold flex items-center gap-1 cursor-pointer ${themeTokens.border} ${themeTokens.subtleBg} ${themeTokens.hoverBg}`}
+                  >
+                    <FastForward size={13} />
+                    <span>Step Word</span>
+                  </button>
+
+                  <button
+                    onClick={handleSimulateMistakeDemo}
+                    className="min-h-[38px] px-3 py-1.5 rounded-xl bg-rose-500/15 hover:bg-rose-500/25 border border-rose-500/35 text-rose-500 font-bold flex items-center gap-1 cursor-pointer"
+                  >
+                    <AlertTriangle size={13} />
+                    <span>Test Mistake</span>
+                  </button>
+
+                  <button
+                    onClick={handleResetPage}
+                    className={`min-h-[38px] px-3 py-1.5 rounded-xl border font-bold flex items-center gap-1 cursor-pointer ${themeTokens.border} ${themeTokens.subtleBg} ${themeTokens.hoverBg}`}
+                  >
+                    <RotateCcw size={13} />
+                    <span>Reset</span>
+                  </button>
+                </div>
+              </motion.div>
+            )}
+          </AnimatePresence>
+
+          {/* 2. PAGE NAVIGATOR & AUDIO STRIP */}
+          <div className={`py-2.5 border-b flex flex-wrap items-center justify-between gap-3 ${themeTokens.border}`}>
+            <div className="flex items-center gap-2">
+              <button
+                onClick={() => setCurrentPageNumber(prev => Math.max(1, prev - 1))}
+                disabled={currentPageNumber <= 1}
+                className={`min-w-[40px] min-h-[40px] rounded-xl border flex items-center justify-center disabled:opacity-30 transition-colors cursor-pointer ${themeTokens.border} ${themeTokens.subtleBg} ${themeTokens.hoverBg}`}
+                title="Previous Page"
+              >
+                <ChevronLeft size={16} />
+              </button>
+
+              <form
+                onSubmit={(e) => {
+                  e.preventDefault();
+                  const p = parseInt(pageInputVal, 10);
+                  if (!isNaN(p) && p >= 1 && p <= 604) {
+                    setCurrentPageNumber(p);
+                    showToast(`Opened Page ${p}`);
+                  } else {
+                    showToast('Enter a page number between 1 and 604.');
+                    setPageInputVal(String(currentPageNumber));
+                  }
+                }}
+                className="flex items-center gap-1.5"
+              >
+                <span className={`text-xs font-bold uppercase ${themeTokens.mutedText}`}>Page</span>
+                <input
+                  type="number"
+                  min={1}
+                  max={604}
+                  value={pageInputVal}
+                  onChange={(e) => setPageInputVal(e.target.value)}
+                  className={`w-14 text-center font-extrabold text-sm border rounded-lg py-1.5 focus:outline-none focus:ring-2 focus:ring-emerald-500 ${themeTokens.inputBg}`}
+                />
+                <span className={`text-xs tabular-nums ${themeTokens.mutedText}`}>/ 604</span>
+              </form>
+
+              <button
+                onClick={() => setCurrentPageNumber(prev => Math.min(604, prev + 1))}
+                disabled={currentPageNumber >= 604}
+                className={`min-w-[40px] min-h-[40px] rounded-xl border flex items-center justify-center disabled:opacity-30 transition-colors cursor-pointer ${themeTokens.border} ${themeTokens.subtleBg} ${themeTokens.hoverBg}`}
+                title="Next Page"
+              >
+                <ChevronRight size={16} />
+              </button>
+            </div>
+
+            <div className="flex items-center gap-2 flex-wrap">
+              {/* Live Page Mistake Score & Grading Badge */}
+              {(() => {
+                const liveVerdict = getPageMistakeVerdict(pageMistakeHits);
+                const badgeColor =
+                  liveVerdict.tone === 'emerald'
+                    ? 'bg-emerald-500/12 border-emerald-500/35 text-emerald-700 dark:text-emerald-300'
+                    : liveVerdict.tone === 'amber'
+                    ? 'bg-amber-500/15 border-amber-500/40 text-amber-700 dark:text-amber-300'
+                    : 'bg-rose-500/15 border-rose-500/40 text-rose-700 dark:text-rose-300';
+                return (
+                  <button
+                    onClick={() => {
+                      if (pageCompleted) {
+                        setShowFinalVerdictModal(true);
+                      } else if (activePageMistakes.length > 0) {
+                        setShowMistakesDrawer(!showMistakesDrawer);
+                      }
+                    }}
+                    className={`min-h-[40px] px-3 py-1.5 rounded-xl border text-xs font-bold flex items-center gap-1.5 cursor-pointer transition-colors ${badgeColor}`}
+                    title="Page mistakes attained and current rating"
+                  >
+                    <span className="tabular-nums">Mistakes: {pageMistakeHits}</span>
+                    <span aria-hidden="true">·</span>
+                    <span>
+                      {pageMistakeHits <= 15
+                        ? 'Excellent, MashaAllah'
+                        : pageMistakeHits <= 30
+                        ? 'Promising'
+                        : 'Needs Improvement'}
+                    </span>
+                  </button>
+                );
+              })()}
+
+              {activePageMistakes.length > 0 && (
+                <button
+                  onClick={() => setShowMistakesDrawer(!showMistakesDrawer)}
+                  className="min-h-[40px] px-3 py-1.5 rounded-xl bg-rose-500/15 hover:bg-rose-500/25 border border-rose-500/40 text-rose-600 dark:text-rose-300 text-xs font-bold flex items-center gap-1.5 cursor-pointer transition-colors"
+                >
+                  <AlertTriangle size={14} />
+                  <span className="tabular-nums">{activePageMistakes.length} Unfixed</span>
+                </button>
+              )}
+
+              <button
+                onClick={toggleQariAudio}
+                className={`min-h-[40px] px-3 py-1.5 rounded-xl border font-bold text-xs flex items-center gap-1.5 transition-colors cursor-pointer ${
+                  isPlayingQari
+                    ? 'bg-amber-500 border-amber-500 text-slate-950'
+                    : `${themeTokens.border} ${themeTokens.subtleBg} ${themeTokens.hoverBg}`
+                }`}
+                title="Listen to Reciter"
+              >
+                {isPlayingQari ? <Pause size={14} /> : <Play size={14} />}
+                <span>{isPlayingQari ? 'Pause Audio' : 'Listen Qari'}</span>
+              </button>
+
+              <select
+                value={selectedQariId}
+                onChange={(e) => {
+                  const targetQari = RECITER_PROFILES.find(r => r.id === e.target.value);
+                  if (targetQari?.premium && !isPremium && onShowPremium) {
+                    onShowPremium();
+                    return;
+                  }
+                  setSelectedQariId(e.target.value);
+                }}
+                className={`min-h-[40px] text-xs font-bold rounded-xl px-2.5 py-1.5 border focus:outline-none max-w-[140px] ${themeTokens.inputBg}`}
+              >
+                {RECITER_PROFILES.map(q => (
+                  <option key={q.id} value={q.id} className="bg-slate-900 text-white">
+                    {q.name} {q.premium ? '(Pro)' : ''}
+                  </option>
+                ))}
+              </select>
+            </div>
+          </div>
+
+          {/* 3. MODE TABS (ONLY LIVE CORRECTION & #1ST LETTERS + TRANSLATION) */}
+          <div className={`pb-1 border-b flex flex-wrap items-center justify-between gap-2 ${themeTokens.border}`}>
+            <div className="flex items-center gap-6">
+              <button
+                onClick={() => {
+                  setTarteelMode('case2_correction');
+                  setPeekedWordId(null);
+                }}
+                className={`py-2.5 px-1 border-b-2 text-xs sm:text-sm font-bold flex items-center gap-1.5 transition-colors cursor-pointer whitespace-nowrap ${
+                  tarteelMode === 'case2_correction'
+                    ? 'border-amber-500 text-amber-600 dark:text-amber-400'
+                    : `border-transparent ${themeTokens.mutedText} hover:opacity-100`
+                }`}
+              >
+                <CheckCircle2 size={15} />
+                <span>Live Correction</span>
+              </button>
+
+              <button
+                onClick={() => {
+                  setTarteelMode('first_letters');
+                  setPeekedWordId(null);
+                }}
+                className={`py-2.5 px-1 border-b-2 text-xs sm:text-sm font-bold flex items-center gap-1.5 transition-colors cursor-pointer whitespace-nowrap ${
+                  tarteelMode === 'first_letters'
+                    ? 'border-emerald-500 text-emerald-600 dark:text-emerald-400'
+                    : `border-transparent ${themeTokens.mutedText} hover:opacity-100`
+                }`}
+                title="Recite using Arabic first-letter memory cues"
+              >
+                <Hash size={14} />
+                <span>#1st Letters</span>
+              </button>
+            </div>
+
             <button
               onClick={() => setShowTranslation(!showTranslation)}
-              className={`px-2 py-1.5 text-xs font-bold transition-all cursor-pointer ${
+              className={`min-h-[38px] px-3 py-1.5 rounded-lg text-xs font-bold transition-colors cursor-pointer flex items-center gap-1.5 ${
                 showTranslation
-                  ? 'text-emerald-500 dark:text-emerald-400'
-                  : 'opacity-60 hover:opacity-100'
+                  ? themeTokens.accentText
+                  : `${themeTokens.mutedText} hover:opacity-100`
               }`}
               title="Toggle English Translation"
             >
-              <BookOpen size={14} className="inline mr-1" />
+              <BookOpen size={14} />
               <span>Translation</span>
             </button>
           </div>
-        </div>
 
-        {/* 4. REAL-TIME TARTEEL VOICE ENGINE CONTROLLER (CENTRAL HERO MIC) */}
-        <div className={`relative py-5 border-b ${
-          mushafTheme === 'parchment'
-            ? 'border-[#D4C8B5]'
-            : 'border-white/10'
-        }`}>
-          <div className="flex flex-col sm:flex-row items-center justify-between gap-5">
-            <div className="flex items-center gap-4">
-              <div className="relative">
-                {isListening && (
-                  <>
+          {/* 4. LIVE VOICE CONTROLLER */}
+          <div className={`py-4 border-b ${themeTokens.border}`}>
+            <div className="flex flex-col sm:flex-row items-start sm:items-center justify-between gap-4">
+              <div className="flex items-center gap-4">
+                <div className="relative">
+                  {isListening && (
                     <motion.div
-                      animate={{ scale: [1, 1.4, 1], opacity: [0.3, 0.8, 0.3] }}
-                      transition={{ repeat: Infinity, duration: 1.5 }}
-                      className="absolute -inset-3 rounded-full bg-gradient-to-r from-emerald-500 to-teal-400 blur-lg pointer-events-none"
+                      animate={{ scale: [1, 1.25, 1], opacity: [0.35, 0.75, 0.35] }}
+                      transition={{ repeat: Infinity, duration: 1.4 }}
+                      className="absolute -inset-2 rounded-full bg-rose-500/40 blur-md pointer-events-none"
                     />
-                    <motion.div
-                      animate={{ scale: [1, 1.2, 1], opacity: [0.4, 0.9, 0.4] }}
-                      transition={{ repeat: Infinity, duration: 1.1, delay: 0.2 }}
-                      className="absolute -inset-1.5 rounded-full bg-teal-300 blur-sm pointer-events-none"
-                    />
-                  </>
+                  )}
+
+                  <button
+                    onClick={() => (isListening ? stopListening() : startListening())}
+                    className={`relative w-14 h-14 rounded-full flex items-center justify-center transition-all cursor-pointer shadow-lg ${
+                      isListening
+                        ? 'bg-rose-600 hover:bg-rose-500 text-white ring-4 ring-rose-500/30'
+                        : 'bg-emerald-600 hover:bg-emerald-500 text-white ring-4 ring-emerald-500/20'
+                    }`}
+                    title={isListening ? 'Stop Listening' : 'Start Reciting'}
+                  >
+                    {isListening ? <MicOff size={24} /> : <Mic size={24} />}
+                  </button>
+                </div>
+
+                <div>
+                  <div className="flex items-center gap-2 flex-wrap">
+                    <span className={`text-xs font-extrabold uppercase tracking-wider ${isListening ? 'text-rose-500' : themeTokens.accentText}`}>
+                      {isListening ? 'Listening Live' : 'Tap Mic to Recite'}
+                    </span>
+                    {recentCorrectionBadge && (
+                      <span className="text-xs font-bold text-emerald-600 dark:text-emerald-400 inline-flex items-center gap-1">
+                        <CheckCircle2 size={13} />
+                        Corrected: <span className="font-serif text-sm" dir="rtl">{recentCorrectionBadge}</span>
+                      </span>
+                    )}
+                  </div>
+                  <p className={`text-xs mt-0.5 ${themeTokens.mutedText}`}>
+                    {tarteelMode === 'first_letters'
+                      ? 'Recite from first-letter cues. Wrong words stay red until you re-read and correct them.'
+                      : 'Recite naturally. Mistakes stay highlighted red while you keep reading — re-read any red word to fix it.'}
+                  </p>
+                </div>
+              </div>
+
+              <div className="flex items-center gap-2 flex-wrap">
+                {tarteelMode === 'first_letters' && activeAyah && activeAyah.words[activeWordIdx] && (
+                  <button
+                    onClick={() => {
+                      const target = activeAyah.words[activeWordIdx];
+                      setPeekedWordId(prev => (prev === target.id ? null : target.id));
+                    }}
+                    className={`min-h-[40px] px-3 py-1.5 rounded-xl border text-xs font-bold flex items-center gap-1.5 cursor-pointer transition-colors ${themeTokens.border} ${themeTokens.subtleBg} ${themeTokens.hoverBg}`}
+                    title="Peek the next expected word"
+                  >
+                    <Eye size={14} />
+                    <span>Peek Word</span>
+                  </button>
                 )}
 
                 <button
-                  onClick={() => {
-                    if (isListening) {
-                      stopListening();
-                    } else {
-                      startListening();
-                    }
-                  }}
-                  className={`relative w-16 h-16 rounded-full flex items-center justify-center text-white transition-all cursor-pointer shadow-2xl ${
-                    isListening
-                      ? 'bg-gradient-to-br from-rose-500 to-rose-600 scale-105 shadow-rose-500/40 ring-4 ring-rose-400/40'
-                      : 'bg-gradient-to-br from-emerald-500 via-teal-500 to-emerald-600 hover:scale-105 shadow-emerald-500/40 ring-4 ring-emerald-400/30'
-                  }`}
+                  onClick={handleResetPage}
+                  className={`min-h-[40px] px-3 py-1.5 rounded-xl border text-xs font-bold flex items-center gap-1.5 cursor-pointer transition-colors ${themeTokens.border} ${themeTokens.subtleBg} ${themeTokens.hoverBg}`}
+                  title="Reset Page Progress"
                 >
-                  {isListening ? (
-                    <MicOff size={28} className="text-white" />
-                  ) : (
-                    <Mic size={28} className="text-slate-950 font-black" />
-                  )}
+                  <RotateCcw size={14} />
+                  <span>Reset</span>
                 </button>
               </div>
+            </div>
 
-              <div>
-                <div className="flex items-center gap-2">
-                  <span className="text-[11px] font-black uppercase tracking-wider text-emerald-600 dark:text-emerald-400">
-                    {isListening ? 'Tarteel Voice Engine Listening...' : 'Tarteel Voice Engine Ready'}
-                  </span>
+            {/* Live Spoken Arabic Transcript */}
+            {spokenTranscript && (
+              <div className={`mt-3 pt-2.5 border-t flex items-center justify-between gap-3 text-xs ${themeTokens.border}`}>
+                <span className={`font-bold uppercase tracking-wider text-[10px] shrink-0 ${themeTokens.mutedText}`}>
+                  Heard
+                </span>
+                <span
+                  className="font-serif text-base font-bold truncate"
+                  dir="rtl"
+                  style={{ fontFamily: `'Amiri', 'Scheherazade New', 'Traditional Arabic', serif` }}
+                >
+                  {spokenTranscript}
+                </span>
+              </div>
+            )}
+
+            {/* Peeked Word Hint for #1st Letters Mode */}
+            {tarteelMode === 'first_letters' && peekedWordId && activeAyah && (
+              (() => {
+                const peeked = activeAyah.words.find(w => w.id === peekedWordId);
+                if (!peeked) return null;
+                return (
+                  <div className="mt-3 p-3 rounded-xl bg-amber-500/15 border border-amber-500/35 flex items-center justify-between gap-3 text-xs">
+                    <span className="font-bold text-amber-600 dark:text-amber-300">Next Word Hint</span>
+                    <span
+                      className="font-serif text-xl font-bold"
+                      dir="rtl"
+                      style={{ fontFamily: `'Amiri', 'Scheherazade New', 'Traditional Arabic', serif` }}
+                    >
+                      {peeked.arabic}
+                    </span>
+                    <button
+                      onClick={() => setPeekedWordId(null)}
+                      className="p-1 rounded-lg hover:bg-amber-500/20 cursor-pointer"
+                    >
+                      <X size={14} />
+                    </button>
+                  </div>
+                );
+              })()
+            )}
+
+            {/* Live Correction Feedback Strip */}
+            {activeTajweedAlert && (
+              <motion.div
+                initial={{ opacity: 0, y: 6 }}
+                animate={{ opacity: 1, y: 0 }}
+                className="mt-3 p-3 rounded-xl bg-rose-500/12 border border-rose-500/35 text-xs flex items-start justify-between gap-3"
+              >
+                <div className="flex items-start gap-2.5">
+                  <AlertTriangle size={16} className="text-rose-500 shrink-0 mt-0.5" />
+                  <div className="space-y-0.5">
+                    <div className="flex items-center gap-2 flex-wrap">
+                      <span
+                        className="font-serif text-base font-bold text-rose-600 dark:text-rose-300"
+                        dir="rtl"
+                        style={{ fontFamily: `'Amiri', 'Scheherazade New', 'Traditional Arabic', serif` }}
+                      >
+                        {activeTajweedAlert.word}
+                      </span>
+                      <span className="font-bold text-rose-600 dark:text-rose-300">
+                        · {activeTajweedAlert.reason}
+                      </span>
+                      {activeTajweedAlert.spoken && activeTajweedAlert.spoken !== '(Skipped)' && (
+                        <span className={`text-[11px] ${themeTokens.mutedText}`}>
+                          (Heard: <span dir="rtl" className="font-serif">{activeTajweedAlert.spoken}</span>)
+                        </span>
+                      )}
+                    </div>
+                    <p className={themeTokens.mutedText}>{activeTajweedAlert.tip}</p>
+                  </div>
                 </div>
-                <h3 className="font-black text-sm sm:text-base mt-0.5">
-                  {isListening
-                    ? 'Reciting live on page...'
-                    : tarteelMode === 'case1_detective'
-                    ? (isCase1Locked ? 'Case 1: Locked & Following Along' : 'Case 1: Auto-Detect & Follow Along')
-                    : tarteelMode === 'case2_correction'
-                    ? 'Case 2: Live Correction & Tajweed Feedback'
-                    : 'Case 3: Sacred Blank Memory Reveal'}
-                </h3>
-                <p className="text-xs opacity-70">
-                  {tarteelMode === 'case1_detective'
-                    ? 'Recite any verse from memory to automatically identify, lock onto that exact Ayah, and follow along'
-                    : tarteelMode === 'case2_correction'
-                    ? 'Follow along word-by-word with instant Tajweed makharij correction alerts'
-                    : 'Ayahs are veiled in sacred placeholders. Recite from memory — correct words illuminate in glowing emerald!'}
+
+                <button
+                  onClick={() => setActiveTajweedAlert(null)}
+                  className="p-1 rounded-lg hover:bg-rose-500/20 text-rose-500 cursor-pointer shrink-0"
+                  title="Dismiss alert (word stays highlighted red until corrected)"
+                >
+                  <X size={14} />
+                </button>
+              </motion.div>
+            )}
+
+            {/* Collapsible Mistakes Drawer (Lists All Red Words to Re-Read & Fix) */}
+            <AnimatePresence>
+              {showMistakesDrawer && activePageMistakes.length > 0 && (
+                <motion.div
+                  initial={{ opacity: 0, height: 0 }}
+                  animate={{ opacity: 1, height: 'auto' }}
+                  exit={{ opacity: 0, height: 0 }}
+                  className={`mt-3 pt-3 border-t space-y-2 ${themeTokens.border}`}
+                >
+                  <div className="flex items-center justify-between text-xs">
+                    <span className="font-bold text-rose-500 uppercase tracking-wider">
+                      Remaining Incorrect Words ({activePageMistakes.length}) — Re-read any word to turn it green
+                    </span>
+                    <button
+                      onClick={() => setShowMistakesDrawer(false)}
+                      className={`text-xs font-bold cursor-pointer ${themeTokens.mutedText}`}
+                    >
+                      Hide
+                    </button>
+                  </div>
+                  <div className="divide-y divide-rose-500/15">
+                    {activePageMistakes.map(item => (
+                      <div key={item.word.id} className="py-2 flex items-center justify-between gap-3 text-xs">
+                        <div className="flex items-center gap-3 min-w-0">
+                          <span
+                            className="font-serif text-lg font-bold text-rose-600 dark:text-rose-300 shrink-0"
+                            dir="rtl"
+                            style={{ fontFamily: `'Amiri', 'Scheherazade New', 'Traditional Arabic', serif` }}
+                          >
+                            {item.word.arabic}
+                          </span>
+                          <span className={`truncate ${themeTokens.mutedText}`}>
+                            Ayah {item.ayahNumberInSurah} · {item.word.problemReason || 'Needs re-reciting'}
+                          </span>
+                        </div>
+                        <button
+                          onClick={() => jumpToWord(item.ayahIdx, item.wordIdx)}
+                          className="px-2.5 py-1 rounded-lg bg-rose-500/15 hover:bg-rose-500/25 text-rose-600 dark:text-rose-300 font-bold shrink-0 cursor-pointer"
+                        >
+                          Focus
+                        </button>
+                      </div>
+                    ))}
+                  </div>
+                </motion.div>
+              )}
+            </AnimatePresence>
+          </div>
+
+          {/* 5. FREE-PAGE MUSHAF CALLIGRAPHY CANVAS (UNBOXED OPEN PAGE) */}
+          <section className="max-w-4xl mx-auto py-4 sm:py-6">
+            {/* Open Unboxed Surah & Juz Header Row */}
+            <div className={`flex items-center justify-between pb-3 mb-5 border-b text-xs sm:text-sm ${themeTokens.border}`}>
+              <button
+                onClick={() => setIsSurahDirectoryOpen(true)}
+                className={`font-serif font-bold text-base sm:text-lg cursor-pointer hover:opacity-80 ${themeTokens.accentText}`}
+                dir="rtl"
+                style={{ fontFamily: `'Amiri', 'Scheherazade New', 'Traditional Arabic', serif` }}
+                title="Change Surah"
+              >
+                {pageSurahInfo.surahName}
+              </button>
+
+              <span className={`text-xs font-semibold tabular-nums ${themeTokens.mutedText}`}>
+                Page {currentPageNumber} ({toArabicDigits(currentPageNumber)})
+              </span>
+
+              <span
+                className={`font-serif font-bold text-base sm:text-lg ${themeTokens.accentText}`}
+                dir="rtl"
+                style={{ fontFamily: `'Amiri', 'Scheherazade New', 'Traditional Arabic', serif` }}
+              >
+                {pageSurahInfo.juzArabic}
+              </span>
+            </div>
+
+            {loadingPage ? (
+              <div className="py-28 text-center space-y-3">
+                <RefreshCw size={30} className="animate-spin text-emerald-500 mx-auto" />
+                <p className={`text-xs font-bold ${themeTokens.mutedText}`}>
+                  Loading Quran Page {currentPageNumber}...
                 </p>
               </div>
-            </div>
-
-            <div className="flex items-center gap-3">
-              <button
-                onClick={() => setShowPagePickerModal(true)}
-                className="px-3.5 py-2.5 rounded-2xl bg-white/10 hover:bg-white/20 border border-white/10 text-xs font-bold flex items-center gap-1.5 transition-all cursor-pointer"
-                title="Choose a specific Surah, Juz or Page"
-              >
-                <BookOpen size={14} className="text-cyan-400" />
-                <span>Pick Surah</span>
-              </button>
-
-              <button
-                onClick={handleResetPage}
-                className="p-2.5 rounded-2xl bg-black/10 hover:bg-black/20 opacity-80 hover:opacity-100 transition-all cursor-pointer"
-                title="Reset Page Progress"
-              >
-                <RotateCcw size={16} />
-              </button>
-            </div>
-          </div>
-
-          {/* Live Transcript Bubble */}
-          {spokenTranscript && (
-            <div className="mt-3 p-3 rounded-2xl bg-black/40 border border-emerald-500/30 flex items-center justify-between gap-3 text-xs">
-              <span className="font-mono text-emerald-400 font-bold uppercase tracking-wider text-[10px]">RECOGNIZED:</span>
-              <span className="font-serif text-sm font-bold text-white truncate" dir="rtl">{spokenTranscript}</span>
-              <span className="text-[10px] text-emerald-400/80 font-mono">Live</span>
-            </div>
-          )}
-
-          {/* Active Tajweed Immediate Alert Pill */}
-          {activeTajweedAlert && (
-            <motion.div
-              initial={{ opacity: 0, y: 10 }}
-              animate={{ opacity: 1, y: 0 }}
-              className="mt-3 p-3 rounded-2xl bg-rose-500/15 border border-rose-500/40 text-rose-300 text-xs flex items-center justify-between gap-3 shadow-lg"
-            >
-              <div className="flex items-center gap-2">
-                <AlertTriangle size={16} className="text-rose-400 shrink-0" />
-                <div>
-                  <span className="font-bold text-white font-serif text-sm ml-1" dir="rtl">{activeTajweedAlert.word}: </span>
-                  <span className="font-semibold text-rose-200">{activeTajweedAlert.reason}</span>
-                  <p className="text-[11px] text-rose-300/80">{activeTajweedAlert.tip}</p>
-                </div>
-              </div>
-
-              <button
-                onClick={() => setActiveTajweedAlert(null)}
-                className="p-1 rounded-lg hover:bg-rose-500/20 text-rose-400 cursor-pointer"
-              >
-                <X size={14} />
-              </button>
-            </motion.div>
-          )}
-
-          {/* Detected Surah Banner */}
-          {detectedSurahBanner && (
-            <motion.div
-              initial={{ opacity: 0, scale: 0.95 }}
-              animate={{ opacity: 1, scale: 1 }}
-              className="mt-3 p-3 rounded-2xl bg-emerald-500/20 border border-emerald-500/40 text-emerald-300 text-xs flex flex-wrap items-center justify-between gap-2 shadow-lg"
-            >
-              <div className="flex items-center gap-2">
-                <Sparkles size={16} className="text-amber-400 animate-spin" />
-                <span className="font-bold">
-                  🔒 Locked: Surah {detectedSurahBanner.surahName} ({detectedSurahBanner.surahArabicName}) Ayah {detectedSurahBanner.ayahNumber} • Page {detectedSurahBanner.page}
-                </span>
-              </div>
-              <div className="flex items-center gap-2">
-                <span className="text-[10px] font-black uppercase text-emerald-300">
-                  Continuous Flow Active
-                </span>
-                <button
-                  onClick={() => {
-                    setIsCase1Locked(false);
-                    setDetectedSurahBanner(null);
-                    showToast("🔓 Unlocked: Recite any verse to detect!");
-                  }}
-                  className="px-2 py-0.5 rounded-lg bg-white/10 hover:bg-white/20 text-white text-[10px] font-bold cursor-pointer"
-                >
-                  Unlock
-                </button>
-              </div>
-            </motion.div>
-          )}
-        </div>
-
-        {/* 5. ICONIC MADANI MUSHAF PAGE FRAME */}
-        <div className="relative my-6 select-none transition-all duration-300">
-          <div className="relative mx-auto max-w-[700px] rounded-[24px] p-2.5 sm:p-4 shadow-2xl transition-all duration-300 bg-[#0089a8] border-4 border-[#c5a059]"
-            style={{
-              backgroundImage: `radial-gradient(circle at 50% 50%, #0098ba 0%, #00748e 100%)`,
-              boxShadow: '0 25px 60px -15px rgba(0, 137, 168, 0.3), 0 0 0 1px rgba(197, 160, 89, 0.4)'
-            }}
-          >
-            {/* Islamic Geometric Corner Accents */}
-            <div className="absolute top-1 left-1 w-6 h-6 border-t-2 border-l-2 border-amber-300 pointer-events-none" />
-            <div className="absolute top-1 right-1 w-6 h-6 border-t-2 border-r-2 border-amber-300 pointer-events-none" />
-            <div className="absolute bottom-1 left-1 w-6 h-6 border-b-2 border-l-2 border-amber-300 pointer-events-none" />
-            <div className="absolute bottom-1 right-1 w-6 h-6 border-b-2 border-r-2 border-amber-300 pointer-events-none" />
-
-            {/* Inner Golden Filigree Border */}
-            <div className="rounded-[18px] border-2 border-[#e6cca0] p-1.5 sm:p-2 bg-white/10">
-              <div className={`relative rounded-[14px] p-4 sm:p-6 min-h-[580px] flex flex-col justify-between border border-[#c5a059]/40 ${
-                mushafTheme === 'parchment'
-                  ? 'bg-[#FCFAF5] text-[#1A1105]'
-                  : mushafTheme === 'emerald'
-                  ? 'bg-[#041610] text-[#E8F8F0]'
-                  : 'bg-[#0A1015] text-[#F0F4F8]'
-              }`}>
-                {/* 🕌 TOP CARTOUCHE PLAQUES (SURAH & JUZ HEADERS) */}
-                <div className="flex items-center justify-between pb-2 mb-3 border-b-2 border-[#c5a059]/40">
-                  <div className="px-3.5 py-0.5 rounded-full border-2 border-[#c5a059] bg-[#0089a8]/10 text-[#0089a8] dark:text-[#38bdf8] flex items-center gap-1 shadow-sm">
-                    <span className="font-serif font-bold text-xs tracking-wide">
-                      {pageSurahInfo.surahName}
-                    </span>
-                  </div>
-
-                  <div className="w-5 h-5 rounded-full border border-[#c5a059] flex items-center justify-center text-[#c5a059] text-[9px]">
-                    ۞
-                  </div>
-
-                  <div className="px-3.5 py-0.5 rounded-full border-2 border-[#c5a059] bg-[#0089a8]/10 text-[#0089a8] dark:text-[#38bdf8] flex items-center gap-1 shadow-sm">
-                    <span className="font-serif font-bold text-xs tracking-wide">
-                      {pageSurahInfo.juzArabic}
-                    </span>
-                  </div>
-                </div>
-
-                {/* Main Quran Content */}
-                {loadingPage ? (
-                  <div className="py-32 text-center space-y-3">
-                    <RefreshCw size={32} className="animate-spin text-cyan-600 dark:text-cyan-400 mx-auto" />
-                    <p className="text-xs font-bold font-serif opacity-70">Illuminating Madani Page {currentPageNumber}...</p>
-                  </div>
-                ) : (
-                  <div className="space-y-4">
-                    {/* Bismillah Header for Ayah 1 (except Surah 9 & 1) */}
-                    {pageAyahs.some(a => a.numberInSurah === 1 && a.surahNumber !== 9 && a.surahNumber !== 1) && (
-                      <div className="py-2 text-center border-y border-[#c5a059]/30 my-1">
-                        <p 
-                          className="font-serif text-xl sm:text-2xl font-bold tracking-wide"
-                          style={{ fontFamily: `'Amiri', 'Scheherazade New', 'Traditional Arabic', serif` }}
-                        >
-                          بِسْمِ ٱللَّهِ ٱلرَّحْمَٰنِ ٱلرَّحِيمِ
-                        </p>
-                      </div>
-                    )}
-
-                    {/* 📖 CONTINUOUS 15-LINE MADANI QURAN CALLIGRAPHY */}
-                    <div 
-                      dir="rtl" 
-                      className="flex-1 text-justify leading-[2.6] sm:leading-[3.0] font-serif text-lg sm:text-[21px] tracking-wide"
-                      style={{ 
-                        fontFamily: `'Amiri', 'Scheherazade New', 'Traditional Arabic', serif`,
-                        textJustify: 'inter-word'
-                      }}
+            ) : (
+              <div className="space-y-6">
+                {/* Bismillah Divider for Ayah 1 (except Surah 9 & 1) */}
+                {pageAyahs.some(a => a.numberInSurah === 1 && a.surahNumber !== 9 && a.surahNumber !== 1) && (
+                  <div className={`py-3 text-center border-b ${themeTokens.border}`}>
+                    <p
+                      className="font-serif text-2xl sm:text-3xl font-bold tracking-wide"
+                      style={{ fontFamily: `'Amiri', 'Scheherazade New', 'Traditional Arabic', serif` }}
                     >
-                      {pageAyahs.map((ayah, aIdx) => {
-                        const isCurrentAyah = activeAyahPageIdx === aIdx;
-
-                        return (
-                          <span
-                            key={ayah.number}
-                            onClick={() => {
-                              setActiveAyahPageIdx(aIdx);
-                              setActiveWordIdx(0);
-                            }}
-                            className={`inline transition-all duration-300 cursor-pointer rounded-lg px-0.5 ${
-                              isCurrentAyah ? 'bg-amber-400/15 rounded-lg' : 'hover:bg-amber-500/10'
-                            }`}
-                          >
-                            {ayah.words.map((word, wIdx) => {
-                              const isWordActive = isCurrentAyah && activeWordIdx === wIdx;
-                              const isWordCorrect = word.status === 'correct';
-                              const isWordMistake = word.status === 'mistake';
-
-                              let displayText = word.arabic;
-                              let wordColor = '';
-
-                              if (tarteelMode === 'case3_reveal') {
-                                if (isWordCorrect) {
-                                  displayText = word.arabic;
-                                  wordColor = 'text-emerald-600 dark:text-emerald-400 font-bold drop-shadow-[0_0_8px_rgba(16,185,129,0.4)]';
-                                } else if (isWordActive) {
-                                  displayText = '••••';
-                                  wordColor = 'text-amber-500 animate-pulse font-sans text-xs';
-                                } else {
-                                  displayText = '••••';
-                                  wordColor = 'text-black/10 dark:text-white/10 select-none';
-                                }
-                              } else if (tarteelMode === 'first_letters') {
-                                if (isWordCorrect) {
-                                  displayText = word.arabic;
-                                  wordColor = 'text-emerald-600 dark:text-emerald-400 font-bold';
-                                } else {
-                                  displayText = word.firstLetter + '..';
-                                  wordColor = 'text-cyan-600 dark:text-cyan-400 font-mono';
-                                }
-                              } else {
-                                if (isWordCorrect) {
-                                  displayText = word.arabic;
-                                  wordColor = 'text-emerald-600 dark:text-emerald-400 font-bold drop-shadow-[0_0_5px_rgba(16,185,129,0.3)]';
-                                } else if (isWordMistake) {
-                                  displayText = word.arabic;
-                                  wordColor = 'text-rose-600 dark:text-rose-400 underline decoration-rose-500 bg-rose-500/15 rounded px-0.5';
-                                } else if (isWordActive) {
-                                  displayText = word.arabic;
-                                  wordColor = 'text-amber-600 dark:text-amber-300 font-bold underline decoration-amber-500 decoration-2 underline-offset-8 animate-pulse';
-                                }
-                              }
-
-                              return (
-                                <span
-                                  key={word.id}
-                                  onClick={(e) => {
-                                    e.stopPropagation();
-                                    setActiveAyahPageIdx(aIdx);
-                                    setActiveWordIdx(wIdx);
-                                    if (word.status === 'mistake') {
-                                      const diag = diagnoseTajweedDiscrepancy(word.arabic, word.detectedSpoken || '');
-                                      setActiveTajweedAlert({
-                                        word: word.arabic,
-                                        reason: word.problemReason || 'Tajweed discrepancy',
-                                        tip: word.tajweedTip || diag.tip
-                                      });
-                                    } else if (tarteelMode === 'case3_reveal') {
-                                      showToast(`📖 Word Clue: ${word.arabic}`);
-                                    }
-                                  }}
-                                  className={`inline-block mx-[2px] transition-colors duration-150 cursor-pointer hover:opacity-80 active:scale-95 ${wordColor}`}
-                                  title={`Ayah ${ayah.numberInSurah} - Word ${wIdx + 1}: ${word.arabic}`}
-                                >
-                                  {displayText}
-                                </span>
-                              );
-                            })}
-
-                            {/* ۝ Ornate Gold Ayah End Seal with Arabic Number */}
-                            <span className="inline-flex items-center justify-center mx-1 align-middle select-none">
-                              <span className={`relative inline-flex items-center justify-center w-6 h-6 rounded-full border transition-all ${
-                                isCurrentAyah
-                                  ? 'border-amber-400 bg-amber-400 text-slate-950 font-black scale-105 shadow-sm'
-                                  : 'border-[#c5a059] bg-[#c5a059]/10 text-[#c5a059] font-serif text-[11px] font-bold'
-                              }`}>
-                                {toArabicDigits(ayah.numberInSurah)}
-                              </span>
-                            </span>
-                          </span>
-                        );
-                      })}
-                    </div>
+                      بِسْمِ ٱللَّهِ ٱلرَّحْمَٰنِ ٱلرَّحِيمِ
+                    </p>
                   </div>
                 )}
 
-                {/* 🕌 BOTTOM CARTOUCHE PLAQUE (PAGE NUMBER BADGE) */}
-                <div className="flex items-center justify-between pt-3 mt-4 border-t-2 border-[#c5a059]/40 text-xs">
-                  <div className="flex items-center gap-1.5 font-bold opacity-75">
-                    <span className="px-2 py-0.5 rounded-full border border-[#c5a059]/50 bg-[#0089a8]/10 text-[#0089a8] dark:text-[#38bdf8] text-[10px]">
-                      Juz {pageSurahInfo.juz}
-                    </span>
-                  </div>
-
-                  <div className="px-5 py-0.5 rounded-full border-2 border-[#c5a059] bg-[#0089a8]/10 text-[#0089a8] dark:text-[#38bdf8] font-serif font-black text-sm shadow-sm flex items-center gap-1.5">
-                    <span>{toArabicDigits(currentPageNumber)}</span>
-                    <span className="text-[10px] opacity-60 font-sans font-normal">({currentPageNumber})</span>
-                  </div>
-
-                  <div className="text-[9px] font-mono opacity-60 font-bold uppercase tracking-wider">
-                    Madani 15-Line
-                  </div>
-                </div>
-              </div>
-            </div>
-          </div>
-        </div>
-
-        {/* Translation Banner */}
-        {showTranslation && activeAyah && (
-          <motion.div
-            initial={{ opacity: 0, y: 10 }}
-            animate={{ opacity: 1, y: 0 }}
-            className={`py-4 border-t space-y-1 ${
-              mushafTheme === 'parchment'
-                ? 'border-[#D4C8B5]'
-                : 'border-white/10'
-            }`}
-          >
-            <div className="flex items-center justify-between text-xs font-bold opacity-70">
-              <span className="text-emerald-500">Ayah {activeAyah.numberInSurah} Translation</span>
-              <span>Sahih International</span>
-            </div>
-            <p className="text-sm font-sans">{activeAyah.translation}</p>
-          </motion.div>
-        )}
-      </main>
-
-      {/* 6. SURAH / PAGE / JUZ PICKER MODAL */}
-      <AnimatePresence>
-        {showPagePickerModal && (
-          <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-slate-950/80 backdrop-blur-md">
-            <motion.div
-              initial={{ opacity: 0, scale: 0.95, y: 20 }}
-              animate={{ opacity: 1, scale: 1, y: 0 }}
-              exit={{ opacity: 0, scale: 0.95, y: 20 }}
-              className="w-full max-w-2xl max-h-[85vh] rounded-3xl bg-slate-900 border border-white/10 shadow-2xl flex flex-col overflow-hidden"
-            >
-              <div className="p-4 border-b border-white/10 flex items-center justify-between gap-3">
-                <div className="flex items-center gap-2">
-                  <BookOpen size={20} className="text-emerald-400" />
-                  <h3 className="font-black text-white text-base">Select Quran Passage</h3>
-                </div>
-                <button
-                  onClick={() => setShowPagePickerModal(false)}
-                  className="p-1.5 rounded-xl bg-white/5 hover:bg-white/10 text-slate-400 hover:text-white"
+                {/* Flowing RTL Quran Verses Directly on the Open Page */}
+                <div
+                  dir="rtl"
+                  className="text-justify leading-[2.7] sm:leading-[3.1] font-serif text-2xl sm:text-[28px] tracking-wide"
+                  style={{
+                    fontFamily: `'Amiri', 'Scheherazade New', 'Traditional Arabic', serif`,
+                    textJustify: 'inter-word'
+                  }}
                 >
-                  <X size={18} />
-                </button>
-              </div>
+                  {pageAyahs.map((ayah, aIdx) => {
+                    const isCurrentAyah = activeAyahPageIdx === aIdx;
 
-              <div className="p-2 border-b border-white/10 flex items-center gap-2 bg-black/20">
-                {(['surahs', 'passages', 'juz', 'pages'] as const).map(tab => (
-                  <button
-                    key={tab}
-                    onClick={() => setPickerTab(tab)}
-                    className={`flex-1 py-1.5 rounded-xl text-xs font-black uppercase tracking-wider transition-all cursor-pointer ${
-                      pickerTab === tab
-                        ? 'bg-emerald-500 text-slate-950 shadow-md'
-                        : 'text-slate-400 hover:text-white'
-                    }`}
-                  >
-                    {tab === 'surahs' ? '114 Surahs' : tab === 'passages' ? 'Passages' : tab === 'juz' ? '30 Juz' : 'Pages (1-604)'}
-                  </button>
-                ))}
-              </div>
-
-              <div className="p-3 border-b border-white/10">
-                <div className="relative">
-                  <Search size={16} className="absolute left-3.5 top-1/2 -translate-y-1/2 text-slate-400" />
-                  <input
-                    type="text"
-                    placeholder="Search by Surah name, number, or topic..."
-                    value={searchQuery}
-                    onChange={(e) => setSearchQuery(e.target.value)}
-                    className="w-full pl-10 pr-4 py-2 bg-white/5 border border-white/10 rounded-xl text-sm text-white placeholder-slate-500 focus:outline-none focus:border-emerald-500"
-                  />
-                </div>
-              </div>
-
-              <div className="flex-1 overflow-y-auto p-4 custom-scrollbar">
-                {pickerTab === 'surahs' && (
-                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
-                    {SURAH_LIST.filter(s => 
-                      !searchQuery || 
-                      s.englishName.toLowerCase().includes(searchQuery.toLowerCase()) || 
-                      s.name.includes(searchQuery) ||
-                      String(s.number).includes(searchQuery)
-                    ).map(s => (
-                      <button
-                        key={s.number}
-                        onClick={async () => {
-                          setShowPagePickerModal(false);
-                          try {
-                            const res = await fetch(`https://api.alquran.cloud/v1/ayah/${s.number}:1/editions/quran-uthmani`);
-                            const data = await res.json();
-                            if (data?.code === 200 && data.data?.length > 0) {
-                              const p = data.data[0].page;
-                              setCurrentPageNumber(p);
-                              showToast(`📖 Opened Surah ${s.englishName} (Page ${p})`);
-                            }
-                          } catch {
-                            setCurrentPageNumber(1);
-                          }
-                        }}
-                        className="p-3 rounded-2xl bg-white/5 hover:bg-white/10 border border-white/5 hover:border-emerald-500/30 flex items-center justify-between text-left transition-all cursor-pointer"
-                      >
-                        <div className="flex items-center gap-3">
-                          <span className="w-8 h-8 rounded-xl bg-emerald-500/10 text-emerald-400 font-mono text-xs font-black flex items-center justify-center border border-emerald-500/20">
-                            {s.number}
-                          </span>
-                          <div>
-                            <p className="text-xs font-black text-white">{s.englishName}</p>
-                            <p className="text-[10px] text-slate-400">{s.numberOfAyahs} Ayahs • {s.revelationType}</p>
-                          </div>
-                        </div>
-                        <span className="font-serif text-sm font-bold text-amber-300" dir="rtl">{s.name}</span>
-                      </button>
-                    ))}
-                  </div>
-                )}
-
-                {pickerTab === 'passages' && (
-                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
-                    {FAMOUS_PASSAGES.map((p, idx) => (
-                      <button
-                        key={idx}
+                    return (
+                      <span
+                        key={ayah.number}
                         onClick={() => {
-                          setShowPagePickerModal(false);
-                          setCurrentPageNumber(p.page);
-                          showToast(`📖 Opened ${p.name} (Page ${p.page})`);
+                          setActiveAyahPageIdx(aIdx);
+                          setActiveWordIdx(0);
                         }}
-                        className="p-3.5 rounded-2xl bg-gradient-to-br from-amber-500/10 to-transparent border border-amber-500/20 hover:border-amber-500/40 text-left transition-all cursor-pointer space-y-1"
-                      >
-                        <div className="flex items-center justify-between">
-                          <span className="text-xs font-black text-amber-300">{p.name}</span>
-                          <span className="px-2 py-0.5 rounded-full bg-amber-500/20 text-amber-400 font-mono text-[9px] font-bold">
-                            Page {p.page}
-                          </span>
-                        </div>
-                        <p className="text-[11px] text-slate-300">{p.desc}</p>
-                      </button>
-                    ))}
-                  </div>
-                )}
-
-                {pickerTab === 'juz' && (
-                  <div className="grid grid-cols-2 sm:grid-cols-3 gap-2">
-                    {JUZ_LIST.map(j => (
-                      <button
-                        key={j.index}
-                        onClick={() => {
-                          setShowPagePickerModal(false);
-                          const approxPage = (j.index - 1) * 20 + 2;
-                          setCurrentPageNumber(approxPage);
-                          showToast(`📖 Opened Juz ${j.index} (~Page ${approxPage})`);
-                        }}
-                        className="p-3 rounded-2xl bg-white/5 hover:bg-white/10 border border-white/5 text-center transition-all cursor-pointer"
-                      >
-                        <span className="text-xs font-black text-emerald-400 block">Juz {j.index}</span>
-                        <span className="font-serif text-sm text-slate-200" dir="rtl">{j.nameArabic}</span>
-                      </button>
-                    ))}
-                  </div>
-                )}
-
-                {pickerTab === 'pages' && (
-                  <div className="grid grid-cols-6 sm:grid-cols-10 gap-1.5 text-center">
-                    {Array.from({ length: 604 }, (_, i) => i + 1).map(p => (
-                      <button
-                        key={p}
-                        onClick={() => {
-                          setShowPagePickerModal(false);
-                          setCurrentPageNumber(p);
-                        }}
-                        className={`py-2 rounded-xl font-mono text-xs font-bold transition-all cursor-pointer ${
-                          currentPageNumber === p
-                            ? 'bg-emerald-500 text-slate-950 font-black scale-105'
-                            : 'bg-white/5 hover:bg-white/10 text-slate-300'
+                        className={`inline transition-colors duration-200 cursor-pointer rounded-md px-0.5 ${
+                          isCurrentAyah ? themeTokens.activeAyahTint : ''
                         }`}
                       >
-                        {p}
-                      </button>
-                    ))}
-                  </div>
-                )}
-              </div>
-            </motion.div>
-          </div>
-        )}
-      </AnimatePresence>
+                        {ayah.words.map((word, wIdx) => {
+                          const isWordActive = isCurrentAyah && activeWordIdx === wIdx;
+                          const isWordCorrect = word.status === 'correct';
+                          const isWordMistake = word.status === 'mistake';
 
-      {/* 7. GOOGLE GEMINI PRO AI TAJWEED MASTERCLASS AUDIT MODAL */}
+                          let displayText = word.arabic;
+                          let wordClass = '';
+
+                          if (tarteelMode === 'first_letters') {
+                            if (isWordCorrect) {
+                              displayText = word.arabic;
+                              wordClass = 'text-emerald-600 dark:text-emerald-400 font-bold';
+                            } else if (isWordMistake) {
+                              // Reveal mistyped word in RED so user sees what to correct and can re-read it
+                              displayText = word.arabic;
+                              wordClass =
+                                'text-rose-700 dark:text-rose-300 bg-rose-500/20 border-b-2 border-rose-500 rounded px-1 font-bold';
+                            } else if (isWordActive) {
+                              displayText = `${word.firstLetter}ـ…`;
+                              wordClass =
+                                'text-amber-700 dark:text-amber-300 bg-amber-500/20 border-b-2 border-amber-500 rounded px-1 font-bold';
+                            } else {
+                              displayText = `${word.firstLetter}ـ`;
+                              wordClass = 'opacity-70 hover:opacity-100';
+                            }
+                          } else {
+                            // Live Correction mode
+                            if (isWordCorrect) {
+                              displayText = word.arabic;
+                              wordClass = 'text-emerald-600 dark:text-emerald-400 font-bold';
+                            } else if (isWordMistake) {
+                              displayText = word.arabic;
+                              wordClass =
+                                'text-rose-700 dark:text-rose-300 bg-rose-500/20 border-b-2 border-rose-500 rounded px-1 font-bold' +
+                                (isWordActive ? ' ring-2 ring-amber-400/70' : '');
+                            } else if (isWordActive) {
+                              displayText = word.arabic;
+                              wordClass =
+                                'text-amber-700 dark:text-amber-300 bg-amber-500/15 border-b-2 border-amber-500 rounded px-1 font-bold';
+                            }
+                          }
+
+                          return (
+                            <span
+                              key={word.id}
+                              onClick={(e) => {
+                                e.stopPropagation();
+                                jumpToWord(aIdx, wIdx);
+                                if (tarteelMode === 'first_letters' && word.status !== 'correct' && word.status !== 'mistake') {
+                                  setPeekedWordId(word.id);
+                                }
+                              }}
+                              className={`inline-block mx-[3px] transition-colors duration-150 cursor-pointer hover:opacity-80 ${wordClass}`}
+                              title={
+                                isWordMistake
+                                  ? `Incorrect (${word.problemReason || 'Mismatch'}) — Re-read "${word.arabic}" to correct`
+                                  : `Ayah ${ayah.numberInSurah}, Word ${wIdx + 1}`
+                              }
+                            >
+                              {displayText}
+                              {isWordMistake && (
+                                <span
+                                  aria-label="Incorrect word"
+                                  className="inline-block text-[10px] font-sans font-black text-rose-500 mr-0.5 align-super"
+                                >
+                                  !
+                                </span>
+                              )}
+                            </span>
+                          );
+                        })}
+
+                        {/* Ayah End Marker */}
+                        <span className="inline-flex items-center justify-center mx-1.5 align-middle select-none">
+                          <span
+                            className={`inline-flex items-center justify-center w-6 h-6 rounded-full border text-[11px] font-bold transition-colors ${
+                              isCurrentAyah
+                                ? 'border-amber-500 bg-amber-500 text-slate-950 font-black'
+                                : `border-amber-600/50 ${themeTokens.mutedText}`
+                            }`}
+                          >
+                            {toArabicDigits(ayah.numberInSurah)}
+                          </span>
+                        </span>
+                      </span>
+                    );
+                  })}
+                </div>
+
+                {/* Open Bottom Page Footer Line */}
+                <div className={`flex flex-wrap items-center justify-between gap-3 pt-4 border-t text-xs ${themeTokens.border} ${themeTokens.mutedText}`}>
+                  <span>Juz {pageSurahInfo.juz}</span>
+                  <span className="font-serif font-bold text-sm">
+                    {toArabicDigits(currentPageNumber)} · Page {currentPageNumber}
+                  </span>
+                  <div className="flex items-center gap-4">
+                    <button
+                      onClick={() => {
+                        setPageCompleted(true);
+                        setShowFinalVerdictModal(true);
+                      }}
+                      className="font-bold text-amber-600 dark:text-amber-400 hover:opacity-80 cursor-pointer"
+                    >
+                      Finish & View Verdict
+                    </button>
+                    <button
+                      onClick={() => setCurrentPageNumber(prev => Math.min(604, prev + 1))}
+                      disabled={currentPageNumber >= 604}
+                      className={`font-bold flex items-center gap-1 disabled:opacity-30 cursor-pointer ${themeTokens.accentText}`}
+                    >
+                      <span>Next Page</span>
+                      <ChevronRight size={14} />
+                    </button>
+                  </div>
+                </div>
+              </div>
+            )}
+
+            {/* Translation Strip */}
+            {showTranslation && activeAyah && (
+              <motion.div
+                initial={{ opacity: 0, y: 8 }}
+                animate={{ opacity: 1, y: 0 }}
+                className={`mt-6 pt-4 border-t space-y-1.5 ${themeTokens.border}`}
+              >
+                <div className="flex items-center justify-between text-xs font-bold">
+                  <span className={themeTokens.accentText}>
+                    {activeAyah.surahEnglishName} · Ayah {activeAyah.numberInSurah}
+                  </span>
+                  <span className={themeTokens.mutedText}>Sahih International</span>
+                </div>
+                <p className="text-sm leading-relaxed">{activeAyah.translation}</p>
+              </motion.div>
+            )}
+          </section>
+        </main>
+      )}
+
+      {/* TAJWEED MASTERCLASS AUDIT MODAL */}
       <AnimatePresence>
         {showGeminiAuditModal && (
           <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-slate-950/85 backdrop-blur-md">
             <motion.div
-              initial={{ opacity: 0, scale: 0.95, y: 20 }}
+              initial={{ opacity: 0, scale: 0.95, y: 16 }}
               animate={{ opacity: 1, scale: 1, y: 0 }}
-              exit={{ opacity: 0, scale: 0.95, y: 20 }}
-              className="w-full max-w-xl max-h-[90vh] rounded-3xl bg-slate-900 border border-amber-500/30 shadow-2xl flex flex-col overflow-hidden"
+              exit={{ opacity: 0, scale: 0.95, y: 16 }}
+              className="w-full max-w-xl max-h-[90vh] rounded-2xl bg-slate-900 border border-amber-500/30 shadow-2xl flex flex-col overflow-hidden"
             >
-              <div className="p-5 border-b border-white/10 bg-gradient-to-r from-amber-500/20 via-orange-500/10 to-transparent flex items-center justify-between">
+              <div className="p-5 border-b border-white/10 flex items-center justify-between">
                 <div className="flex items-center gap-3">
-                  <div className="w-10 h-10 rounded-2xl bg-amber-500/20 border border-amber-500/40 flex items-center justify-center text-amber-400">
+                  <div className="w-10 h-10 rounded-xl bg-amber-500/20 border border-amber-500/40 flex items-center justify-center text-amber-400">
                     <Brain size={20} />
                   </div>
                   <div>
-                    <span className="text-[10px] font-black text-amber-400 uppercase tracking-widest">
-                      Google Gemini Pro AI Masterclass
+                    <span className="text-[10px] font-extrabold text-amber-400 uppercase tracking-widest">
+                      Tajweed Masterclass
                     </span>
                     <h3 className="text-base font-black text-white">
                       Tajweed & Makharij Recitation Audit
@@ -2265,30 +2300,30 @@ Respond warmly and supportively with Islamic wisdom, mnemonic Hifz tips, Tajweed
 
                 <button
                   onClick={() => setShowGeminiAuditModal(false)}
-                  className="p-2 rounded-xl bg-white/5 hover:bg-white/10 text-slate-400 hover:text-white"
+                  className="p-2 rounded-xl bg-white/5 hover:bg-white/10 text-slate-400 hover:text-white cursor-pointer"
                 >
                   <X size={18} />
                 </button>
               </div>
 
-              <div className="flex-1 overflow-y-auto p-6 space-y-5 custom-scrollbar">
+              <div className="flex-1 overflow-y-auto p-6 space-y-5">
                 {isAnalyzingGemini ? (
-                  <div className="py-20 text-center space-y-4">
+                  <div className="py-16 text-center space-y-4">
                     <motion.div
                       animate={{ rotate: 360 }}
-                      transition={{ repeat: Infinity, duration: 2, ease: "linear" }}
-                      className="w-12 h-12 rounded-2xl border-2 border-amber-400 border-t-transparent mx-auto"
+                      transition={{ repeat: Infinity, duration: 1.6, ease: 'linear' }}
+                      className="w-11 h-11 rounded-full border-2 border-amber-400 border-t-transparent mx-auto"
                     />
-                    <p className="text-sm font-black text-white">
-                      Evaluating Makharij & Tajweed Rules with Gemini Pro...
+                    <p className="text-sm font-bold text-white">
+                      Evaluating Makharij & Tajweed Rules...
                     </p>
                   </div>
                 ) : geminiAuditResult ? (
                   <div className="space-y-5">
-                    <div className="p-4 rounded-3xl bg-gradient-to-br from-amber-500/15 via-slate-800 to-transparent border border-amber-500/30 flex items-center justify-between">
+                    <div className="pb-4 border-b border-white/10 flex items-center justify-between gap-4">
                       <div>
-                        <span className="text-[10px] font-black uppercase tracking-wider text-amber-400">
-                          Recitation Mastery Grade
+                        <span className="text-[10px] font-bold uppercase tracking-wider text-amber-400">
+                          Recitation Grade
                         </span>
                         <h4 className="text-lg font-black text-white mt-0.5">
                           {geminiAuditResult.grade}
@@ -2298,19 +2333,19 @@ Respond warmly and supportively with Islamic wisdom, mnemonic Hifz tips, Tajweed
                         </p>
                       </div>
 
-                      <div className="w-16 h-16 rounded-2xl bg-amber-500/20 border border-amber-500/40 flex flex-col items-center justify-center text-amber-300 font-mono font-black shrink-0">
+                      <div className="w-16 h-16 rounded-xl bg-amber-500/15 border border-amber-500/40 flex flex-col items-center justify-center text-amber-300 font-mono font-black shrink-0">
                         <span className="text-xl">{geminiAuditResult.score}</span>
                         <span className="text-[9px] uppercase">/ 100</span>
                       </div>
                     </div>
 
                     <div className="space-y-2">
-                      <h5 className="text-xs font-black uppercase tracking-wider text-emerald-400 flex items-center gap-1.5">
-                        <Award size={14} /> Makharij Al-Huroof (Articulation Points)
+                      <h5 className="text-xs font-extrabold uppercase tracking-wider text-emerald-400 flex items-center gap-1.5">
+                        <Award size={14} /> Makharij Al-Huroof
                       </h5>
                       <div className="space-y-1.5">
                         {geminiAuditResult.makharijNotes.map((note, idx) => (
-                          <div key={idx} className="p-3 rounded-2xl bg-white/5 border border-white/5 text-xs text-slate-200">
+                          <div key={idx} className="py-2 border-b border-white/5 text-xs text-slate-200">
                             • {note}
                           </div>
                         ))}
@@ -2318,33 +2353,34 @@ Respond warmly and supportively with Islamic wisdom, mnemonic Hifz tips, Tajweed
                     </div>
 
                     <div className="space-y-2">
-                      <h5 className="text-xs font-black uppercase tracking-wider text-cyan-400 flex items-center gap-1.5">
+                      <h5 className="text-xs font-extrabold uppercase tracking-wider text-cyan-400 flex items-center gap-1.5">
                         <Sparkles size={14} /> Tajweed Rules & Precision
                       </h5>
                       <div className="space-y-1.5">
                         {geminiAuditResult.tajweedRules.map((rule, idx) => (
-                          <div key={idx} className="p-3 rounded-2xl bg-white/5 border border-white/5 text-xs text-slate-200">
+                          <div key={idx} className="py-2 border-b border-white/5 text-xs text-slate-200">
                             ✓ {rule}
                           </div>
                         ))}
                       </div>
                     </div>
 
-                    <div className="p-4 rounded-2xl bg-emerald-500/10 border border-emerald-500/20 text-xs text-emerald-200 space-y-1">
-                      <span className="font-black text-emerald-400 uppercase tracking-wider text-[10px]">Spiritual Reflection</span>
+                    <div className="pt-2 text-xs text-emerald-200 space-y-1">
+                      <span className="font-extrabold text-emerald-400 uppercase tracking-wider text-[10px]">
+                        Reflection & Pacing
+                      </span>
                       <p>{geminiAuditResult.spiritualReflection}</p>
+                      <p className="text-slate-400">{geminiAuditResult.pacingAdvice}</p>
                     </div>
                   </div>
                 ) : null}
               </div>
 
-              <div className="p-4 border-t border-white/10 bg-black/40 flex items-center justify-between">
-                <span className="text-[10px] text-slate-400 font-mono">
-                  +50 Hasanat Awarded ✨
-                </span>
+              <div className="p-4 border-t border-white/10 bg-black/30 flex items-center justify-between">
+                <span className="text-[11px] text-slate-400 font-mono">+5 Hasanat Awarded</span>
                 <button
                   onClick={() => setShowGeminiAuditModal(false)}
-                  className="px-6 py-2 rounded-xl bg-amber-500 text-slate-950 font-black text-xs uppercase tracking-wider cursor-pointer hover:bg-amber-400 transition-all"
+                  className="px-5 py-2 rounded-xl bg-amber-500 text-slate-950 font-black text-xs uppercase tracking-wider cursor-pointer hover:bg-amber-400 transition-colors"
                 >
                   Continue Practice
                 </button>
@@ -2354,335 +2390,148 @@ Respond warmly and supportively with Islamic wisdom, mnemonic Hifz tips, Tajweed
         )}
       </AnimatePresence>
 
-      {/* 8. FLOATING ALIYAH TALK PAL QUICK BUTTON (FIXED BOTTOM DOCK) */}
-      <div className="fixed bottom-6 right-5 z-40">
-        <motion.button
-          whileHover={{ scale: 1.04 }}
-          whileTap={{ scale: 0.96 }}
-          onClick={() => setShowAliyahTalkModal(true)}
-          className="px-4 py-2.5 rounded-full bg-gradient-to-r from-emerald-600 via-teal-600 to-cyan-600 text-white font-black text-xs shadow-2xl shadow-emerald-500/40 border border-emerald-400/40 flex items-center gap-2.5 cursor-pointer backdrop-blur-md transition-all group"
-        >
-          <Bot size={16} className="text-emerald-200 group-hover:rotate-12 transition-transform" />
-          <div className="text-left leading-tight hidden sm:block">
-            <div className="text-[11px] font-black text-white">Talk with Aliyah</div>
-            <div className="text-[9px] text-emerald-200 font-medium">
-              {firestoreSynced ? 'Remembers Previous Topics' : 'Connecting Memory...'}
-            </div>
-          </div>
-          <span className="sm:hidden font-black">Aliyah Pal</span>
-        </motion.button>
-      </div>
-
-      {/* 9. ALIYAH TALK PAL INTERACTIVE DIALOGUE MODAL */}
+      {/* FINAL PAGE VERDICT MODAL */}
       <AnimatePresence>
-        {showAliyahTalkModal && (
-          <div className="fixed inset-0 z-50 flex items-center justify-center p-3 sm:p-5 bg-black/80 backdrop-blur-md">
-            <motion.div
-              initial={{ opacity: 0, scale: 0.95, y: 20 }}
-              animate={{ opacity: 1, scale: 1, y: 0 }}
-              exit={{ opacity: 0, scale: 0.95, y: 20 }}
-              className="w-full max-w-2xl bg-gradient-to-b from-slate-900 via-[#0a1118] to-slate-950 border border-emerald-500/30 rounded-3xl shadow-2xl overflow-hidden flex flex-col max-h-[90vh]"
-            >
-              <div className="p-4 sm:p-5 border-b border-white/10 bg-white/[0.02] flex items-center justify-between gap-3">
-                <div className="flex items-center gap-3">
-                  <div className="relative">
-                    <div className="w-10 h-10 rounded-2xl bg-gradient-to-tr from-emerald-500 via-teal-500 to-cyan-400 p-0.5 shadow-lg shadow-emerald-500/30">
-                      <div className="w-full h-full rounded-[14px] bg-slate-950 flex items-center justify-center">
-                        <Bot size={20} className="text-emerald-400" />
-                      </div>
-                    </div>
-                  </div>
+        {showFinalVerdictModal && (
+          <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-slate-950/85 backdrop-blur-md">
+            {(() => {
+              const verdict = getPageMistakeVerdict(pageMistakeHits);
+              const toneHeader =
+                verdict.tone === 'emerald'
+                  ? 'text-emerald-400'
+                  : verdict.tone === 'amber'
+                  ? 'text-amber-400'
+                  : 'text-rose-400';
+              const toneBadge =
+                verdict.tone === 'emerald'
+                  ? 'bg-emerald-500/15 border-emerald-500/40 text-emerald-300'
+                  : verdict.tone === 'amber'
+                  ? 'bg-amber-500/15 border-amber-500/40 text-amber-300'
+                  : 'bg-rose-500/15 border-rose-500/40 text-rose-300';
 
-                  <div>
-                    <div className="flex items-center gap-2 flex-wrap">
-                      <h3 className="text-base font-black text-white leading-tight">
-                        Aliyah • Gemini Talk Pal
+              return (
+                <motion.div
+                  initial={{ opacity: 0, scale: 0.95, y: 16 }}
+                  animate={{ opacity: 1, scale: 1, y: 0 }}
+                  exit={{ opacity: 0, scale: 0.95, y: 16 }}
+                  className="w-full max-w-lg rounded-2xl bg-slate-900 border border-white/15 shadow-2xl overflow-hidden text-white"
+                >
+                  <div className="p-5 border-b border-white/10 flex items-center justify-between">
+                    <div>
+                      <span className="text-[10px] font-extrabold uppercase tracking-widest text-slate-400">
+                        Page {currentPageNumber} Completed · Final Verdict
+                      </span>
+                      <h3 className={`text-xl font-black mt-0.5 ${toneHeader}`}>
+                        {verdict.title}
                       </h3>
                     </div>
-                    <p className="text-[11px] text-slate-400 flex items-center gap-2 mt-0.5 flex-wrap">
-                      <span className="text-amber-300 font-semibold">Beta</span>
-                      <span aria-hidden="true">·</span>
-                      <span className="text-emerald-300 font-semibold">Lifelong Memory</span>
-                      <span aria-hidden="true">·</span>
-                      <span>Active development</span>
-                    </p>
-                  </div>
-                </div>
 
-                <div className="flex items-center gap-1.5">
-                  <button
-                    onClick={() => {
-                      setAliyahVoiceEnabled(!aliyahVoiceEnabled);
-                      if (aliyahVoiceEnabled) {
-                        VoiceService.stop();
-                        setIsAliyahSpeaking(false);
-                      }
-                    }}
-                    className={`p-2 rounded-xl border transition-all cursor-pointer ${
-                      aliyahVoiceEnabled
-                        ? 'bg-emerald-500/20 border-emerald-500/40 text-emerald-300'
-                        : 'bg-white/5 border-white/10 text-slate-400'
-                    }`}
-                    title={aliyahVoiceEnabled ? 'Voice Responses Enabled' : 'Voice Muted'}
-                  >
-                    {aliyahVoiceEnabled ? <Volume2 size={16} /> : <VolumeX size={16} />}
-                  </button>
-
-                  <button
-                    onClick={clearAliyahHistory}
-                    className="p-2 rounded-xl bg-white/5 hover:bg-rose-500/20 border border-white/10 hover:border-rose-500/40 text-slate-400 hover:text-rose-300 transition-all cursor-pointer"
-                    title="Clear Conversation Memory"
-                  >
-                    <Trash2 size={16} />
-                  </button>
-
-                  <button
-                    onClick={() => {
-                      VoiceService.stop();
-                      setIsAliyahSpeaking(false);
-                      stopAliyahVoiceInput();
-                      setShowAliyahTalkModal(false);
-                    }}
-                    className="p-2 rounded-xl bg-white/5 hover:bg-white/10 border border-white/10 text-slate-400 hover:text-white transition-all cursor-pointer"
-                  >
-                    <X size={16} />
-                  </button>
-                </div>
-              </div>
-
-              {/* Remembered Topics Capsule Strip */}
-              <div className="px-4 py-2.5 bg-emerald-950/30 border-b border-emerald-500/20 flex items-center justify-between gap-3 text-xs">
-                <div className="flex items-center gap-2 overflow-x-auto py-0.5 scrollbar-none">
-                  <span className="text-[10px] font-black text-emerald-400 uppercase tracking-wider shrink-0 flex items-center gap-1">
-                    <History size={12} /> Remembered:
-                  </span>
-                  {aliyahTopicsSummary.map((topic, i) => (
-                    <span
-                      key={i}
-                      onClick={() => sendAliyahMessage(`Let's revisit what we discussed about "${topic}".`)}
-                      className="px-2.5 py-1 rounded-lg bg-emerald-500/10 hover:bg-emerald-500/20 text-emerald-200 border border-emerald-500/20 text-[10px] font-semibold shrink-0 cursor-pointer transition-all hover:scale-105"
+                    <button
+                      onClick={() => setShowFinalVerdictModal(false)}
+                      className="p-2 rounded-xl bg-white/5 hover:bg-white/10 text-slate-400 hover:text-white cursor-pointer"
                     >
-                      {topic}
-                    </span>
-                  ))}
-                </div>
-              </div>
+                      <X size={18} />
+                    </button>
+                  </div>
 
-              {/* Mode Switcher Tabs */}
-              <div className="flex items-center border-b border-white/10 bg-slate-950/40 p-1">
-                <button
-                  onClick={() => setAliyahTab('talk')}
-                  className={`flex-1 py-2 rounded-xl text-xs font-bold flex items-center justify-center gap-1.5 transition-all cursor-pointer ${
-                    aliyahTab === 'talk'
-                      ? 'bg-emerald-500/20 text-emerald-300 border border-emerald-500/30 shadow-sm'
-                      : 'text-slate-400 hover:text-slate-200'
-                  }`}
-                >
-                  <Radio size={14} />
-                  <span>Talk Voice Mode</span>
-                </button>
+                  <div className="p-6 space-y-5">
+                    <p className="text-sm text-slate-200 leading-relaxed">{verdict.subtitle}</p>
 
-                <button
-                  onClick={() => setAliyahTab('chat')}
-                  className={`flex-1 py-2 rounded-xl text-xs font-bold flex items-center justify-center gap-1.5 transition-all cursor-pointer ${
-                    aliyahTab === 'chat'
-                      ? 'bg-emerald-500/20 text-emerald-300 border border-emerald-500/30 shadow-sm'
-                      : 'text-slate-400 hover:text-slate-200'
-                  }`}
-                >
-                  <MessageSquare size={14} />
-                  <span>Chat & History ({aliyahMessages.length})</span>
-                </button>
-              </div>
+                    <div className="grid grid-cols-3 gap-3 text-center">
+                      <div className="py-3 px-2 rounded-xl bg-white/5 border border-white/10">
+                        <span className="text-[10px] uppercase tracking-wider text-slate-400 block">
+                          Mistakes
+                        </span>
+                        <span className={`text-2xl font-black tabular-nums ${toneHeader}`}>
+                          {pageMistakeHits}
+                        </span>
+                      </div>
 
-              {/* Modal Body */}
-              <div className="flex-1 overflow-y-auto p-4 sm:p-5 space-y-4">
-                {aliyahTab === 'talk' ? (
-                  <div className="flex flex-col items-center justify-center py-6 space-y-6 text-center">
-                    <div className="relative">
-                      <motion.div
-                        animate={{
-                          scale: isAliyahSpeaking ? [1, 1.35, 1] : isAliyahListening ? [1, 1.25, 1] : [1, 1.05, 1],
-                          opacity: isAliyahSpeaking || isAliyahListening ? [0.6, 1, 0.6] : [0.3, 0.5, 0.3]
-                        }}
-                        transition={{ repeat: Infinity, duration: isAliyahSpeaking ? 1.2 : 2.0 }}
-                        className="absolute -inset-6 rounded-full bg-gradient-to-tr from-emerald-500 via-teal-400 to-cyan-500 blur-xl pointer-events-none"
-                      />
+                      <div className="py-3 px-2 rounded-xl bg-white/5 border border-white/10">
+                        <span className="text-[10px] uppercase tracking-wider text-slate-400 block">
+                          Accuracy
+                        </span>
+                        <span className="text-2xl font-black tabular-nums text-white">
+                          {pageAccuracy}%
+                        </span>
+                      </div>
 
-                      <div className="relative w-28 h-28 sm:w-32 sm:h-32 rounded-full bg-gradient-to-tr from-emerald-600 via-teal-500 to-cyan-500 p-1 shadow-2xl flex items-center justify-center">
-                        <div className="w-full h-full rounded-full bg-slate-950 flex flex-col items-center justify-center p-3 text-white">
-                          <Bot size={36} className="text-emerald-400 mb-1" />
-                          <span className="text-[10px] font-black text-emerald-300 uppercase tracking-widest">
-                            {isAliyahSpeaking ? 'Speaking...' : isAliyahListening ? 'Listening...' : isAliyahGenerating ? 'Thinking...' : 'Aliyah Ready'}
-                          </span>
-                        </div>
+                      <div className="py-3 px-2 rounded-xl bg-white/5 border border-white/10">
+                        <span className="text-[10px] uppercase tracking-wider text-slate-400 block">
+                          Hasanat
+                        </span>
+                        <span className="text-2xl font-black tabular-nums text-amber-400">
+                          +{pageHasanatEarned}
+                        </span>
                       </div>
                     </div>
 
-                    <div className="max-w-md space-y-2">
-                      <h4 className="text-base font-black text-white">
-                        {isAliyahListening ? "I'm listening to you..." : isAliyahSpeaking ? "Aliyah is speaking..." : "Speak or ask anything"}
-                      </h4>
-                      <p className="text-xs text-slate-300">
-                        {aliyahLiveTranscript ? `"${aliyahLiveTranscript}"` : "Talk about memorisation, Tajweed, life, emotional peace, or let Aliyah quiz you on your verses."}
-                      </p>
+                    <div className={`p-3 rounded-xl border text-xs font-semibold flex items-center justify-between ${toneBadge}`}>
+                      <span>Score Band: {verdict.bandLabel}</span>
+                      <span>
+                        {activePageMistakes.length === 0
+                          ? 'All words clean'
+                          : `${activePageMistakes.length} unfixed red word(s)`}
+                      </span>
                     </div>
 
-                    <div className="flex items-center gap-3">
+                    {/* Scoring Rubric Reference */}
+                    <div className="pt-2 border-t border-white/10 text-[11px] text-slate-400 space-y-1">
+                      <div className="flex justify-between">
+                        <span>1–15 Mistakes</span>
+                        <span className="text-emerald-400 font-bold">Excellent, MashaAllah</span>
+                      </div>
+                      <div className="flex justify-between">
+                        <span>16–30 Mistakes</span>
+                        <span className="text-amber-400 font-bold">Promising</span>
+                      </div>
+                      <div className="flex justify-between">
+                        <span>Above 30 Mistakes</span>
+                        <span className="text-rose-400 font-bold">Please try again — improvement needed</span>
+                      </div>
+                    </div>
+                  </div>
+
+                  <div className="p-4 border-t border-white/10 bg-black/30 flex flex-wrap items-center justify-end gap-2.5">
+                    {activePageMistakes.length > 0 && (
                       <button
                         onClick={() => {
-                          if (isAliyahListening) {
-                            stopAliyahVoiceInput();
-                          } else {
-                            startAliyahVoiceInput();
-                          }
+                          setShowFinalVerdictModal(false);
+                          setShowMistakesDrawer(true);
                         }}
-                        className={`px-6 py-3 rounded-2xl font-black text-sm flex items-center gap-2 shadow-xl cursor-pointer transition-all ${
-                          isAliyahListening
-                            ? 'bg-rose-500 text-white shadow-rose-500/40 animate-pulse'
-                            : 'bg-gradient-to-r from-emerald-500 to-teal-500 text-slate-950 shadow-emerald-500/30 hover:scale-105'
-                        }`}
+                        className="px-4 py-2 rounded-xl bg-rose-500/20 hover:bg-rose-500/30 border border-rose-500/40 text-rose-200 font-bold text-xs cursor-pointer"
                       >
-                        {isAliyahListening ? <MicOff size={18} /> : <Mic size={18} />}
-                        <span>{isAliyahListening ? 'Tap to Send Voice' : 'Tap to Speak with Aliyah'}</span>
+                        Fix Red Words
                       </button>
-                    </div>
-
-                    <div className="w-full pt-2">
-                      <span className="text-[10px] font-black uppercase tracking-wider text-slate-400 block mb-2">
-                        Suggested Topics
-                      </span>
-                      <div className="flex flex-wrap items-center justify-center gap-2">
-                        <button
-                          onClick={() => sendAliyahMessage(`How can I memorize Page ${currentPageNumber} (${pageSurahInfo.englishName}) with ease and retain it firmly?`)}
-                          className="px-3 py-1.5 rounded-xl bg-white/5 hover:bg-white/10 border border-white/10 text-xs text-slate-200 cursor-pointer transition-all hover:scale-105"
-                        >
-                          📖 Memorising Page {currentPageNumber} tips
-                        </button>
-                        <button
-                          onClick={() => sendAliyahMessage(`What is the profound spiritual reflection of Surah ${pageSurahInfo.englishName}?`)}
-                          className="px-3 py-1.5 rounded-xl bg-white/5 hover:bg-white/10 border border-white/10 text-xs text-slate-200 cursor-pointer transition-all hover:scale-105"
-                        >
-                          ✨ Reflection on {pageSurahInfo.englishName}
-                        </button>
-                        <button
-                          onClick={() => sendAliyahMessage("Let's talk about building daily calmness and peace in heart.")}
-                          className="px-3 py-1.5 rounded-xl bg-white/5 hover:bg-white/10 border border-white/10 text-xs text-slate-200 cursor-pointer transition-all hover:scale-105"
-                        >
-                          🌱 Heart Peace & Routine
-                        </button>
-                      </div>
-                    </div>
-                  </div>
-                ) : (
-                  <div className="space-y-3">
-                    {aliyahMessages.length === 0 ? (
-                      <div className="p-8 text-center space-y-3">
-                        <div className="w-12 h-12 rounded-2xl bg-emerald-500/10 border border-emerald-500/20 text-emerald-400 flex items-center justify-center mx-auto">
-                          <Bot size={24} />
-                        </div>
-                        <h4 className="text-sm font-bold text-white">
-                          Start your conversation with Aliyah
-                        </h4>
-                        <p className="text-xs text-slate-400 max-w-sm mx-auto">
-                          Ask anything about Surah {pageSurahInfo.englishName}, Tajweed rules, life reflections, or memory techniques.
-                        </p>
-                      </div>
-                    ) : (
-                      aliyahMessages.map((msg, index) => (
-                        <div
-                          key={msg.id || index}
-                          className={`flex gap-3 ${msg.role === 'user' ? 'justify-end' : 'justify-start'}`}
-                        >
-                          {msg.role !== 'user' && (
-                            <div className="w-8 h-8 rounded-xl bg-emerald-500/20 border border-emerald-500/30 text-emerald-300 flex items-center justify-center shrink-0">
-                              <Bot size={16} />
-                            </div>
-                          )}
-
-                          <div
-                            className={`max-w-[82%] p-3.5 rounded-2xl text-xs leading-relaxed ${
-                              msg.role === 'user'
-                                ? 'bg-gradient-to-r from-emerald-600 to-teal-600 text-white rounded-br-none shadow-md'
-                                : 'bg-slate-800/80 border border-white/10 text-slate-100 rounded-bl-none shadow-md'
-                            }`}
-                          >
-                            <p className="whitespace-pre-wrap">{msg.content}</p>
-                            {msg.topic && (
-                              <div className="mt-1.5 text-[9px] opacity-60 font-mono">
-                                📌 {msg.topic}
-                              </div>
-                            )}
-                          </div>
-
-                          {msg.role === 'user' && (
-                            <div className="w-8 h-8 rounded-xl bg-cyan-500/20 border border-cyan-500/30 text-cyan-300 flex items-center justify-center shrink-0">
-                              <User size={16} />
-                            </div>
-                          )}
-                        </div>
-                      ))
                     )}
 
-                    {isAliyahGenerating && (
-                      <div className="flex items-center gap-2 p-3 text-xs text-slate-400">
-                        <Loader2 size={14} className="animate-spin text-emerald-400" />
-                        <span>Aliyah is crafting a thoughtful response...</span>
-                      </div>
+                    <button
+                      onClick={handleResetPage}
+                      className="px-4 py-2 rounded-xl bg-white/10 hover:bg-white/15 text-white font-bold text-xs flex items-center gap-1.5 cursor-pointer"
+                    >
+                      <RotateCcw size={13} />
+                      <span>Try Page Again</span>
+                    </button>
+
+                    {currentPageNumber < 604 && (
+                      <button
+                        onClick={() => {
+                          setShowFinalVerdictModal(false);
+                          setCurrentPageNumber(prev => Math.min(604, prev + 1));
+                        }}
+                        className="px-5 py-2 rounded-xl bg-emerald-500 hover:bg-emerald-400 text-slate-950 font-black text-xs flex items-center gap-1.5 cursor-pointer"
+                      >
+                        <span>Next Page</span>
+                        <ChevronRight size={14} />
+                      </button>
                     )}
-
-                    <div ref={aliyahMessagesEndRef} />
                   </div>
-                )}
-              </div>
-
-              {/* Chat Input Footer */}
-              <div className="p-3.5 sm:p-4 border-t border-white/10 bg-slate-950/80 backdrop-blur-md flex items-center gap-2">
-                <button
-                  onClick={() => {
-                    if (isAliyahListening) {
-                      stopAliyahVoiceInput();
-                    } else {
-                      startAliyahVoiceInput();
-                    }
-                  }}
-                  className={`p-2.5 rounded-xl border transition-all cursor-pointer shrink-0 ${
-                    isAliyahListening
-                      ? 'bg-rose-500 text-white border-rose-400 animate-pulse'
-                      : 'bg-white/5 hover:bg-white/10 border-white/10 text-slate-300'
-                  }`}
-                  title="Voice dictation"
-                >
-                  <Mic size={16} />
-                </button>
-
-                <input
-                  type="text"
-                  value={aliyahChatInput}
-                  onChange={(e) => setAliyahChatInput(e.target.value)}
-                  onKeyDown={(e) => {
-                    if (e.key === 'Enter' && !e.shiftKey) {
-                      e.preventDefault();
-                      sendAliyahMessage();
-                    }
-                  }}
-                  placeholder="Message Aliyah (remembers previous topics)..."
-                  className="flex-1 bg-white/5 border border-white/10 rounded-xl px-3.5 py-2.5 text-xs text-white placeholder-slate-500 focus:outline-none focus:ring-2 focus:ring-emerald-500"
-                />
-
-                <button
-                  onClick={() => sendAliyahMessage()}
-                  disabled={!aliyahChatInput.trim() || isAliyahGenerating}
-                  className="p-2.5 rounded-xl bg-gradient-to-r from-emerald-500 to-teal-500 text-slate-950 font-bold disabled:opacity-30 transition-all cursor-pointer shrink-0"
-                >
-                  <Send size={16} />
-                </button>
-              </div>
-            </motion.div>
+                </motion.div>
+              );
+            })()}
           </div>
         )}
       </AnimatePresence>
-
     </div>
   );
 }

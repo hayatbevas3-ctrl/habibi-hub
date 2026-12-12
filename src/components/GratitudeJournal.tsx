@@ -275,7 +275,9 @@ Provide a concise 1-2 sentence heartfelt, spiritually comforting reflection or b
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
           contents: [{ role: 'user', parts: [{ text: prompt }] }],
-          systemInstruction: 'You are Aliyah, an empathetic, warm talk pal. Provide concise, beautiful, 2-sentence reflections on gratitude.'
+          systemInstruction: 'You are Aliyah, an empathetic, warm talk pal. Provide concise, beautiful, 2-sentence reflections on gratitude.',
+          responseLength: 'short',
+          webSearch: false
         })
       });
 
@@ -303,7 +305,7 @@ Provide a concise 1-2 sentence heartfelt, spiritually comforting reflection or b
     setIsSubmitting(true);
 
     const isFirstToday = !hasLoggedToday;
-    const hasanatReward = isFirstToday ? 50 : 15;
+    const hasanatReward = isFirstToday ? 8 : 2;
 
     const newEntry = {
       userId: currentUser.uid,
@@ -371,7 +373,7 @@ Provide a concise 1-2 sentence heartfelt, spiritually comforting reflection or b
   // Increment Alhamdulillah counter on an entry
   const handleSayAlhamdulillah = async (entry: GratitudeEntry, e: React.MouseEvent) => {
     e.stopPropagation();
-    addHasanat(5);
+    addHasanat(1);
     setEntries(prev => prev.map(item =>
       item.id === entry.id ? { ...item, alhamdulillahCount: (item.alhamdulillahCount || 0) + 1 } : item
     ));
