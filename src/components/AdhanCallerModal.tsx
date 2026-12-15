@@ -94,6 +94,7 @@ export default function AdhanCallerModal({
   const sourceNodeRef = useRef<MediaElementAudioSourceNode | null>(null);
 
   const usingNativeUrlRef = useRef<boolean>(false);
+  const usingNativeMediaServiceRef = useRef<boolean>(false);
 
   const currentAdhan = GLOBAL_ADHAN_LIST.find(a => a.id === selectedAdhanId) || GLOBAL_ADHAN_LIST[0];
 
@@ -104,6 +105,25 @@ export default function AdhanCallerModal({
   }, [preferredAdhanId]);
 
   useEffect(() => {
+    const unsub = NativeAudioBridge.onAndroidMediaState((state) => {
+      if (!usingNativeMediaServiceRef.current) return;
+      if (state.event === 'stopped' || state.event === 'ended' || !state.active || state.sessionId !== 'adhan_modal') {
+        usingNativeMediaServiceRef.current = false;
+        setIsPlaying(false);
+        return;
+      }
+      setIsPlaying(Boolean(state.isPlaying));
+      if (typeof state.currentTimeSec === 'number') {
+        setCurrentTime(state.currentTimeSec);
+      }
+      if (typeof state.durationSec === 'number' && state.durationSec > 0) {
+        setDuration(state.durationSec);
+      }
+    });
+    return () => unsub();
+  }, []);
+
+  useEffect(() => {
     if (!isOpen) {
       if (audioRef.current) {
         try {
@@ -111,6 +131,11 @@ export default function AdhanCallerModal({
           audioRef.current.src = "";
         } catch (e) {}
         audioRef.current = null;
+        NativeAudioBridge.clearBrowserMediaSession();
+      }
+      if (usingNativeMediaServiceRef.current) {
+        NativeAudioBridge.mediaStop();
+        usingNativeMediaServiceRef.current = false;
       }
       if (usingNativeUrlRef.current) {
         NativeAudioBridge.stopUrlNative();
@@ -135,6 +160,11 @@ export default function AdhanCallerModal({
           audioRef.current.src = "";
         } catch (e) {}
         audioRef.current = null;
+        NativeAudioBridge.clearBrowserMediaSession();
+      }
+      if (usingNativeMediaServiceRef.current) {
+        NativeAudioBridge.mediaStop();
+        usingNativeMediaServiceRef.current = false;
       }
       if (usingNativeUrlRef.current) {
         NativeAudioBridge.stopUrlNative();
@@ -153,6 +183,11 @@ export default function AdhanCallerModal({
         audioRef.current.src = "";
       } catch (e) {}
       audioRef.current = null;
+      NativeAudioBridge.clearBrowserMediaSession();
+    }
+    if (usingNativeMediaServiceRef.current) {
+      NativeAudioBridge.mediaStop();
+      usingNativeMediaServiceRef.current = false;
     }
     if (usingNativeUrlRef.current) {
       NativeAudioBridge.stopUrlNative();
@@ -164,6 +199,23 @@ export default function AdhanCallerModal({
 
     const targetVol = initialVol !== undefined ? initialVol : volume;
     const effectiveNativeVol = Math.min(1.0, Math.max(0, isMuted ? 0 : targetVol));
+
+    if (NativeAudioBridge.hasBackgroundMediaService()) {
+      const startedService = NativeAudioBridge.playMediaSingleNative({
+        url: streamUrl,
+        title: `${prayerName} Adhan`,
+        subtitle: currentAdhan.name || currentAdhan.title,
+        volume: effectiveNativeVol,
+        loop: false,
+        sessionId: 'adhan_modal',
+        route: '/#/prayer-times',
+      });
+      if (startedService) {
+        usingNativeMediaServiceRef.current = true;
+        setIsPlaying(true);
+        return;
+      }
+    }
 
     const audio = new Audio();
     audio.setAttribute('playsinline', 'true');
@@ -177,12 +229,45 @@ export default function AdhanCallerModal({
       setCurrentTime(audio.currentTime);
       if (audio.duration && !isNaN(audio.duration)) {
         setDuration(audio.duration);
+        NativeAudioBridge.updateBrowserMediaPosition(audio.currentTime, audio.duration, audio.playbackRate || 1);
       }
+    };
+
+    audio.onplay = () => {
+      setIsPlaying(true);
+      NativeAudioBridge.updateBrowserMediaPlaybackState('playing');
+    };
+
+    audio.onpause = () => {
+      setIsPlaying(false);
+      NativeAudioBridge.updateBrowserMediaPlaybackState('paused');
     };
 
     audio.onended = () => {
       setIsPlaying(false);
+      NativeAudioBridge.clearBrowserMediaSession();
     };
+
+    NativeAudioBridge.setBrowserMediaSession({
+      title: `${prayerName} Adhan`,
+      artist: currentAdhan.name || currentAdhan.title,
+      album: 'Muslim Habibi • Call to Prayer',
+      playbackState: 'playing',
+      onPlay: () => {
+        audio.play().catch(() => {});
+      },
+      onPause: () => {
+        audio.pause();
+      },
+      onStop: () => {
+        onClose();
+      },
+      onSeekTo: (timeSec) => {
+        if (audio.duration) {
+          audio.currentTime = Math.max(0, Math.min(audio.duration, timeSec));
+        }
+      },
+    });
 
     const handleFailureFallback = () => {
       if (audioRef.current === audio) {
@@ -230,6 +315,11 @@ export default function AdhanCallerModal({
   };
 
   const togglePlay = () => {
+    if (usingNativeMediaServiceRef.current) {
+      NativeAudioBridge.mediaTogglePlay();
+      return;
+    }
+
     if (usingNativeUrlRef.current) {
       if (isPlaying) {
         NativeAudioBridge.stopUrlNative();
@@ -273,6 +363,9 @@ export default function AdhanCallerModal({
     if (audioRef.current) {
       audioRef.current.muted = nextMuted;
     }
+    if (usingNativeMediaServiceRef.current) {
+      NativeAudioBridge.mediaSetVolume(nextMuted ? 0 : Math.min(1.0, volume));
+    }
     if (usingNativeUrlRef.current) {
       NativeAudioBridge.setNativeUrlVolume(nextMuted ? 0 : Math.min(1.0, volume));
     }
@@ -297,6 +390,9 @@ export default function AdhanCallerModal({
     if (audioRef.current) {
       audioRef.current.volume = Math.min(1.0, Math.max(0, isMuted ? 0 : clamped));
     }
+    if (usingNativeMediaServiceRef.current) {
+      NativeAudioBridge.mediaSetVolume(isMuted ? 0 : Math.min(1.0, clamped));
+    }
     if (usingNativeUrlRef.current) {
       NativeAudioBridge.setNativeUrlVolume(isMuted ? 0 : Math.min(1.0, clamped));
     }
@@ -304,6 +400,7 @@ export default function AdhanCallerModal({
       setIsMuted(false);
       if (gainNodeRef.current) gainNodeRef.current.gain.value = clamped;
       if (audioRef.current) audioRef.current.muted = false;
+      if (usingNativeMediaServiceRef.current) NativeAudioBridge.mediaSetVolume(Math.min(1.0, clamped));
       if (usingNativeUrlRef.current) NativeAudioBridge.setNativeUrlVolume(Math.min(1.0, clamped));
     }
   };
@@ -311,6 +408,9 @@ export default function AdhanCallerModal({
   const handleSeek = (e: React.ChangeEvent<HTMLInputElement>) => {
     const time = parseFloat(e.target.value);
     setCurrentTime(time);
+    if (usingNativeMediaServiceRef.current) {
+      NativeAudioBridge.mediaSeekTo(time * 1000);
+    }
     if (audioRef.current) {
       audioRef.current.currentTime = time;
     }

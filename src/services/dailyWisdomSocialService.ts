@@ -20,6 +20,7 @@ import { handleFirestoreError, OperationType } from '../lib/utils.ts';
 import { AdminConfigService } from './adminConfigService.ts';
 import { notificationService } from './notificationService.ts';
 import { DailyWisdomSummary, WisdomMode } from './dailyWisdomService.ts';
+import { resolveStorageUid } from '../lib/userStorage.ts';
 
 export type WisdomReactionType = 'heart' | 'like' | 'sparkle' | 'dua';
 
@@ -245,7 +246,7 @@ export class DailyWisdomSocialService {
     user: any,
     date: Date = new Date()
   ): Promise<{ added: boolean; engagement: DailyWisdomEngagement }> {
-    const uid = user?.uid || auth.currentUser?.uid || localStorage.getItem('guest_user_id') || 'guest_seeker';
+    const uid = resolveStorageUid(user || auth.currentUser) || (!auth.currentUser ? localStorage.getItem('guest_user_id') : null) || 'guest_seeker';
     const displayName = (user?.displayName || auth.currentUser?.displayName || 'Sanctuary Seeker').slice(0, 80);
     const photoURL = user?.photoURL || auth.currentUser?.photoURL || undefined;
 
@@ -591,9 +592,8 @@ export class DailyWisdomSocialService {
     if (!wisdomId || !cleanText) return null;
 
     const uid =
-      payload.user?.uid ||
-      auth.currentUser?.uid ||
-      localStorage.getItem('guest_user_id') ||
+      resolveStorageUid(payload.user || auth.currentUser) ||
+      (!auth.currentUser ? localStorage.getItem('guest_user_id') : null) ||
       `guest_${Date.now()}`;
     const userName = (payload.user?.displayName || auth.currentUser?.displayName || 'Sanctuary Seeker').slice(0, 100);
     const userAvatar = payload.user?.photoURL || auth.currentUser?.photoURL || undefined;
@@ -690,7 +690,7 @@ export class DailyWisdomSocialService {
     type: 'like' | 'ameen',
     userId?: string
   ): Promise<void> {
-    const uid = userId || auth.currentUser?.uid || localStorage.getItem('guest_user_id') || 'guest';
+    const uid = resolveStorageUid(userId || auth.currentUser) || (!auth.currentUser ? localStorage.getItem('guest_user_id') : null) || 'guest';
     let added = false;
 
     const updated = this.getLocalComments(wisdomId).map(c => {

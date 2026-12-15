@@ -235,6 +235,7 @@ export async function checkServerCheckoutStatus(
   userHint?: { uid?: string; email?: string }
 ): Promise<{
   found?: boolean;
+  uid?: string;
   status: 'pending' | 'paid' | 'cancelled' | 'failed';
   planId?: 'vip' | 'standard';
   tier?: string;
@@ -268,6 +269,7 @@ export async function verifyCheckoutWithReference(
   transactionRef: string
 ): Promise<{
   success: boolean;
+  uid?: string;
   status?: 'pending' | 'paid' | 'cancelled' | 'failed';
   planId?: 'vip' | 'standard';
   tier?: string;
@@ -374,12 +376,7 @@ export async function redirectToPayTrust(
   const platform: 'apk' | 'web' = isNativeApk ? 'apk' : 'web';
 
   const uid = userHint?.uid;
-  let email = userHint?.email;
-  try {
-    if (!email) {
-      email = localStorage.getItem('saved-auth-email') || undefined;
-    }
-  } catch {}
+  const email = userHint?.email;
 
   const pendingData: PendingCheckoutMetadata = {
     planId: config.id,

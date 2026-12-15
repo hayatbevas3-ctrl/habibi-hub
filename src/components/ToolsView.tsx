@@ -33,6 +33,7 @@ import AddCustomSupplicationModal from './AddCustomSupplicationModal.tsx';
 import { Plus, Trash2 } from 'lucide-react';
 import { getOsmPinUrl } from '../lib/openStreetMap.tsx';
 import { resolveCurrentLocation } from '../services/geolocationService.ts';
+import { getUserScopedItem, setUserScopedItem } from '../lib/userStorage.ts';
 
 interface Mosque {
   name: string;
@@ -107,6 +108,7 @@ export default function ToolsView({
   ];
 
   const audioRef = useRef<HTMLAudioElement | null>(null);
+  const usingNativeAdhanRef = useRef<boolean>(false);
 
   useEffect(() => {
     localStorage.setItem('selected-adhan', selectedAdhan);
@@ -116,14 +118,48 @@ export default function ToolsView({
     localStorage.setItem('custom-adhan-url', customAdhanUrl);
   }, [customAdhanUrl]);
 
+  useEffect(() => {
+    const unsub = NativeAudioBridge.onAndroidMediaState((state) => {
+      if (!usingNativeAdhanRef.current) return;
+      if (
+        state.event === 'stopped' ||
+        state.event === 'ended' ||
+        !state.active ||
+        state.sessionId !== 'tools_adhan'
+      ) {
+        usingNativeAdhanRef.current = false;
+      }
+    });
+    return () => unsub();
+  }, []);
+
   const playAdhan = (testUrl?: string) => {
     stopAdhan();
 
-    const url = testUrl || ADHAN_OPTIONS.find(o => o.id === selectedAdhan)?.url;
+    const matchedOption = ADHAN_OPTIONS.find(o => o.id === selectedAdhan);
+    const url = testUrl || matchedOption?.url;
     if (!url) return;
 
     const streamUrl = getAudioStreamUrl(url);
     if (!streamUrl) return;
+
+    const title = matchedOption?.name || 'Sacred Adhan';
+
+    if (NativeAudioBridge.hasBackgroundMediaService()) {
+      const startedService = NativeAudioBridge.playMediaSingleNative({
+        url: streamUrl,
+        title,
+        subtitle: 'Adhan Preview',
+        volume: 1.0,
+        loop: false,
+        sessionId: 'tools_adhan',
+        route: '/#/tools',
+      });
+      if (startedService) {
+        usingNativeAdhanRef.current = true;
+        return;
+      }
+    }
 
     const fallbackToNativeOrChime = () => {
       if (NativeAudioBridge.isAndroidNative()) {
@@ -140,7 +176,32 @@ export default function ToolsView({
     audio.setAttribute('playsinline', 'true');
     audio.preload = 'auto';
     audio.onerror = fallbackToNativeOrChime;
+    audio.onplay = () => {
+      NativeAudioBridge.updateBrowserMediaPlaybackState('playing');
+    };
+    audio.onpause = () => {
+      NativeAudioBridge.updateBrowserMediaPlaybackState('paused');
+    };
+    audio.onended = () => {
+      NativeAudioBridge.clearBrowserMediaSession();
+    };
     audioRef.current = audio;
+
+    NativeAudioBridge.setBrowserMediaSession({
+      title,
+      artist: 'Muslim Habibi • Adhan',
+      album: 'Prayer Alarm Sound',
+      playbackState: 'playing',
+      onPlay: () => {
+        audio.play().catch(() => {});
+      },
+      onPause: () => {
+        audio.pause();
+      },
+      onStop: () => {
+        stopAdhan();
+      },
+    });
 
     const playPromise = audio.play();
     if (playPromise !== undefined) {
@@ -160,6 +221,11 @@ export default function ToolsView({
         audioRef.current.src = "";
       } catch (e) {}
       audioRef.current = null;
+      NativeAudioBridge.clearBrowserMediaSession();
+    }
+    if (usingNativeAdhanRef.current) {
+      usingNativeAdhanRef.current = false;
+      NativeAudioBridge.mediaStop();
     }
     NativeAudioBridge.stopUrlNative();
   };
@@ -200,12 +266,12 @@ export default function ToolsView({
 
   // Tasbih Logic (batched persistence + batched Hasanat so 20+ rapid taps/sec never freeze)
   const [count, setCount] = useState(() => {
-    const saved = localStorage.getItem('tasbih-count');
+    const saved = getUserScopedItem('tasbih-count');
     const parsed = saved ? parseInt(saved, 10) : 0;
     return Number.isFinite(parsed) && parsed >= 0 ? parsed : 0;
   });
   const [target, setTarget] = useState(() => {
-    const saved = localStorage.getItem('tasbih-target');
+    const saved = getUserScopedItem('tasbih-target');
     const parsed = saved ? parseInt(saved, 10) : 33;
     return [33, 99, 100, 1000].includes(parsed) ? parsed : 33;
   });
@@ -216,7 +282,7 @@ export default function ToolsView({
   });
   const [selectedSupplication, setSelectedSupplication] = useState<Omit<RecognizedSupplication, 'count'> | null>(() => {
     const all = VoiceTasbihService.getAllSupplications();
-    const savedId = localStorage.getItem('tasbih-selected-dhikr');
+    const savedId = getUserScopedItem('tasbih-selected-dhikr');
     return all.find((s) => s.id === savedId) || all[0] || null;
   });
   const [isVoiceTasbihActive, setIsVoiceTasbihActive] = useState(false);
@@ -231,9 +297,28 @@ export default function ToolsView({
   countRef.current = count;
 
   useEffect(() => {
+    const reloadTasbih = () => {
+      const savedCount = getUserScopedItem('tasbih-count');
+      const parsedCount = savedCount ? parseInt(savedCount, 10) : 0;
+      setCount(Number.isFinite(parsedCount) && parsedCount >= 0 ? parsedCount : 0);
+
+      const savedTarget = getUserScopedItem('tasbih-target');
+      const parsedTarget = savedTarget ? parseInt(savedTarget, 10) : 33;
+      setTarget([33, 99, 100, 1000].includes(parsedTarget) ? parsedTarget : 33);
+
+      const all = VoiceTasbihService.getAllSupplications();
+      setSupplications(all);
+      const savedId = getUserScopedItem('tasbih-selected-dhikr');
+      setSelectedSupplication(all.find((s) => s.id === savedId) || all[0] || null);
+    };
+    window.addEventListener('sanctuary_account_switched', reloadTasbih);
+    return () => window.removeEventListener('sanctuary_account_switched', reloadTasbih);
+  }, []);
+
+  useEffect(() => {
     const timer = setTimeout(() => {
       try {
-        localStorage.setItem('tasbih-count', String(count));
+        setUserScopedItem('tasbih-count', String(count));
       } catch {}
     }, 280);
     return () => clearTimeout(timer);
@@ -241,14 +326,14 @@ export default function ToolsView({
 
   useEffect(() => {
     try {
-      localStorage.setItem('tasbih-target', String(target));
+      setUserScopedItem('tasbih-target', String(target));
     } catch {}
   }, [target]);
 
   useEffect(() => {
     if (selectedSupplication?.id) {
       try {
-        localStorage.setItem('tasbih-selected-dhikr', selectedSupplication.id);
+        setUserScopedItem('tasbih-selected-dhikr', selectedSupplication.id);
       } catch {}
     }
   }, [selectedSupplication?.id]);
@@ -307,7 +392,7 @@ export default function ToolsView({
   useEffect(() => {
     return () => {
       try {
-        localStorage.setItem('tasbih-count', String(countRef.current));
+        setUserScopedItem('tasbih-count', String(countRef.current));
       } catch {}
       flushPendingHasanat();
     };
@@ -322,7 +407,7 @@ export default function ToolsView({
     flushPendingHasanat();
     setCount(0);
     try {
-      localStorage.setItem('tasbih-count', '0');
+      setUserScopedItem('tasbih-count', '0');
     } catch {}
   }, [flushPendingHasanat]);
 

@@ -36,6 +36,7 @@ import {
 import { shareService } from '../services/shareService.ts';
 import { AdminConfigService } from '../services/adminConfigService.ts';
 import quranMushafBg from '../assets/images/resource_quran_mushaf_1795771954829.jpg';
+import { getUserScopedItem, resolveStorageUid, setUserScopedItem } from '../lib/userStorage.ts';
 
 interface IslamicWisdomViewProps {
   onBack?: () => void;
@@ -64,7 +65,7 @@ export default function IslamicWisdomView({
   const [copiedId, setCopiedId] = useState<string | null>(null);
   const [readTeachingIds, setReadTeachingIds] = useState<string[]>(() => {
     try {
-      const saved = localStorage.getItem('sanctuary_read_teachings');
+      const saved = getUserScopedItem('sanctuary_read_teachings', currentUser);
       return saved ? JSON.parse(saved) : [];
     } catch {
       return [];
@@ -72,12 +73,28 @@ export default function IslamicWisdomView({
   });
   const [likedTeachingIds, setLikedTeachingIds] = useState<string[]>(() => {
     try {
-      const saved = localStorage.getItem('sanctuary_liked_teachings');
+      const saved = getUserScopedItem('sanctuary_liked_teachings', currentUser);
       return saved ? JSON.parse(saved) : [];
     } catch {
       return [];
     }
   });
+
+  useEffect(() => {
+    recordedWisdomViewsRef.current = new Set();
+    try {
+      const savedRead = getUserScopedItem('sanctuary_read_teachings', currentUser);
+      setReadTeachingIds(savedRead ? JSON.parse(savedRead) : []);
+    } catch {
+      setReadTeachingIds([]);
+    }
+    try {
+      const savedLiked = getUserScopedItem('sanctuary_liked_teachings', currentUser);
+      setLikedTeachingIds(savedLiked ? JSON.parse(savedLiked) : []);
+    } catch {
+      setLikedTeachingIds([]);
+    }
+  }, [currentUser?.uid]);
   const [toastMessage, setToastMessage] = useState<string | null>(null);
   const [commentModalTeaching, setCommentModalTeaching] = useState<IslamicTeachingItem | null>(null);
   const [wisdomComments, setWisdomComments] = useState<WisdomComment[]>([]);
@@ -179,7 +196,7 @@ export default function IslamicWisdomView({
     setTimeout(() => setCopiedId(null), 2500);
   };
 
-  const activeUid = currentUser?.uid || (typeof localStorage !== 'undefined' ? localStorage.getItem('guest_user_id') : null) || 'guest';
+  const activeUid = resolveStorageUid(currentUser) || (!currentUser && typeof localStorage !== 'undefined' ? localStorage.getItem('guest_user_id') : null) || 'guest';
 
   const isTeachingLiked = (item: IslamicTeachingItem): boolean => {
     return (item.likedBy || []).includes(activeUid) || likedTeachingIds.includes(item.id);
@@ -196,7 +213,7 @@ export default function IslamicWisdomView({
       showToast('+3 Hasanat! Reflection saved & shared with fellow seekers ✨');
     }
     setLikedTeachingIds(next);
-    localStorage.setItem('sanctuary_liked_teachings', JSON.stringify(next));
+    setUserScopedItem('sanctuary_liked_teachings', JSON.stringify(next), currentUser);
   };
 
   const handleShareTeaching = (item: IslamicTeachingItem) => {
@@ -219,7 +236,7 @@ export default function IslamicWisdomView({
     if (readTeachingIds.includes(item.id)) return;
     const next = [...readTeachingIds, item.id];
     setReadTeachingIds(next);
-    localStorage.setItem('sanctuary_read_teachings', JSON.stringify(next));
+    setUserScopedItem('sanctuary_read_teachings', JSON.stringify(next), currentUser);
     if (addHasanat) addHasanat(5);
     showToast(`Claimed +5 Hasanat for reflecting upon "${item.title.slice(0, 24)}..." 🌟`);
   };
@@ -788,7 +805,7 @@ export default function IslamicWisdomView({
                   </div>
                 ) : (
                   wisdomComments.filter(c => !c.parentCommentId).map((c) => {
-                    const uid = currentUser?.uid || localStorage.getItem('guest_user_id') || '';
+                    const uid = resolveStorageUid(currentUser) || (!currentUser ? localStorage.getItem('guest_user_id') : null) || '';
                     const isAdmin = AdminConfigService.isAdminUser(currentUser);
                     const canDelete = isAdmin || (uid && c.userId === uid);
                     const isLiked = (c.likedBy || []).includes(uid);

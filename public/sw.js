@@ -137,8 +137,12 @@ function buildNotificationOptions(item, overrideBody, overrideTitle) {
     vibrate: [500, 150, 500, 150, 450, 150],
     requireInteraction:
       type === 'athan' ||
+      type === 'prayer' ||
+      type === 'prayers' ||
       type === 'tahajjud' ||
       type === 'next_prayer' ||
+      type === 'whitedays' ||
+      type === 'islamicdays' ||
       type === 'adhkar' ||
       type === 'ramadan' ||
       type === 'khatam' ||

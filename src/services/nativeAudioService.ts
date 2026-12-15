@@ -10,6 +10,9 @@ interface AndroidAudioBridgeInterface {
   isSpeaking?: () => boolean;
   hasMicPermission?: () => boolean;
   requestMicPermission?: () => void;
+  hasNativeSpeechRecognizer?: () => boolean;
+  startNativeSpeech?: (lang: string) => boolean;
+  stopNativeSpeech?: () => void;
   hasLocationPermission?: () => boolean;
   requestLocationPermission?: () => void;
   isLocationEnabled?: () => boolean;
@@ -44,6 +47,94 @@ interface AndroidAudioBridgeInterface {
   clearBackgroundPushSync?: () => boolean;
   isIgnoringBatteryOptimizations?: () => boolean;
   requestIgnoreBatteryOptimizations?: () => boolean;
+  playMediaPlaylist?: (payloadJson: string) => boolean;
+  playMediaSingle?: (
+    url: string,
+    title: string,
+    subtitle: string,
+    volume: number,
+    loop: boolean,
+    sessionId: string,
+    route: string
+  ) => boolean;
+  mediaPlay?: () => void;
+  mediaPause?: () => void;
+  mediaTogglePlay?: () => void;
+  mediaNext?: () => void;
+  mediaPrev?: () => void;
+  mediaSeekTo?: (positionMs: number) => void;
+  mediaSetSpeed?: (speed: number) => void;
+  mediaSetRepeatMode?: (repeatMode: string) => void;
+  mediaSetAutoPlay?: (enabled: boolean) => void;
+  mediaSetVolume?: (volume: number) => void;
+  mediaStop?: () => void;
+  getMediaStateJson?: () => string;
+}
+
+export interface NativeMediaState {
+  event?: string;
+  active: boolean;
+  mode?: 'quran' | 'single' | string;
+  sessionId?: string;
+  isPlaying: boolean;
+  isLoading: boolean;
+  currentIndex: number;
+  currentTimeSec: number;
+  durationSec: number;
+  playbackRate: number;
+  repeatMode?: 'none' | 'ayah' | 'surah' | string;
+  autoPlayNext?: boolean;
+  trackId?: string;
+  number?: number;
+  numberInSurah?: number;
+  surahNumber?: number;
+  title?: string;
+  subtitle?: string;
+  isFullSurahStream?: boolean;
+}
+
+export interface NativeMediaPlaylistTrack {
+  id: string;
+  number: number;
+  numberInSurah: number;
+  surahNumber: number;
+  title: string;
+  subtitle: string;
+  route?: string;
+  isFullSurahStream?: boolean;
+  url: string;
+  urls: string[];
+}
+
+export interface NativeMediaPlaylistPayload {
+  mode?: 'quran' | 'single';
+  sessionId?: string;
+  reciterName?: string;
+  repeatMode?: 'none' | 'ayah' | 'surah';
+  autoPlayNext?: boolean;
+  playbackRate?: number;
+  volume?: number;
+  startIndex?: number;
+  autoPlay?: boolean;
+  tracks: NativeMediaPlaylistTrack[];
+}
+
+export interface BrowserMediaSessionOptions {
+  title: string;
+  artist?: string;
+  album?: string;
+  playbackState?: 'playing' | 'paused' | 'none';
+  duration?: number;
+  position?: number;
+  playbackRate?: number;
+  onPlay?: () => void;
+  onPause?: () => void;
+  onStop?: () => void;
+  onPreviousTrack?: () => void;
+  onNextTrack?: () => void;
+  onSeekTo?: (timeSec: number) => void;
+  onSeekBackward?: (offsetSec: number) => void;
+  onSeekForward?: (offsetSec: number) => void;
 }
 
 export interface AndroidLocationResult {
@@ -83,6 +174,23 @@ const compassListeners = new Set<(headingDeg: number) => void>();
 const deepLinkListeners = new Set<(url: string) => void>();
 const googleSignInWaiters = new Set<(res: AndroidGoogleSignInResult) => void>();
 const appResumeListeners = new Set<() => void>();
+const mediaStateListeners = new Set<(state: NativeMediaState) => void>();
+let nativeSpeechHandlers: {
+  onPartial?: (alts: string[]) => void;
+  onFinal?: (alts: string[]) => void;
+  onState?: (state: string) => void;
+  onError?: (code: string) => void;
+} | null = null;
+
+function parseSpeechJsonArray(payloadJson: string): string[] {
+  try {
+    const parsed = typeof payloadJson === 'string' ? JSON.parse(payloadJson) : payloadJson;
+    if (Array.isArray(parsed)) {
+      return parsed.filter((s): s is string => typeof s === 'string' && s.trim().length > 0);
+    }
+  } catch {}
+  return [];
+}
 
 let sharedAudioCtx: AudioContext | null = null;
 let sessionSeq = 0;
@@ -206,6 +314,35 @@ if (typeof window !== 'undefined') {
     appResumeListeners.forEach((fn) => {
       try { fn(); } catch {}
     });
+  };
+
+  (window as any).__onAndroidMediaState = (payloadJson: string) => {
+    try {
+      const parsed = typeof payloadJson === 'string' ? JSON.parse(payloadJson) : payloadJson;
+      if (!parsed || typeof parsed !== 'object') return;
+      const state = parsed as NativeMediaState;
+      mediaStateListeners.forEach((fn) => {
+        try { fn(state); } catch {}
+      });
+    } catch {}
+  };
+
+  (window as any).__onAndroidSpeechPartial = (payloadJson: string) => {
+    const alts = parseSpeechJsonArray(payloadJson);
+    if (alts.length > 0) nativeSpeechHandlers?.onPartial?.(alts);
+  };
+
+  (window as any).__onAndroidSpeechFinal = (payloadJson: string) => {
+    const alts = parseSpeechJsonArray(payloadJson);
+    nativeSpeechHandlers?.onFinal?.(alts);
+  };
+
+  (window as any).__onAndroidSpeechState = (state: string) => {
+    nativeSpeechHandlers?.onState?.(String(state || ''));
+  };
+
+  (window as any).__onAndroidSpeechError = (code: string) => {
+    nativeSpeechHandlers?.onError?.(String(code || 'error'));
   };
 }
 
@@ -461,6 +598,48 @@ export class NativeAudioBridge {
         done(false);
       }
     });
+  }
+
+  static hasNativeSpeechRecognizer(): boolean {
+    const bridge = this.getAndroidBridge();
+    if (!bridge?.hasNativeSpeechRecognizer) return false;
+    try {
+      return Boolean(bridge.hasNativeSpeechRecognizer());
+    } catch {
+      return false;
+    }
+  }
+
+  static startNativeSpeech(
+    lang: string,
+    handlers: {
+      onPartial?: (alts: string[]) => void;
+      onFinal?: (alts: string[]) => void;
+      onState?: (state: string) => void;
+      onError?: (code: string) => void;
+    }
+  ): boolean {
+    const bridge = this.getAndroidBridge();
+    if (!bridge?.startNativeSpeech) return false;
+    nativeSpeechHandlers = handlers;
+    try {
+      const ok = Boolean(bridge.startNativeSpeech(lang || 'ar-SA'));
+      if (!ok) nativeSpeechHandlers = null;
+      return ok;
+    } catch {
+      nativeSpeechHandlers = null;
+      return false;
+    }
+  }
+
+  static stopNativeSpeech(): void {
+    nativeSpeechHandlers = null;
+    const bridge = this.getAndroidBridge();
+    if (bridge?.stopNativeSpeech) {
+      try {
+        bridge.stopNativeSpeech();
+      } catch {}
+    }
   }
 
   static getSharedAudioContext(): AudioContext | null {
@@ -727,6 +906,208 @@ export class NativeAudioBridge {
     return () => {
       appResumeListeners.delete(listener);
     };
+  }
+
+  static hasBackgroundMediaService(): boolean {
+    const bridge = this.getAndroidBridge();
+    return Boolean(bridge && typeof bridge.playMediaPlaylist === 'function' && typeof bridge.playMediaSingle === 'function');
+  }
+
+  static onAndroidMediaState(listener: (state: NativeMediaState) => void): () => void {
+    mediaStateListeners.add(listener);
+    return () => {
+      mediaStateListeners.delete(listener);
+    };
+  }
+
+  static getNativeMediaState(): NativeMediaState | null {
+    const bridge = this.getAndroidBridge();
+    if (!bridge?.getMediaStateJson) return null;
+    try {
+      const raw = bridge.getMediaStateJson();
+      if (!raw) return null;
+      const parsed = JSON.parse(raw);
+      return parsed && typeof parsed === 'object' ? (parsed as NativeMediaState) : null;
+    } catch {
+      return null;
+    }
+  }
+
+  static playMediaPlaylistNative(payload: NativeMediaPlaylistPayload): boolean {
+    const bridge = this.getAndroidBridge();
+    if (!bridge?.playMediaPlaylist || !payload?.tracks?.length) return false;
+    try {
+      return Boolean(bridge.playMediaPlaylist(JSON.stringify(payload)));
+    } catch {
+      return false;
+    }
+  }
+
+  static playMediaSingleNative(options: {
+    url: string;
+    title: string;
+    subtitle?: string;
+    volume?: number;
+    loop?: boolean;
+    sessionId?: string;
+    route?: string;
+  }): boolean {
+    const bridge = this.getAndroidBridge();
+    if (!bridge?.playMediaSingle || !options.url || options.url.startsWith('blob:')) return false;
+    try {
+      return Boolean(
+        bridge.playMediaSingle(
+          options.url,
+          options.title || 'Habibi Sanctuary Audio',
+          options.subtitle || 'Muslim Habibi',
+          Math.max(0, Math.min(1, options.volume ?? 1.0)),
+          Boolean(options.loop),
+          options.sessionId || 'single',
+          options.route || '/#/'
+        )
+      );
+    } catch {
+      return false;
+    }
+  }
+
+  static mediaPlay(): void {
+    try { this.getAndroidBridge()?.mediaPlay?.(); } catch {}
+  }
+
+  static mediaPause(): void {
+    try { this.getAndroidBridge()?.mediaPause?.(); } catch {}
+  }
+
+  static mediaTogglePlay(): void {
+    try { this.getAndroidBridge()?.mediaTogglePlay?.(); } catch {}
+  }
+
+  static mediaNext(): void {
+    try { this.getAndroidBridge()?.mediaNext?.(); } catch {}
+  }
+
+  static mediaPrev(): void {
+    try { this.getAndroidBridge()?.mediaPrev?.(); } catch {}
+  }
+
+  static mediaSeekTo(positionMs: number): void {
+    try { this.getAndroidBridge()?.mediaSeekTo?.(Math.max(0, Math.round(positionMs))); } catch {}
+  }
+
+  static mediaSetSpeed(speed: number): void {
+    try { this.getAndroidBridge()?.mediaSetSpeed?.(Math.max(0.5, Math.min(2.0, speed))); } catch {}
+  }
+
+  static mediaSetRepeatMode(mode: 'none' | 'ayah' | 'surah'): void {
+    try { this.getAndroidBridge()?.mediaSetRepeatMode?.(mode); } catch {}
+  }
+
+  static mediaSetAutoPlay(enabled: boolean): void {
+    try { this.getAndroidBridge()?.mediaSetAutoPlay?.(Boolean(enabled)); } catch {}
+  }
+
+  static mediaSetVolume(volume: number): void {
+    try { this.getAndroidBridge()?.mediaSetVolume?.(Math.max(0, Math.min(1, volume))); } catch {}
+  }
+
+  static mediaStop(): void {
+    try { this.getAndroidBridge()?.mediaStop?.(); } catch {}
+  }
+
+  static setBrowserMediaSession(options: BrowserMediaSessionOptions): void {
+    if (typeof window === 'undefined' || !('mediaSession' in navigator)) return;
+    const ms = navigator.mediaSession;
+    try {
+      ms.metadata = new MediaMetadata({
+        title: options.title,
+        artist: options.artist || 'Muslim Habibi',
+        album: options.album || 'Habibi Sanctuary',
+        artwork: [
+          { src: '/habibi-logo.png', sizes: '512x512', type: 'image/png' },
+          { src: '/habibi-logo.svg', sizes: '512x512', type: 'image/svg+xml' },
+        ],
+      });
+    } catch {}
+
+    try {
+      ms.setActionHandler('play', options.onPlay ? () => options.onPlay?.() : null);
+      ms.setActionHandler('pause', options.onPause ? () => options.onPause?.() : null);
+      ms.setActionHandler('stop', options.onStop ? () => options.onStop?.() : null);
+      ms.setActionHandler('previoustrack', options.onPreviousTrack ? () => options.onPreviousTrack?.() : null);
+      ms.setActionHandler('nexttrack', options.onNextTrack ? () => options.onNextTrack?.() : null);
+      ms.setActionHandler(
+        'seekto',
+        options.onSeekTo
+          ? (details) => {
+              if (typeof details.seekTime === 'number' && Number.isFinite(details.seekTime)) {
+                options.onSeekTo?.(details.seekTime);
+              }
+            }
+          : null
+      );
+      ms.setActionHandler(
+        'seekbackward',
+        options.onSeekBackward
+          ? (details) => options.onSeekBackward?.(details.seekOffset || 5)
+          : null
+      );
+      ms.setActionHandler(
+        'seekforward',
+        options.onSeekForward
+          ? (details) => options.onSeekForward?.(details.seekOffset || 5)
+          : null
+      );
+    } catch {}
+
+    if (options.playbackState) {
+      this.updateBrowserMediaPlaybackState(options.playbackState);
+    }
+    if (typeof options.duration === 'number' && Number.isFinite(options.duration) && options.duration > 0) {
+      this.updateBrowserMediaPosition(options.position || 0, options.duration, options.playbackRate || 1);
+    }
+  }
+
+  static updateBrowserMediaPlaybackState(state: 'playing' | 'paused' | 'none'): void {
+    if (typeof window === 'undefined' || !('mediaSession' in navigator)) return;
+    try {
+      navigator.mediaSession.playbackState = state;
+    } catch {}
+  }
+
+  static updateBrowserMediaPosition(positionSec: number, durationSec: number, playbackRate: number = 1): void {
+    if (typeof window === 'undefined' || !('mediaSession' in navigator)) return;
+    if (!('setPositionState' in navigator.mediaSession)) return;
+    if (!Number.isFinite(durationSec) || durationSec <= 0) return;
+    try {
+      navigator.mediaSession.setPositionState({
+        duration: durationSec,
+        playbackRate: Math.max(0.25, playbackRate || 1),
+        position: Math.max(0, Math.min(durationSec, positionSec || 0)),
+      });
+    } catch {}
+  }
+
+  static clearBrowserMediaSession(): void {
+    if (typeof window === 'undefined' || !('mediaSession' in navigator)) return;
+    const ms = navigator.mediaSession;
+    try {
+      ms.playbackState = 'none';
+      ms.metadata = null;
+      const actions: MediaSessionAction[] = [
+        'play',
+        'pause',
+        'stop',
+        'previoustrack',
+        'nexttrack',
+        'seekto',
+        'seekbackward',
+        'seekforward',
+      ];
+      actions.forEach((a) => {
+        try { ms.setActionHandler(a, null); } catch {}
+      });
+    } catch {}
   }
 
   /**

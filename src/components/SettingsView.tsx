@@ -16,9 +16,12 @@ import {
   resetPasswordWithEmail,
   resendVerificationEmail,
   mapFirebaseAuthError,
+  normalizeEmailInput,
+  isValidEmailAddress,
 } from '../lib/sanctuaryAuth';
 import { NativeAudioBridge } from '../services/nativeAudioService';
 import { motion, AnimatePresence } from 'motion/react';
+import ConfirmDialog from './ConfirmDialog.tsx';
 
 interface SettingsViewProps {
   theme: string;
@@ -32,6 +35,13 @@ interface SettingsViewProps {
 
 export default function SettingsView({ theme, setTheme, darkMode, setDarkMode, onLogout, language, setLanguage }: SettingsViewProps) {
   const navigate = useNavigate();
+  const [pendingConfirm, setPendingConfirm] = useState<{
+    title: string;
+    message: string;
+    confirmLabel: string;
+    variant: 'danger' | 'warning' | 'primary';
+    onConfirm: () => Promise<void> | void;
+  } | null>(null);
 
   // Typography & Font Style State
   const [fontStyle, setFontStyle] = useState<string>(() => {
@@ -232,31 +242,52 @@ export default function SettingsView({ theme, setTheme, darkMode, setDarkMode, o
     });
   };
 
-  const toggleOfflineMode = async () => {
+  const toggleOfflineMode = () => {
     if (!offlineMode) {
-      if (confirm('Enable Offline Sanctuary? This will download the entire Quran text and basic audio references (~50MB) for disconnected access.')) {
-        startSync();
-      }
+      setPendingConfirm({
+        title: 'Enable Offline Sanctuary',
+        message: 'Download the entire Quran text and basic audio references (~50MB) for disconnected access?',
+        confirmLabel: 'Enable Offline',
+        variant: 'primary',
+        onConfirm: async () => {
+          setPendingConfirm(null);
+          startSync();
+        }
+      });
     } else {
-      if (confirm('Disable Offline Mode and clear cache?')) {
-        await offlineService.clearCache();
-        setOfflineMode(false);
-        setCacheSize(null);
-        localStorage.removeItem('last-sync-time');
-        setLastSyncTime(null);
-      }
+      setPendingConfirm({
+        title: 'Disable Offline Mode',
+        message: 'Disable Offline Mode and clear cached Quran data?',
+        confirmLabel: 'Disable & Clear',
+        variant: 'warning',
+        onConfirm: async () => {
+          setPendingConfirm(null);
+          await offlineService.clearCache();
+          setOfflineMode(false);
+          setCacheSize(null);
+          localStorage.removeItem('last-sync-time');
+          setLastSyncTime(null);
+        }
+      });
     }
   };
 
-  const clearCacheManual = async () => {
-    if (confirm('Are you sure you want to clear the Quran data cache? You will need to re-download for offline access.')) {
-      await offlineService.clearCache();
-      const size = await offlineService.getCacheSize();
-      setCacheSize(size);
-      localStorage.removeItem('last-sync-time');
-      setLastSyncTime(null);
-      if (offlineMode) setOfflineMode(false);
-    }
+  const clearCacheManual = () => {
+    setPendingConfirm({
+      title: 'Clear Quran Cache',
+      message: 'Are you sure you want to clear the Quran data cache? You will need to re-download for offline access.',
+      confirmLabel: 'Clear Cache',
+      variant: 'danger',
+      onConfirm: async () => {
+        setPendingConfirm(null);
+        await offlineService.clearCache();
+        const size = await offlineService.getCacheSize();
+        setCacheSize(size);
+        localStorage.removeItem('last-sync-time');
+        setLastSyncTime(null);
+        if (offlineMode) setOfflineMode(false);
+      }
+    });
   };
 
   // Prayer Notifications & Reminders
@@ -284,15 +315,22 @@ export default function SettingsView({ theme, setTheme, darkMode, setDarkMode, o
     loadOfflineData();
   }, [offlineMode, syncProgress]);
 
-  const removeSura = async (metaKey: string) => {
+  const removeSura = (metaKey: string) => {
     const [num, reciter] = metaKey.split('_');
-    if (confirm(`Remove Sura ${num} from your offline cache?`)) {
-      await offlineService.removeDownloadedSurah(parseInt(num), reciter === 'default' ? undefined : parseInt(reciter));
-      const meta = await offlineService.getAllDownloadedSurahs();
-      setDownloadedSuras(meta);
-      const size = await offlineService.getCacheSize();
-      setCacheSize(size);
-    }
+    setPendingConfirm({
+      title: `Remove Sura ${num}`,
+      message: `Remove Sura ${num} from your offline cache?`,
+      confirmLabel: 'Remove',
+      variant: 'danger',
+      onConfirm: async () => {
+        setPendingConfirm(null);
+        await offlineService.removeDownloadedSurah(parseInt(num), reciter === 'default' ? undefined : parseInt(reciter));
+        const meta = await offlineService.getAllDownloadedSurahs();
+        setDownloadedSuras(meta);
+        const size = await offlineService.getCacheSize();
+        setCacheSize(size);
+      }
+    });
   };
 
   const [isRemindersExpanded, setIsRemindersExpanded] = useState(false);
@@ -408,6 +446,14 @@ export default function SettingsView({ theme, setTheme, darkMode, setDarkMode, o
   const [adhkarTestStatus, setAdhkarTestStatus] = useState<string | null>(null);
   const [googleAuthLoading, setGoogleAuthLoading] = useState(false);
   const [googleAuthFeedback, setGoogleAuthFeedback] = useState<{ type: 'success' | 'error'; message: string } | null>(null);
+  const [resetEmailTarget, setResetEmailTarget] = useState<string>(() => auth.currentUser?.email || '');
+
+  useEffect(() => {
+    const currentEmail = auth.currentUser?.email;
+    if (currentEmail && !resetEmailTarget) {
+      setResetEmailTarget(currentEmail);
+    }
+  }, [auth.currentUser?.email]);
 
   useEffect(() => {
     const syncAdhkarFromStorage = () => {
@@ -455,21 +501,28 @@ export default function SettingsView({ theme, setTheme, darkMode, setDarkMode, o
     }
   };
 
-  const handleSettingsPasswordReset = async () => {
-    const email = auth.currentUser?.email;
-    if (!email) return;
+  const handleSettingsPasswordReset = async (e?: React.FormEvent) => {
+    e?.preventDefault();
+    const targetEmail = normalizeEmailInput(resetEmailTarget || auth.currentUser?.email || '');
+    if (!targetEmail || !isValidEmailAddress(targetEmail)) {
+      setGoogleAuthFeedback({
+        type: 'error',
+        message: 'Please enter a valid email address (for example, name@domain.com).',
+      });
+      return;
+    }
     try {
       setGoogleAuthLoading(true);
       setGoogleAuthFeedback(null);
-      await resetPasswordWithEmail(email);
+      await resetPasswordWithEmail(targetEmail);
       setGoogleAuthFeedback({
         type: 'success',
-        message: `Password reset email sent to ${email}. Check your inbox or spam folder.`,
+        message: `Password reset link sent to ${targetEmail}. Check your Inbox, Promotions, or Spam folder.`,
       });
     } catch (err: any) {
       setGoogleAuthFeedback({
         type: 'error',
-        message: mapFirebaseAuthError(err),
+        message: mapFirebaseAuthError(err, 'reset'),
       });
     } finally {
       setGoogleAuthLoading(false);
@@ -507,7 +560,7 @@ export default function SettingsView({ theme, setTheme, darkMode, setDarkMode, o
     if (newVal) {
       const granted = await notificationService.requestPermission();
       if (!granted) {
-        alert('Please enable notifications in your browser settings to receive alerts.');
+        notificationService.notify('Browser Permission Needed', 'Please enable notifications in your browser settings to receive alerts.', 'system');
         return;
       }
       
@@ -1666,7 +1719,7 @@ export default function SettingsView({ theme, setTheme, darkMode, setDarkMode, o
                 </p>
               </div>
               <div className="flex flex-wrap items-center gap-2 shrink-0">
-                {isGoogleAccount ? (
+                {isGoogleAccount && (
                   <button
                     type="button"
                     onClick={handleSettingsGoogleSwitch}
@@ -1680,36 +1733,48 @@ export default function SettingsView({ theme, setTheme, darkMode, setDarkMode, o
                     )}
                     <span>Switch Google Account</span>
                   </button>
-                ) : (
-                  <>
-                    {needsEmailVerification && (
-                      <button
-                        type="button"
-                        onClick={handleSettingsResendVerification}
-                        disabled={googleAuthLoading}
-                        className="btn-3d btn-3d-aurora px-4 py-3 bg-emerald-600 hover:bg-emerald-500 text-white rounded-xl font-bold text-xs flex items-center justify-center gap-2 shadow-md transition-all cursor-pointer disabled:opacity-50 min-h-[44px]"
-                      >
-                        <CheckCircle2 size={14} />
-                        <span>Verify Email</span>
-                      </button>
-                    )}
-                    <button
-                      type="button"
-                      onClick={handleSettingsPasswordReset}
-                      disabled={googleAuthLoading || !userEmail}
-                      className="btn-3d px-5 py-3 bg-white/10 hover:bg-white/15 text-white border border-white/15 rounded-xl font-bold text-xs flex items-center justify-center gap-2 shadow-md transition-all cursor-pointer disabled:opacity-50 min-h-[44px]"
-                    >
-                      {googleAuthLoading ? (
-                        <RefreshCw size={14} className="animate-spin" />
-                      ) : (
-                        <Shield size={14} className="text-brand-primary shrink-0" />
-                      )}
-                      <span>Send Password Reset</span>
-                    </button>
-                  </>
+                )}
+                {needsEmailVerification && (
+                  <button
+                    type="button"
+                    onClick={handleSettingsResendVerification}
+                    disabled={googleAuthLoading}
+                    className="btn-3d btn-3d-aurora px-4 py-3 bg-emerald-600 hover:bg-emerald-500 text-white rounded-xl font-bold text-xs flex items-center justify-center gap-2 shadow-md transition-all cursor-pointer disabled:opacity-50 min-h-[44px]"
+                  >
+                    <CheckCircle2 size={14} />
+                    <span>Verify Email</span>
+                  </button>
                 )}
               </div>
             </div>
+
+            <form
+              onSubmit={handleSettingsPasswordReset}
+              className="flex flex-col sm:flex-row items-stretch sm:items-center gap-2.5 pt-2"
+            >
+              <input
+                type="email"
+                inputMode="email"
+                autoComplete="email"
+                value={resetEmailTarget}
+                onChange={(e) => setResetEmailTarget(e.target.value)}
+                placeholder="Enter any email address (e.g. name@domain.com)"
+                disabled={googleAuthLoading}
+                className="flex-1 min-h-[44px] bg-white/5 border border-white/15 rounded-xl px-4 py-2 text-xs sm:text-sm text-white placeholder-slate-400 focus:outline-none focus:border-brand-primary transition-colors"
+              />
+              <button
+                type="submit"
+                disabled={googleAuthLoading}
+                className="btn-3d px-5 py-3 bg-white/10 hover:bg-white/15 text-white border border-white/15 rounded-xl font-bold text-xs flex items-center justify-center gap-2 shadow-md transition-all cursor-pointer disabled:opacity-50 shrink-0 min-h-[44px]"
+              >
+                {googleAuthLoading ? (
+                  <RefreshCw size={14} className="animate-spin" />
+                ) : (
+                  <Shield size={14} className="text-brand-primary shrink-0" />
+                )}
+                <span>Send Password Reset Link</span>
+              </button>
+            </form>
             {googleAuthFeedback && (
               <div className={`text-xs font-semibold flex items-center gap-2 px-3.5 py-2.5 rounded-xl border ${
                 googleAuthFeedback.type === 'success'
@@ -1772,6 +1837,16 @@ export default function SettingsView({ theme, setTheme, darkMode, setDarkMode, o
         <div className="h-[1px] w-12 bg-brand-primary/20 mx-auto" />
         <p className="text-[10px] text-brand-primary/30 font-mono uppercase tracking-[0.4em]">Digital Sanctuary © 2026</p>
       </div>
+
+      <ConfirmDialog
+        isOpen={Boolean(pendingConfirm)}
+        title={pendingConfirm?.title || ''}
+        message={pendingConfirm?.message || ''}
+        confirmLabel={pendingConfirm?.confirmLabel || 'Confirm'}
+        variant={pendingConfirm?.variant || 'warning'}
+        onConfirm={() => pendingConfirm?.onConfirm()}
+        onCancel={() => setPendingConfirm(null)}
+      />
     </div>
   );
 }

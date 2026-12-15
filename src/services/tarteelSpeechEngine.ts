@@ -1,6 +1,6 @@
-// Advanced Arabic Orthography Normalizer & Speech Matcher for Quran Recitation
+// High-Speed Arabic Orthography Normalizer & Pre-Indexed Speech Matcher for Quran Recitation
 
-// Common Quranic Uthmani -> Standard Arabic (Web Speech ar-SA) orthographic equivalences
+// Common Quranic Uthmani -> Standard Arabic (ASR ar-SA) orthographic equivalences
 const UTHMANI_EQUIVALENCES: Record<string, string[]> = {
   'الرحمن': ['الرحمان'],
   'الرحمان': ['الرحمن'],
@@ -8,7 +8,7 @@ const UTHMANI_EQUIVALENCES: Record<string, string[]> = {
   'الصلاه': ['الصلوه'],
   'الزكوه': ['الزكاه'],
   'الزكاه': ['الزكوه'],
-  'الحيوه': ['الحياة', 'الحياه'],
+  'الحيوه': ['الحياه'],
   'الحياه': ['الحيوه'],
   'السموت': ['السماوات', 'السموات'],
   'السماوات': ['السموت', 'السموات'],
@@ -19,8 +19,9 @@ const UTHMANI_EQUIVALENCES: Record<string, string[]> = {
   'هذا': ['هاذا'],
   'هاذا': ['هذا'],
   'هذه': ['هاذه'],
-  'هولاء': ['هاولاء', 'هاؤلاء'],
-  'اوليك': ['اولائك'],
+  'هولاء': ['هاولاء'],
+  'اوليك': ['اولائك', 'اولئك'],
+  'اولئك': ['اوليك', 'اولائك'],
   'لكن': ['لاكن'],
   'اله': ['الاه'],
   'الاه': ['اله'],
@@ -36,6 +37,49 @@ const UTHMANI_EQUIVALENCES: Record<string, string[]> = {
   'ياايها': ['يايها'],
   'يابني': ['ياابني'],
   'ياقوم': ['يااقوم'],
+  'ابرهيم': ['ابراهيم', 'ابراهم'],
+  'ابراهيم': ['ابرهيم', 'ابراهم'],
+  'اسمعيل': ['اسماعيل'],
+  'اسماعيل': ['اسمعيل'],
+  'اسحق': ['اسحاق'],
+  'اسحاق': ['اسحق'],
+  'هرون': ['هارون'],
+  'هارون': ['هرون'],
+  'سليمن': ['سليمان'],
+  'سليمان': ['سليمن'],
+  'لقمن': ['لقمان'],
+  'لقمان': ['لقمن'],
+  'قرءان': ['قران'],
+  'قران': ['قرءان'],
+  'القرءان': ['القران'],
+  'القران': ['القرءان'],
+  'شيء': ['شي', 'شيا'],
+  'شي': ['شيء'],
+  'مومنون': ['مؤمنون'],
+  'مؤمنون': ['مومنون'],
+  'مومنين': ['مؤمنين'],
+  'مؤمنين': ['مومنين'],
+  'يومنون': ['يؤمنون'],
+  'يؤمنون': ['يومنون'],
+  'داود': ['داوود'],
+  'داوود': ['داود'],
+  'سبحن': ['سبحان'],
+  'سبحان': ['سبحن'],
+  'شيطن': ['شيطان'],
+  'شيطان': ['شيطن'],
+  'الشيطن': ['الشيطان'],
+  'الشيطان': ['الشيطن'],
+  'ايت': ['ايات'],
+  'ايات': ['ايت'],
+  'جنت': ['جنات'],
+  'جنات': ['جنت'],
+  'صلحت': ['صالحات'],
+  'صالحات': ['صلحت'],
+  'ظلمين': ['ظالمين'],
+  'ظالمين': ['ظلمين'],
+  'قيمه': ['قيامه'],
+  'القيامه': ['القيمه'],
+  'القيمه': ['القيامه'],
   'الم': ['الف لام ميم'],
   'يس': ['ياسين'],
   'طه': ['طاها'],
@@ -45,13 +89,20 @@ const UTHMANI_EQUIVALENCES: Record<string, string[]> = {
   'ص': ['صاد'],
 };
 
-/**
- * Strips all Quranic diacritics, harakat, tanween, tajweed markers,
- * waqf symbols, small letters, and normalizes various orthographic glyphs
- * (Alif variations, Ta Marbuta, Ya/Alif Maqsura).
- */
-export function normalizeArabicText(text: string): string {
-  if (!text) return '';
+const NORM_CACHE = new Map<string, string>();
+const VARIANT_CACHE = new Map<string, string[]>();
+const PREPARED_CACHE = new Map<string, PreparedWord>();
+const MAX_CACHE_SIZE = 2500;
+
+function setBounded<K, V>(map: Map<K, V>, key: K, val: V) {
+  if (map.size >= MAX_CACHE_SIZE) {
+    const firstKey = map.keys().next().value;
+    if (firstKey !== undefined) map.delete(firstKey);
+  }
+  map.set(key, val);
+}
+
+function normalizeBaseArabic(text: string): string {
   return text
     // Remove Quranic annotation signs & Stop Marks, Sajdah, Small high letters, and Tajweed symbols
     .replace(/[\u0610-\u061A\u06D6-\u06ED\u06DF\u06E0\u06E2\u06E3\u06E5\u06E6\u06E8\u06EA-\u06ED]/g, '')
@@ -76,25 +127,64 @@ export function normalizeArabicText(text: string): string {
 }
 
 /**
- * Consonant-leaning phonetic skeleton for tolerant comparison of Arabic words
- * (strips standalone hamza/dagger-alif spelling differences while preserving word structure).
+ * Strips all Quranic diacritics, harakat, tanween, tajweed markers,
+ * waqf symbols, small letters, and normalizes various orthographic glyphs
+ * (Alif variations, Ta Marbuta, Ya/Alif Maqsura). Memoized for O(1) repeated lookups.
+ */
+export function normalizeArabicText(text: string): string {
+  if (!text) return '';
+  const cached = NORM_CACHE.get(text);
+  if (cached !== undefined) return cached;
+  const result = normalizeBaseArabic(text);
+  setBounded(NORM_CACHE, text, result);
+  return result;
+}
+
+/**
+ * Consonant-leaning phonetic skeleton for tolerant comparison of Arabic words.
  */
 function toPhoneticSkeleton(normalizedWord: string): string {
   return normalizedWord
     .replace(/ء/g, '')
-    .replace(/(.)\1+/g, '$1'); // collapse accidental doubled letters from ASR
+    .replace(/(.)\1+/g, '$1');
+}
+
+/**
+ * Drops medial bare Alif in longer words (>= 5 chars) to bridge Uthmani vs Imla'i long-a spelling
+ * (e.g. سُبْحَٰنَ / سبحن vs سبحان, صَٰلِحَٰتِ / صلحت vs صالحات).
+ */
+function toMedialAlifDroppedSkeleton(normalizedWord: string): string {
+  if (normalizedWord.length < 4) return normalizedWord;
+  const first = normalizedWord[0];
+  const rest = normalizedWord.slice(1).replace(/ا/g, '');
+  return (first + rest).replace(/ء/g, '').replace(/(.)\1+/g, '$1');
 }
 
 /**
  * Returns accepted normalized orthographic variants for a Quranic word.
  */
 export function expandUthmaniVariants(word: string): string[] {
+  if (!word) return [];
+  const cached = VARIANT_CACHE.get(word);
+  if (cached) return cached;
+
   const norm = normalizeArabicText(word);
   if (!norm) return [];
   const variants = new Set<string>([norm]);
 
+  // Automatically expand Uthmani Dagger Alif (\u0670) -> full Alif ('ا') when present in raw word
+  if (word.includes('\u0670')) {
+    const withAlif = normalizeBaseArabic(word.replace(/\u0670/g, 'ا'));
+    if (withAlif) variants.add(withAlif);
+    // Also handle و + dagger alif (صلوة -> صلاة -> الصلاه)
+    const wawAsAlif = normalizeBaseArabic(word.replace(/و\u0670/g, 'ا').replace(/\u0670/g, 'ا'));
+    if (wawAsAlif) variants.add(wawAsAlif);
+  }
+
   const direct = UTHMANI_EQUIVALENCES[norm];
-  if (direct) direct.forEach((v) => variants.add(v));
+  if (direct) {
+    for (let i = 0; i < direct.length; i++) variants.add(direct[i]);
+  }
 
   // Handle "و" / "ف" / "ب" / "ل" / "ك" prefix followed by a word in UTHMANI_EQUIVALENCES
   const prefixMatch = norm.match(/^([وفبلك])(.{3,})$/);
@@ -102,40 +192,102 @@ export function expandUthmaniVariants(word: string): string[] {
     const [, pfx, stem] = prefixMatch;
     const stemEquiv = UTHMANI_EQUIVALENCES[stem];
     if (stemEquiv) {
-      stemEquiv.forEach((v) => variants.add(pfx + v));
+      for (let i = 0; i < stemEquiv.length; i++) variants.add(pfx + stemEquiv[i]);
     }
   }
 
-  // Handle Uthmani "يا" + "ايها" / "ال" / standalone hamza
+  // Handle standalone hamza variants
   if (norm.includes('ء')) {
     variants.add(norm.replace(/ء/g, ''));
     variants.add(norm.replace(/ء/g, 'ا'));
   }
 
-  return Array.from(variants);
+  const result = Array.from(variants);
+  setBounded(VARIANT_CACHE, word, result);
+  return result;
 }
 
+// Reusable 1D DP buffer to eliminate array allocations on hot paths
+let dpRow = new Int32Array(128);
+
 /**
- * Computes Levenshtein Distance for fuzzy Arabic word matching
+ * Computes Levenshtein Distance using a single rolling 1D buffer (zero per-call 2D allocations).
  */
 export function levenshteinDistance(a: string, b: string): number {
   const m = a.length;
   const n = b.length;
-  const dp: number[][] = Array.from({ length: m + 1 }, () => Array(n + 1).fill(0));
+  if (m === 0) return n;
+  if (n === 0) return m;
+  if (a === b) return 0;
 
-  for (let i = 0; i <= m; i++) dp[i][0] = i;
-  for (let j = 0; j <= n; j++) dp[0][j] = j;
+  // Keep shorter string as columns so buffer stays tiny
+  if (m < n) {
+    return levenshteinDistance(b, a);
+  }
+
+  if (dpRow.length <= n) {
+    dpRow = new Int32Array(n + 32);
+  }
+
+  for (let j = 0; j <= n; j++) dpRow[j] = j;
 
   for (let i = 1; i <= m; i++) {
+    let prevDiag = dpRow[0];
+    dpRow[0] = i;
+    const ai = a.charCodeAt(i - 1);
     for (let j = 1; j <= n; j++) {
-      if (a[i - 1] === b[j - 1]) {
-        dp[i][j] = dp[i - 1][j - 1];
+      const temp = dpRow[j];
+      if (ai === b.charCodeAt(j - 1)) {
+        dpRow[j] = prevDiag;
       } else {
-        dp[i][j] = 1 + Math.min(dp[i - 1][j], dp[i][j - 1], dp[i - 1][j - 1]);
+        const del = dpRow[j];
+        const ins = dpRow[j - 1];
+        const sub = prevDiag;
+        dpRow[j] = 1 + (del < ins ? (del < sub ? del : sub) : (ins < sub ? ins : sub));
       }
+      prevDiag = temp;
     }
   }
-  return dp[m][n];
+  return dpRow[n];
+}
+
+export interface PreparedWord {
+  raw: string;
+  normalized: string;
+  variants: string[];
+  variantSet: Set<string>;
+  skeleton: string;
+  alifDroppedSkeleton: string;
+  stem: string;
+}
+
+const stripSinglePrefix = (w: string) => w.replace(/^(و|ف|ب|ل|ك)(?=.{3,})/, '');
+
+/**
+ * Pre-indexes an expected Mushaf word once at page-load time for microsecond live matching.
+ */
+export function prepareWordMatcher(arabicWord: string): PreparedWord {
+  const cached = PREPARED_CACHE.get(arabicWord);
+  if (cached) return cached;
+
+  const normalized = normalizeArabicText(arabicWord);
+  const variants = expandUthmaniVariants(arabicWord);
+  const variantSet = new Set(variants);
+  const skeleton = toPhoneticSkeleton(normalized);
+  const alifDroppedSkeleton = toMedialAlifDroppedSkeleton(normalized);
+  const stem = stripSinglePrefix(normalized);
+
+  const prepared: PreparedWord = {
+    raw: arabicWord,
+    normalized,
+    variants,
+    variantSet,
+    skeleton,
+    alifDroppedSkeleton,
+    stem
+  };
+  setBounded(PREPARED_CACHE, arabicWord, prepared);
+  return prepared;
 }
 
 /**
@@ -147,18 +299,18 @@ export function calculateArabicSimilarity(s1: string, s2: string): number {
   if (!n1 || !n2) return 0;
   if (n1 === n2) return 1.0;
 
-  const variants1 = expandUthmaniVariants(n1);
-  const variants2 = expandUthmaniVariants(n2);
-  for (const v1 of variants1) {
-    for (const v2 of variants2) {
-      if (v1 === v2) return 1.0;
-    }
+  const p1 = prepareWordMatcher(s1);
+  const p2 = prepareWordMatcher(s2);
+  for (let i = 0; i < p2.variants.length; i++) {
+    if (p1.variantSet.has(p2.variants[i])) return 1.0;
   }
 
   let bestSim = 0;
-  for (const v1 of variants1) {
-    for (const v2 of variants2) {
-      const maxLen = Math.max(v1.length, v2.length);
+  for (let i = 0; i < p1.variants.length; i++) {
+    const v1 = p1.variants[i];
+    for (let j = 0; j < p2.variants.length; j++) {
+      const v2 = p2.variants[j];
+      const maxLen = v1.length > v2.length ? v1.length : v2.length;
       if (maxLen === 0) continue;
       const dist = levenshteinDistance(v1, v2);
       const levSim = 1 - dist / maxLen;
@@ -167,7 +319,7 @@ export function calculateArabicSimilarity(s1: string, s2: string): number {
       const sk1 = toPhoneticSkeleton(v1);
       const sk2 = toPhoneticSkeleton(v2);
       if (sk1 && sk2) {
-        const skMax = Math.max(sk1.length, sk2.length);
+        const skMax = sk1.length > sk2.length ? sk1.length : sk2.length;
         const skSim = 1 - levenshteinDistance(sk1, sk2) / skMax;
         if (skSim > bestSim) bestSim = skSim;
       }
@@ -183,58 +335,83 @@ export interface WordMatchOptions {
 }
 
 /**
- * Checks if a spoken token matches an expected Quranic word with Arabic ASR tolerance
+ * Ultra-fast pre-indexed Arabic word match using O(1) hash/skeleton/stem checks before fuzzy fallback.
  */
-export function isWordMatch(expected: string, spoken: string, options?: WordMatchOptions): boolean {
-  const normExp = normalizeArabicText(expected);
-  const normSpk = normalizeArabicText(spoken);
+export function isPreparedWordMatch(
+  exp: PreparedWord,
+  spokenNorm: string,
+  strict = false
+): boolean {
+  const normExp = exp.normalized;
+  if (!normExp || !spokenNorm) return false;
 
-  if (!normExp || !normSpk) return false;
-  if (normExp === normSpk) return true;
+  // 1. O(1) Exact & Variant Set lookup
+  if (normExp === spokenNorm || exp.variantSet.has(spokenNorm)) return true;
 
-  const expVariants = expandUthmaniVariants(normExp);
-  const spkVariants = expandUthmaniVariants(normSpk);
+  const spkVariants = expandUthmaniVariants(spokenNorm);
+  for (let i = 0; i < spkVariants.length; i++) {
+    if (exp.variantSet.has(spkVariants[i])) return true;
+  }
 
-  for (const ev of expVariants) {
-    for (const sv of spkVariants) {
-      if (ev === sv) return true;
+  // 2. O(1) Phonetic skeleton match (hamza/doubled letters)
+  const skSpk = toPhoneticSkeleton(spokenNorm);
+  if (exp.skeleton && exp.skeleton === skSpk) return true;
+
+  // 3. O(1) Dagger-Alif / Medial-Alif bridge for >= 4 char words (سبحن <-> سبحان, جنت <-> جنات)
+  if (normExp.length >= 4 && spokenNorm.length >= 4) {
+    const alifDroppedSpk = toMedialAlifDroppedSkeleton(spokenNorm);
+    if (exp.alifDroppedSkeleton && exp.alifDroppedSkeleton === alifDroppedSpk) {
+      return true;
     }
   }
 
-  // Exact phonetic skeleton match (handles Uthmani hamza/alif quirks like السما/السماء)
-  const skExp = toPhoneticSkeleton(normExp);
-  const skSpk = toPhoneticSkeleton(normSpk);
-  if (skExp && skExp === skSpk) return true;
-
   // Short words (1-2 chars like و، في، من، عن، قد، قل، هم، ما، لا): require exact or variant match only
-  // Prevents false matches like "من" == "عن" or "في" == "لي".
-  if (normExp.length <= 2 || normSpk.length <= 2) {
+  if (normExp.length <= 2 || spokenNorm.length <= 2) {
     return false;
   }
 
-  // Handle single conjunction/preposition prefix discrepancy only when remaining stem is >= 3 chars
-  const stripSinglePrefix = (w: string) => w.replace(/^(و|ف|ب|ل|ك)(?=.{3,})/, '');
-  const expStem = stripSinglePrefix(normExp);
-  const spkStem = stripSinglePrefix(normSpk);
-  if (expStem.length >= 3 && spkStem.length >= 3 && expStem === spkStem) {
+  // 4. Single conjunction/preposition prefix tolerance when remaining stem >= 3 chars
+  const spkStem = stripSinglePrefix(spokenNorm);
+  if (exp.stem.length >= 3 && spkStem.length >= 3 && exp.stem === spkStem) {
     return true;
   }
 
-  const sim = calculateArabicSimilarity(normExp, normSpk);
-  if (options?.strict) {
-    if (normExp.length >= 5 && sim >= 0.78) return true;
-    return sim >= 0.85;
+  // 5. Length-difference fast rejection before Levenshtein
+  const lenDiff = Math.abs(normExp.length - spokenNorm.length);
+  const maxAllowedDiff = strict
+    ? Math.max(1, Math.floor(normExp.length * 0.25))
+    : Math.max(2, Math.floor(normExp.length * 0.38));
+  if (lenDiff > maxAllowedDiff) {
+    return false;
   }
 
-  // Standard live recitation tolerance
+  // 6. Fast 1D Levenshtein similarity across primary & variants
+  const spkPrepared = prepareWordMatcher(spokenNorm);
+  let bestSim = 0;
+  for (let i = 0; i < exp.variants.length; i++) {
+    const v1 = exp.variants[i];
+    for (let j = 0; j < spkPrepared.variants.length; j++) {
+      const v2 = spkPrepared.variants[j];
+      const maxLen = v1.length > v2.length ? v1.length : v2.length;
+      if (maxLen === 0) continue;
+      const dist = levenshteinDistance(v1, v2);
+      const sim = 1 - dist / maxLen;
+      if (sim > bestSim) bestSim = sim;
+      if (bestSim >= 0.85) return true;
+    }
+  }
+
+  if (strict) {
+    return normExp.length >= 5 ? bestSim >= 0.78 : bestSim >= 0.85;
+  }
+
   if (normExp.length === 3) {
-    // For 3-letter words (e.g. قال، كان، خلق، ربك) avoid false matches between different roots
-    return sim >= 0.75 || (skExp.length === 3 && levenshteinDistance(skExp, skSpk) === 0);
+    return bestSim >= 0.75 || (exp.skeleton.length === 3 && levenshteinDistance(exp.skeleton, skSpk) === 0);
   }
 
-  if (sim >= 0.68) return true;
+  if (bestSim >= 0.68) return true;
 
-  const dist = levenshteinDistance(normExp, normSpk);
+  const dist = levenshteinDistance(normExp, spokenNorm);
   if (normExp.length >= 6 && dist <= 2) return true;
   if (normExp.length >= 4 && dist <= 1) return true;
 
@@ -242,24 +419,35 @@ export function isWordMatch(expected: string, spoken: string, options?: WordMatc
 }
 
 /**
+ * Checks if a spoken token matches an expected Quranic word with Arabic ASR tolerance.
+ */
+export function isWordMatch(expected: string, spoken: string, options?: WordMatchOptions): boolean {
+  const normSpk = normalizeArabicText(spoken);
+  if (!normSpk) return false;
+  const prepared = prepareWordMatcher(expected);
+  return isPreparedWordMatch(prepared, normSpk, Boolean(options?.strict));
+}
+
+const OPENING_DEVOTIONAL_WORDS = new Set([
+  'اعوذ',
+  'بالله',
+  'من',
+  'الشيطان',
+  'الرجيم',
+  'بسم',
+  'الله',
+  'الرحمن',
+  'الرحمان',
+  'الرحيم',
+]);
+
+/**
  * Checks whether spoken tokens represent a standard Isti'adha or Basmala opening
  * so reciters starting a page with "A'udhu billah" or "Bismillah" aren't penalized on Ayah 1.
  */
 export function isOpeningDevotionalWord(token: string): boolean {
   const norm = normalizeArabicText(token);
-  const openingWords = new Set([
-    'اعوذ',
-    'بالله',
-    'من',
-    'الشيطان',
-    'الرجيم',
-    'بسم',
-    'الله',
-    'الرحمن',
-    'الرحمان',
-    'الرحيم',
-  ]);
-  return openingWords.has(norm);
+  return OPENING_DEVOTIONAL_WORDS.has(norm);
 }
 
 /**
@@ -276,7 +464,6 @@ export function diagnoseTajweedDiscrepancy(expected: string, spoken: string): { 
     };
   }
 
-  // Throat letters (Halq): 'Ayn, Haa, Ghayn, Khaa
   if (/[عحغخ]/.test(exp) && !/[عحغخ]/.test(spk)) {
     return {
       reason: 'Throat Articulation (Makhraj Al-Halq)',
@@ -284,7 +471,6 @@ export function diagnoseTajweedDiscrepancy(expected: string, spoken: string): { 
     };
   }
 
-  // Heavy vs Light (Tafkheem / Tarqeeq): Saad, Daad, Taa, Dhaa, Qaf
   if (/[صضطظق]/.test(exp) && !/[صضطظق]/.test(spk)) {
     return {
       reason: 'Heavy Letter Resonance (Tafkheem)',
@@ -292,7 +478,6 @@ export function diagnoseTajweedDiscrepancy(expected: string, spoken: string): { 
     };
   }
 
-  // Qalqalah Letters: Qaf, Taa, Baa, Jeem, Daal (قطب جد)
   if (/[قطبجد]/.test(exp)) {
     return {
       reason: 'Qalqalah & Letter Clarity',
@@ -300,7 +485,6 @@ export function diagnoseTajweedDiscrepancy(expected: string, spoken: string): { 
     };
   }
 
-  // Nasalization (Ghunnah): Noon / Meem
   if (/[نم]/.test(exp)) {
     return {
       reason: 'Nasalization (Ghunnah Timing)',

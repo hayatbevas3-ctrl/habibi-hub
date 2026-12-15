@@ -4,6 +4,7 @@ import { motion, AnimatePresence } from 'motion/react';
 import { auth } from '../lib/sanctuaryAuth.ts';
 import { db, doc, updateDoc, serverTimestamp, getDoc } from '../lib/sanctuaryStore.ts';
 import { handleFirestoreError, OperationType } from '../lib/utils';
+import { getUserScopedItem, removeUserScopedItem } from '../lib/userStorage.ts';
 import { 
   Sparkles, 
   Check, 
@@ -156,6 +157,7 @@ export default function PremiumView({
   const [showCancelModal, setShowCancelModal] = useState<boolean>(false);
 
   const audioRef = useRef<HTMLAudioElement | null>(null);
+  const usingNativeSoundServiceRef = useRef<boolean>(false);
 
   useEffect(() => {
     const nextTab = (location.state as any)?.tab;
@@ -237,6 +239,13 @@ export default function PremiumView({
     if (activeSoundId === track.id && isPlayingSound) {
       if (audioRef.current) {
         audioRef.current.pause();
+        audioRef.current.src = '';
+        audioRef.current = null;
+        NativeAudioBridge.clearBrowserMediaSession();
+      }
+      if (usingNativeSoundServiceRef.current) {
+        usingNativeSoundServiceRef.current = false;
+        NativeAudioBridge.mediaStop();
       }
       NativeAudioBridge.stopUrlNative();
       DuaAudioService.stopAmbient();
@@ -244,7 +253,13 @@ export default function PremiumView({
     } else {
       if (audioRef.current) {
         audioRef.current.pause();
+        audioRef.current.src = '';
         audioRef.current = null;
+        NativeAudioBridge.clearBrowserMediaSession();
+      }
+      if (usingNativeSoundServiceRef.current) {
+        usingNativeSoundServiceRef.current = false;
+        NativeAudioBridge.mediaStop();
       }
       NativeAudioBridge.stopUrlNative();
       DuaAudioService.stopAmbient();
@@ -253,10 +268,36 @@ export default function PremiumView({
         DuaAudioService.playAmbient(track.id, soundVolume);
       };
 
+      if (NativeAudioBridge.hasBackgroundMediaService()) {
+        const startedService = NativeAudioBridge.playMediaSingleNative({
+          url: track.audioUrl,
+          title: track.name,
+          subtitle: track.tag || 'Sanctuary Soundscape',
+          volume: soundVolume,
+          loop: true,
+          sessionId: `soundscape_${track.id}`,
+          route: '/#/premium',
+        });
+        if (startedService) {
+          usingNativeSoundServiceRef.current = true;
+          setActiveSoundId(track.id);
+          setIsPlayingSound(true);
+          return;
+        }
+      }
+
       const audio = new Audio(track.audioUrl);
       audio.setAttribute('playsinline', 'true');
       audio.loop = true;
       audio.volume = soundVolume;
+      audio.onplay = () => {
+        setIsPlayingSound(true);
+        NativeAudioBridge.updateBrowserMediaPlaybackState('playing');
+      };
+      audio.onpause = () => {
+        setIsPlayingSound(false);
+        NativeAudioBridge.updateBrowserMediaPlaybackState('paused');
+      };
       audio.onerror = () => {
         if (NativeAudioBridge.isAndroidNative()) {
           const started = NativeAudioBridge.playUrlNative(track.audioUrl, {
@@ -268,6 +309,25 @@ export default function PremiumView({
         }
         synthFallback();
       };
+      NativeAudioBridge.setBrowserMediaSession({
+        title: track.name,
+        artist: track.tag || 'Sanctuary Soundscape',
+        album: 'Muslim Habibi • Sanctuary Soundscapes',
+        playbackState: 'playing',
+        onPlay: () => {
+          audio.play().catch(() => {});
+        },
+        onPause: () => {
+          audio.pause();
+        },
+        onStop: () => {
+          audio.pause();
+          audio.src = '';
+          audioRef.current = null;
+          setIsPlayingSound(false);
+          NativeAudioBridge.clearBrowserMediaSession();
+        },
+      });
       audio.play().catch(e => {
         console.warn("Soundscape HTMLAudio fallback triggered:", e);
         if (NativeAudioBridge.isAndroidNative()) {
@@ -287,8 +347,26 @@ export default function PremiumView({
   };
 
   useEffect(() => {
+    const unsub = NativeAudioBridge.onAndroidMediaState((state) => {
+      if (!usingNativeSoundServiceRef.current) return;
+      if (state.event === 'stopped' || !state.active || !state.sessionId?.startsWith('soundscape_')) {
+        usingNativeSoundServiceRef.current = false;
+        setIsPlayingSound(false);
+        return;
+      }
+      const soundId = state.sessionId.replace('soundscape_', '');
+      setActiveSoundId(soundId);
+      setIsPlayingSound(Boolean(state.isPlaying));
+    });
+    return () => unsub();
+  }, []);
+
+  useEffect(() => {
     if (audioRef.current) {
       audioRef.current.volume = soundVolume;
+    }
+    if (usingNativeSoundServiceRef.current) {
+      NativeAudioBridge.mediaSetVolume(soundVolume);
     }
     NativeAudioBridge.setNativeUrlVolume(soundVolume);
     if (DuaAudioService.isAmbientPlaying()) {
@@ -301,6 +379,11 @@ export default function PremiumView({
       if (audioRef.current) {
         audioRef.current.pause();
         audioRef.current = null;
+        NativeAudioBridge.clearBrowserMediaSession();
+      }
+      if (usingNativeSoundServiceRef.current) {
+        usingNativeSoundServiceRef.current = false;
+        NativeAudioBridge.mediaStop();
       }
       NativeAudioBridge.stopUrlNative();
       DuaAudioService.stopAmbient();
@@ -322,13 +405,14 @@ export default function PremiumView({
         });
       }
 
-      // Update local storage
-      localStorage.removeItem('sanctuary_is_premium');
-      localStorage.removeItem('sanctuary_premium_tier');
-      localStorage.removeItem('sanctuary_premium_expires_at');
-      localStorage.removeItem('sanctuary_premium_started_at');
-      localStorage.removeItem('sanctuary_paid_amount');
-      localStorage.removeItem('sanctuary_confirmed_payment_sync');
+      const targetUid = auth.currentUser?.uid || user?.uid;
+      removeUserScopedItem('sanctuary_is_premium', targetUid);
+      removeUserScopedItem('sanctuary_premium_uid', targetUid);
+      removeUserScopedItem('sanctuary_premium_tier', targetUid);
+      removeUserScopedItem('sanctuary_premium_expires_at', targetUid);
+      removeUserScopedItem('sanctuary_premium_started_at', targetUid);
+      removeUserScopedItem('sanctuary_paid_amount', targetUid);
+      removeUserScopedItem('sanctuary_confirmed_payment_sync', targetUid);
 
       setIsSubscribed(false);
       setCurrentTier('free');
@@ -361,7 +445,7 @@ export default function PremiumView({
   const getExpirationDisplay = () => {
     if (!isSubscribed) return 'Subscription Expired — Plan Locked';
     if (String(currentTier).toLowerCase().includes('lifetime')) return 'Lifetime Access (Never expires)';
-    const exp = user?.premiumExpiresAt || localStorage.getItem('sanctuary_premium_expires_at');
+    const exp = user?.premiumExpiresAt || getUserScopedItem('sanctuary_premium_expires_at', user);
     if (exp) {
       const diff = new Date(exp).getTime() - Date.now();
       if (diff <= 0) return 'Subscription Expired — Plan Locked';
@@ -370,7 +454,7 @@ export default function PremiumView({
     }
     if (activatedAtDate) {
       const lowerTier = String(currentTier).toLowerCase();
-      const isVipUser = isVipPlanTier(currentTier, user?.paidAmount ?? localStorage.getItem('sanctuary_paid_amount'));
+      const isVipUser = isVipPlanTier(currentTier, user?.paidAmount ?? getUserScopedItem('sanctuary_paid_amount', user));
       const planDays = isVipUser || (!lowerTier.includes('standard') && !lowerTier.includes('monthly') && (lowerTier.includes('annual') || lowerTier.includes('yearly') || lowerTier.includes('365'))) ? 365 : 30;
       const expiryDate = new Date(activatedAtDate.getTime() + planDays * 24 * 60 * 60 * 1000);
       const diff = expiryDate.getTime() - Date.now();
@@ -378,7 +462,7 @@ export default function PremiumView({
       const days = Math.ceil(diff / (1000 * 60 * 60 * 24));
       return `${Math.min(planDays, Math.max(1, days))} Days Remaining (Expires ${expiryDate.toLocaleDateString(undefined, { year: 'numeric', month: 'long', day: 'numeric' })})`;
     }
-    return isVipPlanTier(currentTier, user?.paidAmount ?? localStorage.getItem('sanctuary_paid_amount'))
+    return isVipPlanTier(currentTier, user?.paidAmount ?? getUserScopedItem('sanctuary_paid_amount', user))
       ? '365 Days Remaining (Active VIP Access)'
       : '30 Days Remaining (Active Standard Access)';
   };
@@ -737,7 +821,7 @@ export default function PremiumView({
                   <div>
                     <div className="flex items-center gap-2">
                       <span className="text-amber-300 font-black text-[10px] uppercase tracking-wider">
-                        {isVipPlanTier(currentTier, user?.paidAmount ?? localStorage.getItem('sanctuary_paid_amount'))
+                        {isVipPlanTier(currentTier, user?.paidAmount ?? getUserScopedItem('sanctuary_paid_amount', user))
                           ? 'VIP ALL-ACCESS ($21.00 USD)'
                           : 'STANDARD PASS ($3.00 USD)'}
                       </span>
@@ -746,7 +830,7 @@ export default function PremiumView({
                       </span>
                     </div>
                     <p className="text-sm font-black text-white mt-1">
-                      {isVipPlanTier(currentTier, user?.paidAmount ?? localStorage.getItem('sanctuary_paid_amount'))
+                      {isVipPlanTier(currentTier, user?.paidAmount ?? getUserScopedItem('sanctuary_paid_amount', user))
                         ? 'VIP All-Access Sanctuary Pass (365 Days)'
                         : 'Standard Sanctuary Pass (30 Days)'}
                     </p>
@@ -960,7 +1044,7 @@ export default function PremiumView({
               <div className="space-y-2">
                 {isSubscribed &&
                   currentTier !== 'standard_weekly' &&
-                  !isVipPlanTier(currentTier, user?.paidAmount ?? localStorage.getItem('sanctuary_paid_amount')) && (
+                  !isVipPlanTier(currentTier, user?.paidAmount ?? getUserScopedItem('sanctuary_paid_amount', user)) && (
                   <div className="w-full py-2 rounded-xl bg-emerald-500/15 border border-emerald-400/30 text-emerald-300 font-black text-[10px] uppercase tracking-widest text-center">
                     Current Plan • Standard {standardPriceLabel} (30 Days)
                   </div>
@@ -1045,7 +1129,7 @@ export default function PremiumView({
               </div>
 
               <div className="space-y-2">
-                {isSubscribed && isVipPlanTier(currentTier, user?.paidAmount ?? localStorage.getItem('sanctuary_paid_amount')) && (
+                {isSubscribed && isVipPlanTier(currentTier, user?.paidAmount ?? getUserScopedItem('sanctuary_paid_amount', user)) && (
                   <div className="w-full py-2 rounded-xl bg-amber-400/20 border border-amber-400/40 text-amber-300 font-black text-[10px] uppercase tracking-widest text-center">
                     Current Plan • VIP $21.00 (365 Days)
                   </div>
@@ -1064,10 +1148,10 @@ export default function PremiumView({
                   <ExternalLink size={15} />
                   <span>
                     {usePlayBilling
-                      ? isSubscribed && isVipPlanTier(currentTier, user?.paidAmount ?? localStorage.getItem('sanctuary_paid_amount'))
+                      ? isSubscribed && isVipPlanTier(currentTier, user?.paidAmount ?? getUserScopedItem('sanctuary_paid_amount', user))
                         ? `Renew ${vipPriceLabel} VIP via Google Play`
                         : `Subscribe ${vipPriceLabel} via Google Play`
-                      : isSubscribed && isVipPlanTier(currentTier, user?.paidAmount ?? localStorage.getItem('sanctuary_paid_amount'))
+                      : isSubscribed && isVipPlanTier(currentTier, user?.paidAmount ?? getUserScopedItem('sanctuary_paid_amount', user))
                       ? 'Renew $21.00 VIP via PayTrust'
                       : 'Pay $21.00 via PayTrust'}
                   </span>
@@ -1085,7 +1169,7 @@ export default function PremiumView({
                   >
                     <ExternalLink size={13} />
                     <span>
-                      {isSubscribed && isVipPlanTier(currentTier, user?.paidAmount ?? localStorage.getItem('sanctuary_paid_amount'))
+                      {isSubscribed && isVipPlanTier(currentTier, user?.paidAmount ?? getUserScopedItem('sanctuary_paid_amount', user))
                         ? 'Renew $21.00 VIP via PayTrust'
                         : 'Pay $21.00 via PayTrust'}
                     </span>

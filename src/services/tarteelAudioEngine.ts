@@ -1,6 +1,7 @@
 // Web Audio API Synthesizer for instant haptic & melodic recitation feedback
 class TarteelAudioSynthesizer {
   private ctx: AudioContext | null = null;
+  private lastCorrectAt = 0;
 
   private getContext(): AudioContext | null {
     if (typeof window === 'undefined') return null;
@@ -16,6 +17,10 @@ class TarteelAudioSynthesizer {
     return this.ctx;
   }
 
+  warmUp() {
+    this.getContext();
+  }
+
   playTone(type: 'correct' | 'mistake' | 'advance' | 'detected' | 'complete') {
     try {
       const ctx = this.getContext();
@@ -23,6 +28,9 @@ class TarteelAudioSynthesizer {
       const now = ctx.currentTime;
 
       if (type === 'correct') {
+        const ms = performance.now();
+        if (ms - this.lastCorrectAt < 70) return;
+        this.lastCorrectAt = ms;
         // High harmonic gentle harp ping (523Hz -> 659Hz)
         const osc = ctx.createOscillator();
         const gain = ctx.createGain();

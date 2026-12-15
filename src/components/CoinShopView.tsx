@@ -39,6 +39,11 @@ import {
   purchasePlayCoins,
   claimPlayCoinCredit,
 } from '../services/googlePlayBillingService';
+import {
+  getUserScopedItem,
+  resolveStorageUid,
+  setUserScopedItem,
+} from '../lib/userStorage.ts';
 
 interface CoinShopViewProps {
   currentUser?: any;
@@ -170,31 +175,32 @@ export default function CoinShopView({
 }: CoinShopViewProps) {
   const navigate = useNavigate();
   const [activeTab, setActiveTab] = useState<'catalog' | 'exchange' | 'bundles' | 'ledger'>('catalog');
-  const [coinsBalance, setCoinsBalance] = useState<number>(() => getStoredCoins());
+  const activeUid = resolveStorageUid(currentUser || auth.currentUser);
+  const [coinsBalance, setCoinsBalance] = useState<number>(() => getStoredCoins(currentUser || auth.currentUser));
   const [localHasanat, setLocalHasanat] = useState<number>(() =>
-    currentHasanat > 0 ? currentHasanat : getStoredHasanat()
+    currentHasanat > 0 ? currentHasanat : getStoredHasanat(currentUser || auth.currentUser)
   );
   const [unlockedIds, setUnlockedIds] = useState<string[]>(() => {
     try {
-      const raw = localStorage.getItem(UNLOCKED_ITEMS_KEY);
+      const raw = getUserScopedItem(UNLOCKED_ITEMS_KEY, currentUser || auth.currentUser);
       return raw ? JSON.parse(raw) : [];
     } catch {
       return [];
     }
   });
   const [equippedTitle, setEquippedTitle] = useState<string>(
-    () => localStorage.getItem(EQUIPPED_TITLE_KEY) || ''
+    () => getUserScopedItem(EQUIPPED_TITLE_KEY, currentUser || auth.currentUser) || ''
   );
   const [ledger, setLedger] = useState<LedgerEntry[]>(() => {
     try {
-      const raw = localStorage.getItem(SHOP_LEDGER_KEY);
+      const raw = getUserScopedItem(SHOP_LEDGER_KEY, currentUser || auth.currentUser);
       return raw ? JSON.parse(raw) : [];
     } catch {
       return [];
     }
   });
   const [dailyClaimedToday, setDailyClaimedToday] = useState<boolean>(() => {
-    const last = localStorage.getItem(DAILY_GIFT_KEY);
+    const last = getUserScopedItem(DAILY_GIFT_KEY, currentUser || auth.currentUser);
     return last === new Date().toISOString().slice(0, 10);
   });
   const [firdausCampaigns, setFirdausCampaigns] = useState<FirdausCharityCampaign[]>([]);
@@ -204,6 +210,26 @@ export default function CoinShopView({
   const [notice, setNotice] = useState<{ text: string; tone: 'ok' | 'err' } | null>(null);
   const usePlayBilling = shouldUseGooglePlayBilling();
   const [playPrices, setPlayPrices] = useState<Record<string, PlayProductInfo>>({});
+
+  useEffect(() => {
+    const targetUser = currentUser || auth.currentUser;
+    setCoinsBalance(getStoredCoins(targetUser));
+    setLocalHasanat(currentHasanat > 0 ? currentHasanat : getStoredHasanat(targetUser));
+    try {
+      const rawU = getUserScopedItem(UNLOCKED_ITEMS_KEY, targetUser);
+      setUnlockedIds(rawU ? JSON.parse(rawU) : []);
+    } catch {
+      setUnlockedIds([]);
+    }
+    setEquippedTitle(getUserScopedItem(EQUIPPED_TITLE_KEY, targetUser) || '');
+    try {
+      const rawL = getUserScopedItem(SHOP_LEDGER_KEY, targetUser);
+      setLedger(rawL ? JSON.parse(rawL) : []);
+    } catch {
+      setLedger([]);
+    }
+    setDailyClaimedToday(getUserScopedItem(DAILY_GIFT_KEY, targetUser) === new Date().toISOString().slice(0, 10));
+  }, [currentUser?.uid]);
 
   useEffect(() => {
     if (!usePlayBilling) return;
@@ -217,14 +243,17 @@ export default function CoinShopView({
   }, [usePlayBilling]);
 
   useEffect(() => {
-    if (currentHasanat > 0) setLocalHasanat(currentHasanat);
+    if (currentHasanat >= 0) setLocalHasanat(currentHasanat);
   }, [currentHasanat]);
 
   useEffect(() => {
     const onCoins = (e: any) => {
+      if (e.detail?.uid && activeUid && e.detail.uid !== activeUid) return;
       if (e.detail?.coins !== undefined) setCoinsBalance(e.detail.coins);
+      else setCoinsBalance(getStoredCoins(currentUser || auth.currentUser));
     };
     const onHasanat = (e: any) => {
+      if (e.detail?.uid && activeUid && e.detail.uid !== activeUid) return;
       if (e.detail?.hasanat !== undefined) setLocalHasanat(e.detail.hasanat);
     };
     window.addEventListener('sanctuary_coins_updated', onCoins);
@@ -235,7 +264,7 @@ export default function CoinShopView({
       window.removeEventListener('sanctuary_hasanat_updated', onHasanat);
       unsubCampaigns();
     };
-  }, []);
+  }, [activeUid, currentUser]);
 
   const showToast = (text: string, tone: 'ok' | 'err' = 'ok') => {
     setNotice({ text, tone });
@@ -252,14 +281,19 @@ export default function CoinShopView({
     };
     setLedger((prev) => {
       const next = [nextEntry, ...prev].slice(0, 40);
-      localStorage.setItem(SHOP_LEDGER_KEY, JSON.stringify(next));
+      setUserScopedItem(SHOP_LEDGER_KEY, JSON.stringify(next), activeUid);
       return next;
     });
   };
 
   const syncUserFirestoreFields = async (fields: Record<string, any>) => {
     const targetUser = currentUser || auth.currentUser;
-    if (targetUser?.uid && !targetUser.uid.startsWith('local_') && !targetUser.uid.startsWith('guest_')) {
+    if (
+      auth.currentUser?.uid &&
+      targetUser?.uid === auth.currentUser.uid &&
+      !targetUser.uid.startsWith('local_') &&
+      !targetUser.uid.startsWith('guest_')
+    ) {
       try {
         await updateDoc(doc(db, 'users', targetUser.uid), fields);
       } catch (err) {
@@ -285,11 +319,11 @@ export default function CoinShopView({
       }
       const nextHasanat = localHasanat + gainedHasanat;
       setLocalHasanat(nextHasanat);
-      localStorage.setItem('sanctuary_hasanat', String(nextHasanat));
-      window.dispatchEvent(new CustomEvent('sanctuary_hasanat_updated', { detail: { hasanat: nextHasanat } }));
+      setUserScopedItem('sanctuary_hasanat', String(nextHasanat), activeUid);
+      window.dispatchEvent(new CustomEvent('sanctuary_hasanat_updated', { detail: { hasanat: nextHasanat, uid: activeUid } }));
 
       const todayStr = new Date().toISOString().slice(0, 10);
-      localStorage.setItem(DAILY_GIFT_KEY, todayStr);
+      setUserScopedItem(DAILY_GIFT_KEY, todayStr, activeUid);
       setDailyClaimedToday(true);
 
       await syncUserFirestoreFields({
@@ -318,7 +352,7 @@ export default function CoinShopView({
         if (setTheme) setTheme(item.themeId);
         showToast(`Applied "${item.title}" to your Sanctuary.`);
       } else if (item.badgeText) {
-        localStorage.setItem(EQUIPPED_TITLE_KEY, item.badgeText);
+        setUserScopedItem(EQUIPPED_TITLE_KEY, item.badgeText, activeUid);
         setEquippedTitle(item.badgeText);
         showToast(`Equipped "${item.badgeText}" on your Sanctuary profile.`);
       }
@@ -362,7 +396,7 @@ export default function CoinShopView({
           showToast(res.message, 'err');
           return;
         }
-        setCoinsBalance(getStoredCoins());
+        setCoinsBalance(getStoredCoins(currentUser || auth.currentUser));
         if (addHasanat) addHasanat(15);
         pushLedger({
           title: item.title,
@@ -373,12 +407,12 @@ export default function CoinShopView({
         return;
       }
 
-      const spent = deductStoredCoins(item.costCoins, currentUser);
+      const spent = deductStoredCoins(item.costCoins, currentUser || auth.currentUser);
       if (!spent) {
         showToast('Insufficient Noor Coins balance.', 'err');
         return;
       }
-      const nextCoins = getStoredCoins();
+      const nextCoins = getStoredCoins(currentUser || auth.currentUser);
       setCoinsBalance(nextCoins);
 
       if (item.themeId) {
@@ -386,18 +420,18 @@ export default function CoinShopView({
         if (setTheme) setTheme(item.themeId);
       }
       if (item.badgeText) {
-        localStorage.setItem(EQUIPPED_TITLE_KEY, item.badgeText);
+        setUserScopedItem(EQUIPPED_TITLE_KEY, item.badgeText, activeUid);
         setEquippedTitle(item.badgeText);
       }
       if (item.category === 'perk') {
         const expiresAt = new Date(Date.now() + 24 * 3600 * 1000).toISOString();
-        localStorage.setItem('sanctuary_2x_boost_expires_at', expiresAt);
+        setUserScopedItem('sanctuary_2x_boost_expires_at', expiresAt, activeUid);
         if (addHasanat) addHasanat(20);
       }
 
       const nextUnlocked = isRepeatable ? unlockedIds : Array.from(new Set([...unlockedIds, item.id]));
       setUnlockedIds(nextUnlocked);
-      localStorage.setItem(UNLOCKED_ITEMS_KEY, JSON.stringify(nextUnlocked));
+      setUserScopedItem(UNLOCKED_ITEMS_KEY, JSON.stringify(nextUnlocked), activeUid);
 
       await syncUserFirestoreFields({
         coins: nextCoins,
@@ -426,11 +460,11 @@ export default function CoinShopView({
       if (onHasanatDeducted) onHasanatDeducted(pack.hasanatCost);
       const nextHasanat = Math.max(0, localHasanat - pack.hasanatCost);
       setLocalHasanat(nextHasanat);
-      localStorage.setItem('sanctuary_hasanat', String(nextHasanat));
-      window.dispatchEvent(new CustomEvent('sanctuary_hasanat_updated', { detail: { hasanat: nextHasanat } }));
+      setUserScopedItem('sanctuary_hasanat', String(nextHasanat), activeUid);
+      window.dispatchEvent(new CustomEvent('sanctuary_hasanat_updated', { detail: { hasanat: nextHasanat, uid: activeUid } }));
 
       const gainedCoins = pack.coins + pack.bonus;
-      const nextCoins = addStoredCoins(gainedCoins, currentUser);
+      const nextCoins = addStoredCoins(gainedCoins, currentUser || auth.currentUser);
       setCoinsBalance(nextCoins);
 
       await syncUserFirestoreFields({
@@ -465,10 +499,10 @@ export default function CoinShopView({
       if (onHasanatDeducted) onHasanatDeducted(amount);
       const nextHasanat = Math.max(0, localHasanat - amount);
       setLocalHasanat(nextHasanat);
-      localStorage.setItem('sanctuary_hasanat', String(nextHasanat));
-      window.dispatchEvent(new CustomEvent('sanctuary_hasanat_updated', { detail: { hasanat: nextHasanat } }));
+      setUserScopedItem('sanctuary_hasanat', String(nextHasanat), activeUid);
+      window.dispatchEvent(new CustomEvent('sanctuary_hasanat_updated', { detail: { hasanat: nextHasanat, uid: activeUid } }));
 
-      const nextCoins = addStoredCoins(gained, currentUser);
+      const nextCoins = addStoredCoins(gained, currentUser || auth.currentUser);
       setCoinsBalance(nextCoins);
       await syncUserFirestoreFields({ coins: nextCoins, hasanat: nextHasanat });
 
@@ -491,20 +525,20 @@ export default function CoinShopView({
     }
     setBusyId(pack.id);
     try {
-      const ok = deductStoredCoins(pack.coinCost, currentUser);
+      const ok = deductStoredCoins(pack.coinCost, currentUser || auth.currentUser);
       if (!ok) {
         showToast('Insufficient Noor Coins.', 'err');
         return;
       }
-      const nextCoins = getStoredCoins();
+      const nextCoins = getStoredCoins(currentUser || auth.currentUser);
       setCoinsBalance(nextCoins);
 
       const gained = pack.hasanatGain + pack.bonus;
       if (addHasanat) addHasanat(gained);
       const nextHasanat = localHasanat + gained;
       setLocalHasanat(nextHasanat);
-      localStorage.setItem('sanctuary_hasanat', String(nextHasanat));
-      window.dispatchEvent(new CustomEvent('sanctuary_hasanat_updated', { detail: { hasanat: nextHasanat } }));
+      setUserScopedItem('sanctuary_hasanat', String(nextHasanat), activeUid);
+      window.dispatchEvent(new CustomEvent('sanctuary_hasanat_updated', { detail: { hasanat: nextHasanat, uid: activeUid } }));
 
       await syncUserFirestoreFields({ coins: nextCoins, hasanat: nextHasanat });
       pushLedger({
@@ -530,17 +564,17 @@ export default function CoinShopView({
     }
     setBusyId('custom_c');
     try {
-      const ok = deductStoredCoins(amount, currentUser);
+      const ok = deductStoredCoins(amount, currentUser || auth.currentUser);
       if (!ok) return;
-      const nextCoins = getStoredCoins();
+      const nextCoins = getStoredCoins(currentUser || auth.currentUser);
       setCoinsBalance(nextCoins);
 
       const gained = amount * 2;
       if (addHasanat) addHasanat(gained);
       const nextHasanat = localHasanat + gained;
       setLocalHasanat(nextHasanat);
-      localStorage.setItem('sanctuary_hasanat', String(nextHasanat));
-      window.dispatchEvent(new CustomEvent('sanctuary_hasanat_updated', { detail: { hasanat: nextHasanat } }));
+      setUserScopedItem('sanctuary_hasanat', String(nextHasanat), activeUid);
+      window.dispatchEvent(new CustomEvent('sanctuary_hasanat_updated', { detail: { hasanat: nextHasanat, uid: activeUid } }));
 
       await syncUserFirestoreFields({ coins: nextCoins, hasanat: nextHasanat });
       pushLedger({
@@ -572,11 +606,11 @@ export default function CoinShopView({
         }
         const granted = Number(outcome.coinsGranted) || 0;
         if (granted > 0 && !outcome.alreadyProcessed) {
-          if (claimPlayCoinCredit(outcome.creditKey)) {
-            const nextCoins = addStoredCoins(granted, currentUser);
+          if (claimPlayCoinCredit(outcome.creditKey, currentUser || auth.currentUser)) {
+            const nextCoins = addStoredCoins(granted, currentUser || auth.currentUser);
             setCoinsBalance(nextCoins);
           } else {
-            setCoinsBalance(getStoredCoins());
+            setCoinsBalance(getStoredCoins(currentUser || auth.currentUser));
           }
           pushLedger({
             title: `Google Play: ${bundle.title}`,

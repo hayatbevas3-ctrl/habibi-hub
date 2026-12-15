@@ -12,6 +12,11 @@ import {
   arrayUnion,
   db
 } from '../lib/sanctuaryStore.ts';
+import {
+  getUserScopedItem,
+  removeUserScopedItem,
+  setUserScopedItem,
+} from '../lib/userStorage.ts';
 
 export interface RedeemedPassRecord {
   code: string;
@@ -94,9 +99,9 @@ class GatePassService {
   public async isCodeRedeemed(code: string): Promise<boolean> {
     const sanitized = this.sanitizeCode(code);
 
-    // 1. Check local storage blacklist
+    // 1. Check Firestore & current user local redeemed list (never share local gate-pass blacklist across distinct accounts)
     try {
-      const localRedeemed = JSON.parse(localStorage.getItem(GatePassService.LOCAL_REDEEMED_KEY) || '[]');
+      const localRedeemed = JSON.parse(getUserScopedItem(GatePassService.LOCAL_REDEEMED_KEY) || '[]');
       if (Array.isArray(localRedeemed) && localRedeemed.includes(sanitized)) {
         return true;
       }
@@ -156,9 +161,12 @@ class GatePassService {
       const expiryDate = new Date('2099-12-31T23:59:59.999Z');
 
       try {
-        localStorage.setItem('sanctuary_is_premium', 'true');
-        localStorage.setItem('sanctuary_premium_tier', 'lifetime');
-        localStorage.setItem('sanctuary_premium_expires_at', expiryDate.toISOString());
+        setUserScopedItem('sanctuary_is_premium', 'true', currentUser.uid);
+        setUserScopedItem('sanctuary_premium_uid', currentUser.uid, currentUser.uid);
+        setUserScopedItem('sanctuary_premium_tier', 'lifetime', currentUser.uid);
+        setUserScopedItem('sanctuary_premium_expires_at', expiryDate.toISOString(), currentUser.uid);
+        setUserScopedItem('sanctuary_premium_started_at', String(now.getTime()), currentUser.uid);
+        removeUserScopedItem('sanctuary_subscription_expired', currentUser.uid);
 
         const localProfileKey = `sanctuary_profile_${currentUser.uid}`;
         const cached = localStorage.getItem(localProfileKey);
@@ -260,12 +268,12 @@ class GatePassService {
     const now = new Date();
     const expiryDate = new Date(now.getTime() + durationDays * 24 * 60 * 60 * 1000);
 
-    // 1. Save to local storage redeemed array
+    // 1. Save to user-scoped redeemed array
     try {
-      const localRedeemed = JSON.parse(localStorage.getItem(GatePassService.LOCAL_REDEEMED_KEY) || '[]');
+      const localRedeemed = JSON.parse(getUserScopedItem(GatePassService.LOCAL_REDEEMED_KEY, currentUser.uid) || '[]');
       if (!localRedeemed.includes(sanitized)) {
         localRedeemed.push(sanitized);
-        localStorage.setItem(GatePassService.LOCAL_REDEEMED_KEY, JSON.stringify(localRedeemed));
+        setUserScopedItem(GatePassService.LOCAL_REDEEMED_KEY, JSON.stringify(localRedeemed), currentUser.uid);
       }
     } catch (e) {
       console.warn("Local storage update warning", e);
@@ -306,14 +314,15 @@ class GatePassService {
       }
     }
 
-    // 4. Update local session & profile cache
+    // 4. Update strictly UID-scoped local session & profile cache
     try {
-      localStorage.setItem('sanctuary_is_premium', 'true');
-      localStorage.setItem('sanctuary_premium_tier', assignedTier);
-      localStorage.setItem('sanctuary_premium_started_at', now.toISOString());
-      localStorage.setItem('sanctuary_premium_expires_at', expiryDate.toISOString());
-      localStorage.removeItem('sanctuary_paid_amount');
-      localStorage.setItem('sanctuary_subscription_expired', 'false');
+      setUserScopedItem('sanctuary_is_premium', 'true', currentUser.uid);
+      setUserScopedItem('sanctuary_premium_uid', currentUser.uid, currentUser.uid);
+      setUserScopedItem('sanctuary_premium_tier', assignedTier, currentUser.uid);
+      setUserScopedItem('sanctuary_premium_started_at', String(now.getTime()), currentUser.uid);
+      setUserScopedItem('sanctuary_premium_expires_at', expiryDate.toISOString(), currentUser.uid);
+      removeUserScopedItem('sanctuary_paid_amount', currentUser.uid);
+      removeUserScopedItem('sanctuary_subscription_expired', currentUser.uid);
 
       const localProfileKey = `sanctuary_profile_${currentUser.uid}`;
       const cached = localStorage.getItem(localProfileKey);

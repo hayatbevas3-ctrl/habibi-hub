@@ -726,6 +726,12 @@ button, a, [role="button"], input, select, textarea {
 button, [role="button"] {
   user-select: none;
   -webkit-user-select: none;
+  transition-duration: 90ms;
+  transition-timing-function: cubic-bezier(0.2, 0, 0, 1);
+}
+button:not(:disabled):active,
+[role="button"]:not([aria-disabled="true"]):active {
+  transform: translate3d(0, 0, 0) scale(0.97);
 }
 
 /* Walkthrough Onboarding Tour Highlight Spotlight */
@@ -929,9 +935,29 @@ html.light .code-box-error-3d {
   }
 }
 
+@keyframes routeEnter {
+  from {
+    opacity: 0;
+    transform: translate3d(0, 6px, 0);
+  }
+  to {
+    opacity: 1;
+    transform: translate3d(0, 0, 0);
+  }
+}
+
+.route-enter {
+  animation: routeEnter 150ms cubic-bezier(0.16, 1, 0.3, 1) both;
+  will-change: opacity, transform;
+}
+
 @media (prefers-reduced-motion: reduce) {
   .animate-shake-3d {
     animation: none;
+  }
+  .route-enter {
+    animation: none;
+    transform: none;
   }
   .btn-3d, .btn-3d-aurora, .btn-3d-polar, .card-3d, .sheen-3d::after {
     transition: none;

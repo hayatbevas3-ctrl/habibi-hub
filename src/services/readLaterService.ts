@@ -1,4 +1,5 @@
 import { ReadLaterItem } from '../types.ts';
+import { getUserScopedItem, setUserScopedItem, userScopedKey } from '../lib/userStorage.ts';
 
 const STORAGE_KEY = 'sanctuary_read_later_queue';
 const EVENT_KEY = 'sanctuary_read_later_updated';
@@ -10,9 +11,12 @@ class ReadLaterService {
   private constructor() {
     if (typeof window !== 'undefined') {
       window.addEventListener('storage', (e) => {
-        if (e.key === STORAGE_KEY) {
+        if (e.key === userScopedKey(STORAGE_KEY) || e.key === STORAGE_KEY) {
           this.notifyListeners();
         }
+      });
+      window.addEventListener('sanctuary_account_switched', () => {
+        this.notifyListeners();
       });
     }
   }
@@ -27,7 +31,7 @@ class ReadLaterService {
   public getItems(): ReadLaterItem[] {
     try {
       if (typeof window === 'undefined') return [];
-      const data = localStorage.getItem(STORAGE_KEY);
+      const data = getUserScopedItem(STORAGE_KEY);
       if (!data) return [];
       const parsed = JSON.parse(data);
       return Array.isArray(parsed) ? parsed : [];
@@ -40,7 +44,7 @@ class ReadLaterService {
   private saveItems(items: ReadLaterItem[]): void {
     try {
       if (typeof window !== 'undefined') {
-        localStorage.setItem(STORAGE_KEY, JSON.stringify(items));
+        setUserScopedItem(STORAGE_KEY, JSON.stringify(items));
         this.notifyListeners();
         window.dispatchEvent(new CustomEvent(EVENT_KEY, { detail: items }));
       }

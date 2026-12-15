@@ -19,6 +19,7 @@ import {
 import { auth, onAuthStateChanged } from '../lib/sanctuaryAuth.ts';
 import { handleFirestoreError, OperationType } from '../lib/utils.ts';
 import { AdminConfigService } from './adminConfigService.ts';
+import { resolveStorageUid } from '../lib/userStorage.ts';
 
 export interface WisdomComment {
   id: string;
@@ -285,6 +286,216 @@ export const DEFAULT_ISLAMIC_TEACHINGS: IslamicTeachingItem[] = [
     likes: 670,
     views: 3200,
     createdAt: new Date('2026-02-15').toISOString()
+  },
+  {
+    id: 'daily_reminder_ayah_kursi_salah',
+    title: 'Daily Protection: Ayah al-Kursi After Every Obligatory Prayer',
+    imageUrl: 'https://images.unsplash.com/photo-1542810634-71277d95dcbb?auto=format&fit=crop&q=80&w=1000',
+    category: 'daily_reminders',
+    categoryLabel: 'Daily Reminders',
+    arabicText: 'مَنْ قَرَأَ آيَةَ الْكُرْسِيِّ دُبُرَ كُلِّ صَلَاةٍ مَكْتُوبَةٍ لَمْ يَمْنَعْهُ مِنْ دُخُولِ الْجَنَّةِ إِلَّا أَنْ يَمُوتَ',
+    content: 'The Messenger of Allah (ﷺ) said: "Whoever recites Ayah al-Kursi immediately after each prescribed prayer, nothing stands between him and entering Paradise except death." Keep this two-minute habit after Fajr, Dhuhr, Asr, Maghrib, and Isha.',
+    scholarOrSource: 'Sunan an-Nasa\'i al-Kubra (9928) • Sahih',
+    featured: true,
+    isVisible: true,
+    likes: 845,
+    views: 4120,
+    createdAt: new Date('2026-03-01').toISOString()
+  },
+  {
+    id: 'daily_reminder_surah_mulk_night',
+    title: 'Nightly Shield: Never Sleep Before Reciting Surah Al-Mulk',
+    imageUrl: 'https://images.unsplash.com/photo-1534447677768-be436bb09401?auto=format&fit=crop&q=80&w=1000',
+    category: 'daily_reminders',
+    categoryLabel: 'Daily Reminders',
+    arabicText: 'إِنَّ سُورَةً مِنَ الْقُرْآنِ ثَلَاثُونَ آيَةً شَفَعَتْ لِرَجُلٍ حَتَّى غُفِرَ لَهُ وَهِيَ تَبَارَكَ الَّذِي بِيَدِهِ الْمُلْكُ',
+    content: 'The Prophet (ﷺ) said: "There is a Surah in the Quran of thirty verses that interceded for a man until his sins were forgiven — it is Tabarakalladhi bi-yadihil-Mulk (Surah Al-Mulk)." Make it your nightly light before closing your eyes.',
+    scholarOrSource: 'Jami` at-Tirmidhi (2891) • Abu Hurairah',
+    featured: false,
+    isVisible: true,
+    likes: 760,
+    views: 3580,
+    createdAt: new Date('2026-03-02').toISOString()
+  },
+  {
+    id: 'daily_reminder_morning_evening_shield',
+    title: 'Morning & Evening Armor: In the Name of Allah Nothing Can Harm',
+    imageUrl: 'https://images.unsplash.com/photo-1507413245164-6160d8298b31?auto=format&fit=crop&q=80&w=1000',
+    category: 'daily_reminders',
+    categoryLabel: 'Daily Reminders',
+    arabicText: 'بِسْمِ اللَّهِ الَّذِي لَا يَضُرُّ مَعَ اسْمِهِ شَيْءٌ فِي الْأَرْضِ وَلَا فِي السَّمَاءِ وَهُوَ السَّمِيعُ الْعَلِيمُ',
+    content: 'Recite three times every morning and three times every evening: "In the Name of Allah, with whose Name nothing on earth or in heaven can cause harm, and He is the All-Hearing, All-Knowing." Nothing sudden will overtake you by Allah\'s permission.',
+    scholarOrSource: 'Sunan Abi Dawud (5088) • Uthman ibn Affan (RA)',
+    featured: false,
+    isVisible: true,
+    likes: 710,
+    views: 3310,
+    createdAt: new Date('2026-03-03').toISOString()
+  },
+  {
+    id: 'daily_reminder_guard_fajr_asr',
+    title: 'Promise of Al-Bardayn: Guard Fajr and Asr at Their Prime Times',
+    imageUrl: 'https://images.unsplash.com/photo-1498050108023-c5249f4df085?auto=format&fit=crop&q=80&w=1000',
+    category: 'daily_reminders',
+    categoryLabel: 'Daily Reminders',
+    arabicText: 'مَنْ صَلَّى الْبَرْدَيْنِ دَخَلَ الْجَنَّةَ',
+    content: 'The Messenger of Allah (ﷺ) said: "Whoever prays the two cool prayers (Fajr and Asr) consistently will enter Paradise." Protect your dawn awakening and your busy afternoon transition — angels gather and testify at both hours.',
+    scholarOrSource: 'Sahih al-Bukhari (574) • Abu Musa al-Ash\'ari',
+    featured: false,
+    isVisible: true,
+    likes: 640,
+    views: 2890,
+    createdAt: new Date('2026-03-04').toISOString()
+  },
+  {
+    id: 'daily_reminder_istighfar_doors',
+    title: 'Daily Istighfar: The Key That Opens Relief and Sustenance',
+    imageUrl: 'https://images.unsplash.com/photo-1470071459604-3b5ec3a7fe05?auto=format&fit=crop&q=80&w=1000',
+    category: 'daily_reminders',
+    categoryLabel: 'Daily Reminders',
+    arabicText: 'أَسْتَغْفِرُ اللَّهَ الْعَظِيمَ وَأَتُوبُ إِلَيْهِ',
+    content: '"Whoever persists in seeking Allah\'s forgiveness, Allah will appoint for him a way out of every distress, a relief from every anxiety, and provide for him from where he never imagined." Aim for 100 moments of Istighfar scattered through your day.',
+    scholarOrSource: 'Sunan Abi Dawud (1518) • Ibn Abbas (RA)',
+    featured: true,
+    isVisible: true,
+    likes: 915,
+    views: 4410,
+    createdAt: new Date('2026-03-05').toISOString()
+  },
+  {
+    id: 'daily_reminder_duha_charity_joints',
+    title: 'Morning Sunnah: Two Rak\'ahs of Salat ad-Duha',
+    imageUrl: 'https://images.unsplash.com/photo-1532012197267-da84d127e765?auto=format&fit=crop&q=80&w=1000',
+    category: 'daily_reminders',
+    categoryLabel: 'Daily Reminders',
+    arabicText: 'وَيُجْزِئُ مِنْ ذَلِكَ رَكْعَتَانِ يَرْكَعُهُمَا مِنَ الضُّحَى',
+    content: 'Every morning, charity is due upon each of the 360 joints of your body. The Prophet (ﷺ) taught that two quiet Rak\'ahs of Salat ad-Duha after sunrise fulfill that gratitude in full.',
+    scholarOrSource: 'Sahih Muslim (720) • Abu Dharr (RA)',
+    featured: false,
+    isVisible: true,
+    likes: 590,
+    views: 2640,
+    createdAt: new Date('2026-03-06').toISOString()
+  },
+  {
+    id: 'daily_reminder_subhanallah_bihamdihi',
+    title: '100x Light on the Tongue: Forgiveness Like Sea Foam',
+    imageUrl: 'https://images.unsplash.com/photo-1470071459604-3b5ec3a7fe05?auto=format&fit=crop&q=80&w=1000',
+    category: 'daily_reminders',
+    categoryLabel: 'Daily Reminders',
+    arabicText: 'سُبْحَانَ اللَّهِ وَبِحَمْدِهِ، سُبْحَانَ اللَّهِ الْعَظِيمِ',
+    content: 'The Prophet (ﷺ) said: "Whoever says SubhanAllahi wa bihamdihi (Glory and praise be to Allah) one hundred times a day will have his sins forgiven even if they are as abundant as the foam of the sea." Takes under 90 seconds.',
+    scholarOrSource: 'Sahih al-Bukhari (6405) • Abu Hurairah (RA)',
+    featured: false,
+    isVisible: true,
+    likes: 730,
+    views: 3450,
+    createdAt: new Date('2026-03-07').toISOString()
+  },
+  {
+    id: 'daily_reminder_guard_tongue',
+    title: 'Mindful Speech: Speak Goodness or Choose Peaceful Silence',
+    imageUrl: 'https://images.unsplash.com/photo-1507413245164-6160d8298b31?auto=format&fit=crop&q=80&w=1000',
+    category: 'daily_reminders',
+    categoryLabel: 'Daily Reminders',
+    arabicText: 'مَنْ كَانَ يُؤْمِنُ بِاللَّهِ وَالْيَوْمِ الْآخِرِ فَلْيَقُلْ خَيْرًا أَوْ لِيَصْمُتْ',
+    content: 'Before sending a message or speaking in frustration today, pause for three seconds and recall: "Whoever believes in Allah and the Last Day should speak what is good or remain silent." Protect your peace and your book of deeds.',
+    scholarOrSource: 'Sahih al-Bukhari (6018) & Sahih Muslim (47)',
+    featured: false,
+    isVisible: true,
+    likes: 615,
+    views: 2790,
+    createdAt: new Date('2026-03-08').toISOString()
+  },
+  {
+    id: 'daily_reminder_friday_kahf_salawat',
+    title: 'Jumu\'ah Light: Surah Al-Kahf & Abundant Salawat Upon the Prophet ﷺ',
+    imageUrl: 'https://images.unsplash.com/photo-1542810634-71277d95dcbb?auto=format&fit=crop&q=80&w=1000',
+    category: 'daily_reminders',
+    categoryLabel: 'Daily Reminders',
+    arabicText: 'اللَّهُمَّ صَلِّ وَسَلِّمْ عَلَى نَبِيِّنَا مُحَمَّدٍ',
+    content: 'Send abundant peace and blessings upon the Messenger of Allah (ﷺ) every day — especially from Thursday Maghrib through Friday sunset — and illuminate your week from Friday to Friday with Surah Al-Kahf and an unmissed Dua before Maghrib.',
+    scholarOrSource: 'Al-Mustadrak & Sunan Abi Dawud (1047)',
+    featured: false,
+    isVisible: true,
+    likes: 685,
+    views: 3120,
+    createdAt: new Date('2026-03-09').toISOString()
+  },
+  {
+    id: 'daily_reminder_honor_parents',
+    title: 'Everyday Gate to Jannah: Check On and Honor Your Parents',
+    imageUrl: 'https://images.unsplash.com/photo-1564769625905-50e93615e769?auto=format&fit=crop&q=80&w=1000',
+    category: 'daily_reminders',
+    categoryLabel: 'Daily Reminders',
+    arabicText: 'وَقُل رَّبِّ ارْحَمْهُمَا كَمَا رَبَّيَانِي صَغِيرًا',
+    content: 'Call, hug, assist, or make heartfelt Dua for your mother and father today ("My Lord, have mercy upon them as they raised me when I was small"). If they have passed away, send Sadaqah and prayers for their elevated station.',
+    scholarOrSource: 'Surah Al-Isra (17:24) & Sahih Muslim (2551)',
+    featured: false,
+    isVisible: true,
+    likes: 790,
+    views: 3680,
+    createdAt: new Date('2026-03-10').toISOString()
+  },
+  {
+    id: 'daily_reminder_smile_secret_charity',
+    title: 'Effortless Sadaqah: A Warm Smile & Secret Generosity',
+    imageUrl: 'https://images.unsplash.com/photo-1532012197267-da84d127e765?auto=format&fit=crop&q=80&w=1000',
+    category: 'daily_reminders',
+    categoryLabel: 'Daily Reminders',
+    arabicText: 'تَبَسُّمُكَ فِي وَجْهِ أَخِيكَ لَكَ صَدَقَةٌ',
+    content: 'Charity never diminishes wealth. Whether it is a kind smile, clearing harm from someone\'s path, encouraging a tired coworker, or giving quietly so the left hand knows not what the right hand gave, brighten someone\'s day today.',
+    scholarOrSource: 'Jami` at-Tirmidhi (1956) & Sahih Muslim (2588)',
+    featured: false,
+    isVisible: true,
+    likes: 560,
+    views: 2490,
+    createdAt: new Date('2026-03-11').toISOString()
+  },
+  {
+    id: 'daily_reminder_tasbih_fatimah_sleep',
+    title: 'Bedtime Gift of Strength: Tasbih Fatimah & Sleeping With Wudu',
+    imageUrl: 'https://images.unsplash.com/photo-1534447677768-be436bb09401?auto=format&fit=crop&q=80&w=1000',
+    category: 'daily_reminders',
+    categoryLabel: 'Daily Reminders',
+    arabicText: 'سُبْحَانَ اللَّهِ (٣٣) • الْحَمْدُ لِلَّهِ (٣٣) • اللَّهُ أَكْبَرُ (٣٤)',
+    content: 'When Fatimah (RA) felt exhausted from daily responsibilities, the Prophet (ﷺ) gifted her something better than a servant: saying SubhanAllah 33x, Alhamdulillah 33x, and Allahu Akbar 34x before sleep. Sleep in purity and wake renewed.',
+    scholarOrSource: 'Sahih al-Bukhari (6318) • Ali ibn Abi Talib (RA)',
+    featured: false,
+    isVisible: true,
+    likes: 675,
+    views: 2980,
+    createdAt: new Date('2026-03-12').toISOString()
+  },
+  {
+    id: 'daily_reminder_dua_unseen_brother',
+    title: 'Angel\'s Ameen: Make Sincere Dua for Someone in Secret Today',
+    imageUrl: 'https://images.unsplash.com/photo-1609599006353-e629aaabfeae?auto=format&fit=crop&q=80&w=1000',
+    category: 'daily_reminders',
+    categoryLabel: 'Daily Reminders',
+    arabicText: 'دَعْوَةُ الْمَرْءِ الْمُسْلِمِ لِأَخِيهِ بِظَهْرِ الْغَيْبِ مُسْتَجَابَةٌ',
+    content: 'The Messenger of Allah (ﷺ) said: "The supplication of a Muslim for his brother or sister in their absence is answered. At his head stands an appointed angel; whenever he prays good for them, the angel says: \'Ameen, and may you have the very same.\'"',
+    scholarOrSource: 'Sahih Muslim (2733) • Abu Darda (RA)',
+    featured: false,
+    isVisible: true,
+    likes: 630,
+    views: 2810,
+    createdAt: new Date('2026-03-13').toISOString()
+  },
+  {
+    id: 'daily_reminder_bismillah_home_barakah',
+    title: 'Bless Your Threshold: Enter Home With Bismillah & Salam',
+    imageUrl: 'https://images.unsplash.com/photo-1542810634-71277d95dcbb?auto=format&fit=crop&q=80&w=1000',
+    category: 'daily_reminders',
+    categoryLabel: 'Daily Reminders',
+    arabicText: 'بِسْمِ اللَّهِ وَلَجْنَا، وَبِسْمِ اللَّهِ خَرَجْنَا، وَعَلَى اللَّهِ رَبِّنَا تَوَكَّلْنَا',
+    content: 'When you mention Allah upon entering your home and greet your household with As-Salamu Alaykum (even if the house is empty, saying As-Salamu Alayna wa ala Ibadillahis-Salihin), Shaytan finds neither lodging nor share in your meal, and serenity fills the rooms.',
+    scholarOrSource: 'Sahih Muslim (2018) & Sunan Abi Dawud (5096)',
+    featured: false,
+    isVisible: true,
+    likes: 545,
+    views: 2420,
+    createdAt: new Date('2026-03-14').toISOString()
   }
 ];
 
@@ -329,7 +540,17 @@ export class IslamicWisdomService {
       if (saved) {
         const parsed = JSON.parse(saved);
         if (Array.isArray(parsed) && parsed.length > 0) {
-          return parsed.filter(t => !deletedIds.has(t.id));
+          const filtered = parsed.filter(t => t && t.id && !deletedIds.has(t.id));
+          const existingIds = new Set(filtered.map(t => t.id));
+          const missingDefaults = DEFAULT_ISLAMIC_TEACHINGS.filter(
+            def => !deletedIds.has(def.id) && !existingIds.has(def.id)
+          );
+          if (missingDefaults.length > 0) {
+            const merged = [...filtered, ...missingDefaults];
+            this.saveLocalTeachings(merged);
+            return merged;
+          }
+          return filtered;
         }
       }
     } catch (e) {
@@ -757,7 +978,7 @@ export class IslamicWisdomService {
     teachingId: string,
     user?: any
   ): Promise<{ liked: boolean; likesCount: number }> {
-    const uid = user?.uid || auth.currentUser?.uid || localStorage.getItem('guest_user_id') || 'guest';
+    const uid = resolveStorageUid(user || auth.currentUser) || (!auth.currentUser ? localStorage.getItem('guest_user_id') : null) || 'guest';
     const userName = (user?.displayName || auth.currentUser?.displayName || 'Sanctuary Seeker').slice(0, 80);
     const photoURL = user?.photoURL || auth.currentUser?.photoURL || undefined;
 
@@ -981,7 +1202,7 @@ export class IslamicWisdomService {
     const cleanText = payload.text?.trim();
     if (!teachingId || !cleanText) return null;
 
-    const uid = payload.user?.uid || auth.currentUser?.uid || localStorage.getItem('guest_user_id') || `guest_${Date.now()}`;
+    const uid = resolveStorageUid(payload.user || auth.currentUser) || (!auth.currentUser ? localStorage.getItem('guest_user_id') : null) || `guest_${Date.now()}`;
     const userName = payload.user?.displayName || auth.currentUser?.displayName || 'Sanctuary Seeker';
     const userAvatar = payload.user?.photoURL || auth.currentUser?.photoURL || undefined;
     const isAdmin = AdminConfigService.isAdminUser(payload.user || auth.currentUser);
@@ -1030,7 +1251,7 @@ export class IslamicWisdomService {
   }
 
   static async reactToComment(teachingId: string, commentId: string, userId?: string): Promise<void> {
-    const uid = userId || auth.currentUser?.uid || localStorage.getItem('guest_user_id') || 'guest';
+    const uid = resolveStorageUid(userId || auth.currentUser) || (!auth.currentUser ? localStorage.getItem('guest_user_id') : null) || 'guest';
     let added = false;
     const updated = this.getLocalComments(teachingId).map(c => {
       if (c.id !== commentId) return c;

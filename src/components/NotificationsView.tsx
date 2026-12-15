@@ -59,11 +59,57 @@ export default function NotificationsView() {
   const [dailyToggles, setDailyToggles] = useState<{ khatam: boolean; premium: boolean; noortalk: boolean }>(() =>
     notificationService.getCategoryReminderSettings()
   );
+  const [worshipToggles, setWorshipToggles] = useState<{
+    prayers: boolean;
+    tahajjud: boolean;
+    adhkar: boolean;
+    whitedays: boolean;
+  }>(() => {
+    const readEnabled = (key: string, field = 'enabled') => {
+      try {
+        const raw = localStorage.getItem(key);
+        if (!raw) return true;
+        return JSON.parse(raw)?.[field] !== false;
+      } catch {
+        return true;
+      }
+    };
+    return {
+      prayers: readEnabled('prayer-reminders', 'Global'),
+      tahajjud: readEnabled('tahajjud-reminder-settings', 'enabled'),
+      adhkar: readEnabled('adhkar-reminder-settings', 'enabled'),
+      whitedays: readEnabled('whitedays-reminder-settings', 'enabled'),
+    };
+  });
 
   const handleToggleDailyCategory = async (category: 'khatam' | 'premium' | 'noortalk') => {
     const nextValue = !dailyToggles[category];
     setDailyToggles((prev) => ({ ...prev, [category]: nextValue }));
     await notificationService.setCategoryReminderEnabled(category, nextValue);
+  };
+
+  const handleToggleWorshipCategory = async (category: 'prayers' | 'tahajjud' | 'adhkar' | 'whitedays') => {
+    const nextValue = !worshipToggles[category];
+    setWorshipToggles((prev) => ({ ...prev, [category]: nextValue }));
+    try {
+      if (category === 'prayers') {
+        const cur = JSON.parse(localStorage.getItem('prayer-reminders') || '{"Global":true,"Fajr":true,"Dhuhr":true,"Asr":true,"Maghrib":true,"Isha":true,"Adhan":true}');
+        localStorage.setItem('prayer-reminders', JSON.stringify({ ...cur, Global: nextValue, Adhan: nextValue || cur.Adhan }));
+      } else if (category === 'tahajjud') {
+        const cur = JSON.parse(localStorage.getItem('tahajjud-reminder-settings') || '{"enabled":true,"offset":"last_third"}');
+        localStorage.setItem('tahajjud-reminder-settings', JSON.stringify({ ...cur, enabled: nextValue }));
+      } else if (category === 'adhkar') {
+        const cur = JSON.parse(localStorage.getItem('adhkar-reminder-settings') || '{"enabled":true,"morning":true,"evening":true,"bedtime":true,"sound":true}');
+        localStorage.setItem('adhkar-reminder-settings', JSON.stringify({ ...cur, enabled: nextValue }));
+      } else if (category === 'whitedays') {
+        const cur = JSON.parse(localStorage.getItem('whitedays-reminder-settings') || '{"enabled":true}');
+        localStorage.setItem('whitedays-reminder-settings', JSON.stringify({ ...cur, enabled: nextValue }));
+      }
+    } catch {}
+    if (nextValue) {
+      await notificationService.requestPermission();
+    }
+    await notificationService.resyncNativeSchedules();
   };
 
   const refreshNativeReadiness = async () => {
@@ -114,7 +160,17 @@ export default function NotificationsView() {
 
   const getCategoryGroup = (n: AppNotification): 'system' | 'community' | 'prayers' | 'market_khatam' => {
     if (n.type === 'community' || n.type === 'feed') return 'community';
-    if (n.type === 'prayer' || n.type === 'prayers' || n.type === 'tahajjud' || n.type === 'whitedays') return 'prayers';
+    if (
+      n.type === 'prayer' ||
+      n.type === 'prayers' ||
+      n.type === 'tahajjud' ||
+      n.type === 'whitedays' ||
+      n.type === 'adhkar' ||
+      n.type === 'islamicdays' ||
+      n.type === 'ramadan'
+    ) {
+      return 'prayers';
+    }
     if (n.type === 'market' || n.type === 'khatam' || n.type === 'video') return 'market_khatam';
     return 'system';
   };
@@ -131,10 +187,15 @@ export default function NotificationsView() {
       case 'khatam':
       case 'video':
         return 'System · Khatam';
+      case 'adhkar':
+        return 'System · Adhkar';
+      case 'whitedays':
+      case 'islamicdays':
+        return 'System · Fasting & Days';
       case 'prayer':
       case 'prayers':
       case 'tahajjud':
-      case 'whitedays':
+      case 'ramadan':
         return 'System · Ibadah';
       case 'hadith':
         return 'System · Hadith';
@@ -153,10 +214,14 @@ export default function NotificationsView() {
       case 'khatam':
       case 'video':
         return <Play size={18} />;
+      case 'adhkar':
+        return <Sparkles size={18} />;
       case 'prayer':
       case 'prayers':
       case 'tahajjud':
       case 'whitedays':
+      case 'islamicdays':
+      case 'ramadan':
         return <Clock size={18} />;
       case 'hadith':
         return <BookOpen size={18} />;
@@ -311,31 +376,42 @@ export default function NotificationsView() {
         </div>
       )}
 
-      {/* Daily Background & Lock-Screen Alert Controls for Khatam, Premium & NoorTalk */}
-      <div className="rounded-2xl bg-white/[0.04] border border-white/10 p-3.5 sm:p-4 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+      {/* Daily Priority & Lock-Screen Alert Controls */}
+      <div className="rounded-2xl bg-white/[0.04] border border-white/10 p-4 space-y-3">
         <div className="min-w-0">
-          <h3 className="text-xs sm:text-sm font-bold text-white">Daily Lock-Screen Reminders</h3>
+          <h3 className="text-xs sm:text-sm font-bold text-white">Daily High-Priority Alerts</h3>
           <p className="text-[11px] text-slate-400">
-            Scheduled alongside Prayer, Adhkar, Tahajjud, and Ramadan alerts
+            Everyday alarm-priority schedules for Prayer &amp; Athan, Tahajjud, Morning &amp; Evening Adhkar, White Days, Khatam, and NoorTalk
           </p>
         </div>
         <div className="flex flex-wrap items-center gap-2">
           {(
             [
-              { id: 'khatam', label: 'Khatam', icon: Play },
-              { id: 'premium', label: 'Premium', icon: Crown },
-              { id: 'noortalk', label: 'NoorTalk', icon: Users }
+              { id: 'prayers', label: 'Prayer & Athan', icon: Bell, kind: 'worship' },
+              { id: 'tahajjud', label: 'Tahajjud', icon: Clock, kind: 'worship' },
+              { id: 'adhkar', label: 'Morning & Evening', icon: Sparkles, kind: 'worship' },
+              { id: 'whitedays', label: 'White Days', icon: Sparkles, kind: 'worship' },
+              { id: 'khatam', label: 'Khatam', icon: Play, kind: 'daily' },
+              { id: 'noortalk', label: 'NoorTalk', icon: Users, kind: 'daily' },
+              { id: 'premium', label: 'Premium', icon: Crown, kind: 'daily' },
             ] as const
-          ).map(({ id, label, icon: Icon }) => {
-            const active = dailyToggles[id];
+          ).map(({ id, label, icon: Icon, kind }) => {
+            const active =
+              kind === 'worship'
+                ? worshipToggles[id as keyof typeof worshipToggles]
+                : dailyToggles[id as keyof typeof dailyToggles];
             return (
               <button
                 key={id}
                 type="button"
                 role="switch"
                 aria-checked={active}
-                onClick={() => void handleToggleDailyCategory(id)}
-                className={`min-h-[38px] px-3 py-1.5 rounded-xl text-xs font-semibold border transition-all flex items-center gap-1.5 cursor-pointer ${
+                onClick={() =>
+                  kind === 'worship'
+                    ? void handleToggleWorshipCategory(id as keyof typeof worshipToggles)
+                    : void handleToggleDailyCategory(id as keyof typeof dailyToggles)
+                }
+                className={`min-h-[40px] px-3 py-1.5 rounded-xl text-xs font-semibold border transition-all flex items-center gap-1.5 cursor-pointer ${
                   active
                     ? 'bg-brand-primary/15 border-brand-primary/45 text-brand-primary'
                     : 'bg-white/5 border-white/10 text-slate-400 hover:text-white'

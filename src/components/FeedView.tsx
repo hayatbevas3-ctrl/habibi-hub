@@ -64,7 +64,7 @@ import {
   Rss,
   HeartHandshake
 } from 'lucide-react';
-import { doc, collection, addDoc, onSnapshot, query, orderBy, limit, serverTimestamp, updateDoc, deleteDoc, increment, where, setDoc, getDocs, arrayUnion, arrayRemove, Timestamp, db } from '../lib/sanctuaryStore.ts';
+import { doc, collection, addDoc, onSnapshot, query, orderBy, limit, serverTimestamp, updateDoc, deleteDoc, increment, where, setDoc, getDocs, arrayUnion, arrayRemove, runTransaction, Timestamp, db } from '../lib/sanctuaryStore.ts';
 import { auth, onAuthStateChanged } from '../lib/sanctuaryAuth.ts';
 import { STORY_TTL_MS, getStoryCreatedMs, isStoryExpired } from '../lib/storyExpiry.ts';
 import { handleFirestoreError, OperationType } from '../lib/utils.ts';
@@ -80,6 +80,7 @@ import { CreateStoryModal } from './CreateStoryModal.tsx';
 import { StoryViewerModal } from './StoryViewerModal.tsx';
 import { SpiritualStoriesSection } from './SpiritualStoriesSection.tsx';
 import { YoutubeBroadcastService } from '../services/youtubeBroadcastService.ts';
+import { getUserScopedItem, setUserScopedItem } from '../lib/userStorage.ts';
 
 const SIDEBAR_TOPICS = [
   { name: 'General & Life', icon: SmilePlus },
@@ -256,6 +257,35 @@ export interface Post {
 
 export const DEFAULT_NOOR_POSTS: Post[] = [];
 
+const sanitizeFirestoreValue = <T,>(value: T): T => {
+  if (Array.isArray(value)) {
+    return value
+      .filter((item) => item !== undefined)
+      .map((item) => sanitizeFirestoreValue(item)) as unknown as T;
+  }
+  if (value && typeof value === 'object') {
+    const proto = Object.getPrototypeOf(value);
+    if (proto === Object.prototype || proto === null) {
+      const cleaned: Record<string, any> = {};
+      for (const [k, v] of Object.entries(value as Record<string, any>)) {
+        if (v !== undefined) {
+          cleaned[k] = sanitizeFirestoreValue(v);
+        }
+      }
+      return cleaned as T;
+    }
+  }
+  return value;
+};
+
+const countPostComments = (commentsList?: Comment[]): number => {
+  if (!Array.isArray(commentsList)) return 0;
+  return commentsList.reduce(
+    (sum, c) => sum + 1 + (Array.isArray(c?.replies) ? c.replies.length : 0),
+    0
+  );
+};
+
 // Human-readable time ago formatter (e.g. 'just now', '2m ago', '1h ago', '3d ago')
 export const formatTimeAgo = (timestamp: any): string => {
   if (!timestamp) return 'Just now';
@@ -390,6 +420,20 @@ export default function FeedView({
   isPremium: boolean;
   onShowPremium: () => void;
 }) {
+  const getActiveUser = () => {
+    const fbUser = auth.currentUser;
+    if (fbUser) {
+      return {
+        uid: fbUser.uid,
+        displayName: fbUser.displayName || 'Spiritual Soul',
+        email: fbUser.email || '',
+        photoURL: fbUser.photoURL || ''
+      };
+    }
+    return null;
+  };
+  const currentUser: any = getActiveUser();
+
   const [posts, setPosts] = useState<Post[]>([]);
   const [activeCategory, setActiveCategory] = useState('All');
   const [selectedHashtag, setSelectedHashtag] = useState<string | null>(null);
@@ -449,7 +493,7 @@ export default function FeedView({
   const [isProcessingCommentImage, setIsProcessingCommentImage] = useState<boolean>(false);
 
   // Confirmation state
-  const [confirmAction, setConfirmAction] = useState<{ type: 'delete' | 'report' | 'delete_comment', id: string, commentId?: string, parentCommentId?: string, title: string, message: string } | null>(null);
+  const [confirmAction, setConfirmAction] = useState<{ type: 'delete' | 'report' | 'delete_comment' | 'delete_wisdom', id: string, commentId?: string, parentCommentId?: string, title: string, message: string } | null>(null);
   const [openPostMenuId, setOpenPostMenuId] = useState<string | null>(null);
   const [copiedPostId, setCopiedPostId] = useState<string | null>(null);
   const [bookmarkedPosts, setBookmarkedPosts] = useState<Record<string, boolean>>({});
@@ -457,7 +501,7 @@ export default function FeedView({
   // 🌟 Follows & Creator Subscriptions State (real live data only)
   const [followedUserIds, setFollowedUserIds] = useState<Set<string>>(() => {
     try {
-      const saved = localStorage.getItem('sanctuary_followed_creators');
+      const saved = getUserScopedItem('sanctuary_followed_creators', currentUser);
       return saved ? new Set(JSON.parse(saved)) : new Set<string>();
     } catch (e) {
       return new Set<string>();
@@ -534,15 +578,49 @@ export default function FeedView({
   const [activeStoryViewerIndex, setActiveStoryViewerIndex] = useState<number | null>(null);
   const [seenStoryIds, setSeenStoryIds] = useState<Set<string>>(() => {
     try {
-      const raw = localStorage.getItem('sanctuary_seen_stories');
+      const raw = getUserScopedItem('sanctuary_seen_stories', currentUser);
       return raw ? new Set(JSON.parse(raw)) : new Set();
     } catch (e) {
       return new Set();
     }
   });
 
+  useEffect(() => {
+    userFollowsIdsRef.current = new Set();
+    followsIdsRef.current = new Set();
+    userFollowingEntriesRef.current = new Map();
+    followsFollowingEntriesRef.current = new Map();
+    userFollowerEntriesRef.current = new Map();
+    followsFollowerEntriesRef.current = new Map();
+    lastFollowSummaryKeyRef.current = '';
+    viewedPostsRef.current = new Set();
+    setFollowerUserIds(new Set());
+    setMyFollowersList([]);
+    setMyFollowingList([]);
+    setFollowerCounts({});
+    try {
+      const savedFollows = getUserScopedItem('sanctuary_followed_creators', currentUser);
+      setFollowedUserIds(savedFollows ? new Set(JSON.parse(savedFollows)) : new Set<string>());
+    } catch {
+      setFollowedUserIds(new Set<string>());
+    }
+    try {
+      const rawSeen = getUserScopedItem('sanctuary_seen_stories', currentUser);
+      setSeenStoryIds(rawSeen ? new Set(JSON.parse(rawSeen)) : new Set());
+    } catch {
+      setSeenStoryIds(new Set());
+    }
+  }, [currentUser?.uid]);
+
   // Animations & Feedback
   const [publishSuccessMessage, setPublishSuccessMessage] = useState<string | null>(null);
+  const [publishErrorMessage, setPublishErrorMessage] = useState<string | null>(null);
+  const showPublishError = useCallback((msg: string) => {
+    setPublishErrorMessage(msg);
+    setTimeout(() => {
+      setPublishErrorMessage((prev) => (prev === msg ? null : prev));
+    }, 4500);
+  }, []);
   const [heartPops, setHeartPops] = useState<Record<string, boolean>>({});
   const [dragActionNotice, setDragActionNotice] = useState<{ id: string; action: 'like' | 'bookmark' } | null>(null);
   const lastTapTimesRef = useRef<Record<string, number>>({});
@@ -672,7 +750,7 @@ export default function FeedView({
       setPublishSuccessMessage("📸 Spiritual activity photo attached (+15 Hasanat)!");
       setTimeout(() => setPublishSuccessMessage(null), 3000);
     } catch (err: any) {
-      alert("Image processing failed: " + (err.message || 'Unknown error'));
+      notificationService.notify('Image Upload Error', err.message || 'Image processing failed.', 'system');
     } finally {
       setIsProcessingCommentImage(false);
     }
@@ -758,7 +836,7 @@ export default function FeedView({
       setPublishSuccessMessage("✨ Sacred visual compressed & attached!");
       setTimeout(() => setPublishSuccessMessage(null), 3000);
     } catch (err: any) {
-      alert("Image processing failed: " + (err.message || 'Unknown error'));
+      notificationService.notify('Image Upload Error', err.message || 'Image processing failed.', 'system');
     } finally {
       setIsCompressingWisdomImg(false);
     }
@@ -767,7 +845,7 @@ export default function FeedView({
   const handleAdminPublishWisdomCard = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!adminWisdomTitle.trim() || !adminWisdomContent.trim()) {
-      alert("Please provide a title and teaching explanation.");
+      notificationService.notify('Missing Details', 'Please provide a title and teaching explanation.', 'system');
       return;
     }
 
@@ -793,17 +871,17 @@ export default function FeedView({
       setPublishSuccessMessage(`✨ Teaching "${adminWisdomTitle}" published to Islamic Wisdom repository!`);
       setTimeout(() => setPublishSuccessMessage(null), 4500);
     } else {
-      alert(res.error || "Failed to publish teaching card.");
+      notificationService.notify('Publish Error', res.error || 'Failed to publish teaching card.', 'system');
     }
   };
 
-  const handleAdminDeleteWisdomCard = async (teaching: IslamicTeachingItem) => {
-    if (!window.confirm(`Admin: Delete "${teaching.title}" from Islamic Wisdom?`)) return;
-    const success = await IslamicWisdomService.deleteTeaching(teaching.id);
-    if (success) {
-      setPublishSuccessMessage(`🗑️ Removed teaching "${teaching.title}" from Sanctuary Firestore.`);
-      setTimeout(() => setPublishSuccessMessage(null), 3500);
-    }
+  const handleAdminDeleteWisdomCard = (teaching: IslamicTeachingItem) => {
+    setConfirmAction({
+      type: 'delete_wisdom',
+      id: teaching.id,
+      title: 'Delete Teaching Card',
+      message: `Remove "${teaching.title}" from Islamic Wisdom? This action cannot be undone.`
+    });
   };
 
   const handleAdminToggleFeaturedWisdomCard = async (teaching: IslamicTeachingItem) => {
@@ -821,19 +899,6 @@ export default function FeedView({
     } else {
       lastTapTimesRef.current[postId] = now;
     }
-  };
-
-  const getActiveUser = () => {
-    const fbUser = auth.currentUser;
-    if (fbUser) {
-      return {
-        uid: fbUser.uid,
-        displayName: fbUser.displayName || 'Spiritual Soul',
-        email: fbUser.email || '',
-        photoURL: fbUser.photoURL || ''
-      };
-    }
-    return null;
   };
 
   const [authTrigger, setAuthTrigger] = useState(0);
@@ -907,9 +972,10 @@ export default function FeedView({
       if (summaryKey === lastFollowSummaryKeyRef.current) return;
       lastFollowSummaryKeyRef.current = summaryKey;
       try {
-        localStorage.setItem(
+        setUserScopedItem(
           'sanctuary_follow_summary',
-          JSON.stringify({ followersCount: followersArr.length, followingCount: followingArr.length, mutualCount })
+          JSON.stringify({ followersCount: followersArr.length, followingCount: followingArr.length, mutualCount }),
+          activeUser.uid
         );
       } catch {}
       void notificationService.scheduleDailyNoorTalkNotifications();
@@ -944,7 +1010,7 @@ export default function FeedView({
       setMyFollowersList(followersArr);
       setFollowerUserIds(followerLookup);
       try {
-        localStorage.setItem('sanctuary_followed_creators', JSON.stringify(Array.from(combined)));
+        setUserScopedItem('sanctuary_followed_creators', JSON.stringify(Array.from(combined)), activeUser.uid);
       } catch (e) {}
       syncFollowSummary(followingArr, followersArr, combined);
     };
@@ -1202,7 +1268,7 @@ export default function FeedView({
             });
             if (changed) {
               try {
-                localStorage.setItem('sanctuary_seen_stories', JSON.stringify(Array.from(next)));
+                setUserScopedItem('sanctuary_seen_stories', JSON.stringify(Array.from(next)), activeUser.uid);
               } catch {}
               return next;
             }
@@ -1358,7 +1424,7 @@ export default function FeedView({
         if (creatorName) next.add(creatorName);
       }
       try {
-        localStorage.setItem('sanctuary_followed_creators', JSON.stringify(Array.from(next)));
+        setUserScopedItem('sanctuary_followed_creators', JSON.stringify(Array.from(next)), activeUser.uid);
       } catch (e) {}
       return next;
     });
@@ -1530,7 +1596,10 @@ export default function FeedView({
   // Submit New Post from Modal
   const handleModalPostSubmit = async (payload: CreatePostPayload) => {
     const activeUser = getActiveUser();
-    if (!activeUser) return;
+    if (!activeUser || !auth.currentUser) {
+      showPublishError('Please sign in to publish a reflection on Noor Talk.');
+      return;
+    }
 
     playHapticAudio('publish');
 
@@ -1538,8 +1607,9 @@ export default function FeedView({
       payload.content.toLowerCase().includes(word)
     );
 
+    const tempPostId = `post-${Date.now()}`;
     const optimisticPost: Post = {
-      id: `post-${Date.now()}`,
+      id: tempPostId,
       userId: activeUser.uid,
       user: activeUser.displayName,
       content: payload.content,
@@ -1555,50 +1625,59 @@ export default function FeedView({
       isFlagged: isSensitive,
       approved: !isSensitive,
       image: payload.image || null,
-      bgStyle: payload.bgStyle,
+      bgStyle: payload.bgStyle || 'default',
       filterPreset: payload.filterPreset,
       poll: payload.poll
     };
 
-    if (addHasanat) addHasanat(5);
-    setPosts([optimisticPost, ...posts]);
-    setPublishSuccessMessage(`✨ Reflection published to ${payload.privacy === 'public' ? 'Global Ummah' : 'Friends Circle'}! (+5 Hasanat)`);
-    setTimeout(() => setPublishSuccessMessage(null), 4500);
+    setPosts(prev => [optimisticPost, ...prev]);
 
     try {
-      if (auth.currentUser) {
-        const createdRef = await addDoc(collection(db, 'posts'), {
-          userId: activeUser.uid,
-          user: activeUser.displayName,
-          content: payload.content,
-          caption: payload.caption || '',
-          category: payload.category,
-          privacy: payload.privacy,
-          time: serverTimestamp(),
-          supportCount: 0,
-          reconsiderCount: 0,
-          viewsCount: 0,
-          userVotes: {},
-          comments: [],
-          isFlagged: isSensitive,
-          approved: !isSensitive,
-          image: payload.image || null,
-          bgStyle: payload.bgStyle,
-          poll: payload.poll || null
-        });
+      const firestorePayload = sanitizeFirestoreValue({
+        userId: activeUser.uid,
+        user: activeUser.displayName,
+        content: payload.content,
+        caption: payload.caption || '',
+        category: payload.category,
+        privacy: payload.privacy,
+        time: serverTimestamp(),
+        supportCount: 0,
+        reconsiderCount: 0,
+        viewsCount: 0,
+        commentsCount: 0,
+        userVotes: {},
+        comments: [],
+        isFlagged: isSensitive,
+        approved: !isSensitive,
+        image: payload.image || null,
+        bgStyle: payload.bgStyle || 'default',
+        poll: payload.poll || null
+      });
 
-        // Broadcast notification using the real persisted Firestore post ID so followers deep-link cleanly
-        if (activeUser.uid && createdRef?.id) {
-          notificationService.notifyFollowersOfNewPost({
-            authorId: activeUser.uid,
-            authorName: activeUser.displayName || 'Community Member',
-            postId: createdRef.id,
-            content: payload.content,
-            category: payload.category
-          }).catch(() => {});
-        }
+      const createdRef = await addDoc(collection(db, 'posts'), firestorePayload);
+
+      // Swap temporary optimistic ID to real Firestore document ID immediately
+      if (createdRef?.id) {
+        setPosts(prev => prev.map(p => (p.id === tempPostId ? { ...p, id: createdRef.id } : p)));
       }
-    } catch (e) {
+
+      if (addHasanat) addHasanat(5);
+      setPublishSuccessMessage(`✨ Reflection published to ${payload.privacy === 'public' ? 'Global Ummah' : 'Friends Circle'}! (+5 Hasanat)`);
+      setTimeout(() => setPublishSuccessMessage(null), 4500);
+
+      // Broadcast notification using the real persisted Firestore post ID so followers deep-link cleanly
+      if (activeUser.uid && createdRef?.id) {
+        notificationService.notifyFollowersOfNewPost({
+          authorId: activeUser.uid,
+          authorName: activeUser.displayName || 'Community Member',
+          postId: createdRef.id,
+          content: payload.content,
+          category: payload.category
+        }).catch(() => {});
+      }
+    } catch (e: any) {
+      setPosts(prev => prev.filter(p => p.id !== tempPostId));
+      showPublishError(e?.message ? `Could not publish reflection: ${e.message}` : 'Could not publish reflection. Please try again.');
       handleFirestoreError(e, OperationType.CREATE, 'posts');
     }
   };
@@ -1640,10 +1719,13 @@ export default function FeedView({
   const handleReportPost = (postId: string) => {
     const post = posts.find(p => p.id === postId);
     if (post) {
-      setSelectedPostForReport(post);
+      setSelectedPostForReport({
+        ...post,
+        userId: post.userId || (post as any).authorId || '',
+      });
       setIsReportModalOpen(true);
     } else {
-      setSelectedPostForReport({ id: postId, user: 'Community Member', content: '' } as any);
+      setSelectedPostForReport({ id: postId, user: 'Community Member', userId: '', content: '' } as any);
       setIsReportModalOpen(true);
     }
   };
@@ -1714,9 +1796,10 @@ export default function FeedView({
       const activeUser = getActiveUser();
       const callerIsAdmin = AdminConfigService.isAdminUser(activeUser);
       const post = posts.find(p => p.id === postId);
+      const previousComments = post?.comments || [];
       if (post) {
         const isAllowedToRemove = (itemOwnerId?: string) => callerIsAdmin || (!!activeUser?.uid && itemOwnerId === activeUser.uid);
-        let updatedComments = [...(post.comments || [])];
+        let updatedComments = [...previousComments];
         if (parentCommentId) {
           updatedComments = updatedComments.map(c => {
             if (c.id === parentCommentId) {
@@ -1730,36 +1813,57 @@ export default function FeedView({
         } else {
           updatedComments = updatedComments.filter(c => c.id !== commentId || !isAllowedToRemove(c.userId));
         }
-        setPosts(posts.map(p => p.id === postId ? { ...p, comments: updatedComments } : p));
+        setPosts(prev => prev.map(p => p.id === postId ? { ...p, comments: updatedComments } : p));
       }
       setConfirmAction(null);
 
-      if (commentId && post) {
+      if (commentId && post && auth.currentUser) {
         try {
           const postRef = doc(db, 'posts', postId);
-          const currentPostComments = post.comments || [];
           const isAllowedToRemove = (itemOwnerId?: string) => callerIsAdmin || (!!activeUser?.uid && itemOwnerId === activeUser.uid);
-          let filteredList: Comment[] = [];
-          if (parentCommentId) {
-            filteredList = currentPostComments.map(c => {
-              if (c.id === parentCommentId) {
-                return {
-                  ...c,
-                  replies: (c.replies || []).filter(r => r.id !== commentId || !isAllowedToRemove(r.userId))
-                };
-              }
-              return c;
+          const committedList = await runTransaction(db, async (tx) => {
+            const snap = await tx.get(postRef);
+            if (!snap.exists()) throw new Error('Post not found.');
+            const serverComments: Comment[] = Array.isArray(snap.data()?.comments) ? snap.data()!.comments : [];
+            let filteredList: Comment[] = [];
+            if (parentCommentId) {
+              filteredList = serverComments.map(c => {
+                if (c.id === parentCommentId) {
+                  return {
+                    ...c,
+                    replies: (c.replies || []).filter(r => r.id !== commentId || !isAllowedToRemove(r.userId))
+                  };
+                }
+                return c;
+              });
+            } else {
+              filteredList = serverComments.filter(c => c.id !== commentId || !isAllowedToRemove(c.userId));
+            }
+            const sanitizedList = sanitizeFirestoreValue(filteredList);
+            tx.update(postRef, {
+              comments: sanitizedList,
+              commentsCount: countPostComments(sanitizedList),
             });
-          } else {
-            filteredList = currentPostComments.filter(c => c.id !== commentId || !isAllowedToRemove(c.userId));
-          }
-          await updateDoc(postRef, { comments: filteredList });
+            return sanitizedList;
+          });
+          setPosts(prev => prev.map(p => p.id === postId ? { ...p, comments: committedList } : p));
         } catch (e) {
-          handleFirestoreError(e, OperationType.UPDATE, `posts/${postId}/comments`);
+          setPosts(prev => prev.map(p => p.id === postId ? { ...p, comments: previousComments } : p));
+          showPublishError('Could not delete comment. Please try again.');
+          console.warn('Firestore delete comment error:', e);
         }
       }
+    } else if (confirmAction.type === 'delete_wisdom') {
+      const targetId = confirmAction.id;
+      const targetTitle = adminTeachings.find(t => t.id === targetId)?.title || 'teaching card';
+      setConfirmAction(null);
+      const success = await IslamicWisdomService.deleteTeaching(targetId);
+      if (success) {
+        setPublishSuccessMessage(`Removed teaching "${targetTitle}" from Cloud Firestore.`);
+        setTimeout(() => setPublishSuccessMessage(null), 3500);
+      }
     } else if (confirmAction.type === 'report') {
-      setPosts(posts.map(p => p.id === confirmAction.id ? { ...p, isFlagged: true, approved: false } : p));
+      setPosts(prev => prev.map(p => p.id === confirmAction.id ? { ...p, isFlagged: true, approved: false } : p));
       setConfirmAction(null);
       try {
         await updateDoc(doc(db, 'posts', confirmAction.id), { isFlagged: true, approved: false });
@@ -1814,71 +1918,118 @@ export default function FeedView({
     }
   };
 
-  const handleCommentSubmit = async (postId: string, parentCommentId?: string, replyToUser?: string) => {
+  const handleCommentSubmit = async (
+    postId: string,
+    parentCommentId?: string,
+    replyToUser?: string,
+    override?: { text?: string; imageUrl?: string; imageCaption?: string; throwOnError?: boolean }
+  ) => {
     const activeUser = getActiveUser();
-    const textToSubmit = parentCommentId ? replyText.trim() : (activePostComment?.postId === postId ? activePostComment.text.trim() : '');
-    
-    // Check if there is an image attached
-    const attachedImage = parentCommentId 
-      ? (replyImageAttachment?.commentId === parentCommentId ? replyImageAttachment.imageUrl : undefined)
-      : (commentImageAttachment?.postId === postId ? commentImageAttachment.imageUrl : undefined);
-    
-    const attachedCaption = parentCommentId 
-      ? (replyImageAttachment?.commentId === parentCommentId ? replyImageAttachment.caption : undefined)
-      : (commentImageAttachment?.postId === postId ? commentImageAttachment.caption : undefined);
+    if (!activeUser || !auth.currentUser) {
+      const msg = 'Please sign in to post a comment so all users can see it.';
+      showPublishError(msg);
+      if (override?.throwOnError) throw new Error(msg);
+      return;
+    }
+
+    const textToSubmit =
+      override?.text !== undefined
+        ? override.text.trim()
+        : parentCommentId
+        ? replyText.trim()
+        : activePostComment?.postId === postId
+        ? activePostComment.text.trim()
+        : '';
+
+    const attachedImage =
+      override?.imageUrl !== undefined
+        ? override.imageUrl
+        : parentCommentId
+        ? replyImageAttachment?.commentId === parentCommentId
+          ? replyImageAttachment.imageUrl
+          : undefined
+        : commentImageAttachment?.postId === postId
+        ? commentImageAttachment.imageUrl
+        : undefined;
+
+    const attachedCaption =
+      override?.imageCaption !== undefined
+        ? override.imageCaption
+        : parentCommentId
+        ? replyImageAttachment?.commentId === parentCommentId
+          ? replyImageAttachment.caption
+          : undefined
+        : commentImageAttachment?.postId === postId
+        ? commentImageAttachment.caption
+        : undefined;
 
     // If neither text nor image is present, ignore
-    if ((!textToSubmit && !attachedImage) || !activeUser) return;
+    if (!textToSubmit && !attachedImage) return;
 
     playHapticAudio('publish');
 
     const finalText = textToSubmit || (attachedCaption ? attachedCaption : 'Shared a spiritual moment 📸✨');
 
-    const newComment: Comment = {
-      id: `c-${Date.now()}-${Math.random().toString(36).substring(2, 6)}`,
+    const newComment: Comment = sanitizeFirestoreValue({
+      id: `c-${Date.now()}-${Math.random().toString(36).substring(2, 7)}`,
       userId: activeUser.uid,
       user: activeUser.displayName,
       text: finalText,
-      imageUrl: attachedImage,
-      imageCaption: attachedCaption,
-      replyToUser: replyToUser || undefined,
-      replyToCommentId: parentCommentId || undefined,
-      parentCommentId: parentCommentId || undefined,
+      ...(attachedImage ? { imageUrl: attachedImage } : {}),
+      ...(attachedCaption ? { imageCaption: attachedCaption } : {}),
+      ...(replyToUser ? { replyToUser } : {}),
+      ...(parentCommentId ? { replyToCommentId: parentCommentId, parentCommentId } : {}),
       time: new Date().toISOString(),
       ameens: 0,
       hearts: 0,
       likes: 0,
       userReactions: {},
       replies: []
-    };
+    });
 
-    const post = posts.find(p => p.id === postId);
-    if (post) {
-      let updatedComments = [...(post.comments || [])];
+    const appendCommentToList = (list: Comment[]): Comment[] => {
       if (parentCommentId) {
         let parentFound = false;
-        updatedComments = updatedComments.map(c => {
+        const mapped = list.map(c => {
           if (c.id === parentCommentId) {
             parentFound = true;
+            const existingReplies = Array.isArray(c.replies) ? c.replies : [];
+            if (existingReplies.some(r => r.id === newComment.id)) return c;
             return {
               ...c,
-              replies: [...(c.replies || []), newComment]
+              replies: [...existingReplies, newComment]
             };
           }
           return c;
         });
-        if (!parentFound) {
-          updatedComments.push(newComment);
+        if (!parentFound && !mapped.some(c => c.id === newComment.id)) {
+          return [...mapped, newComment];
         }
-      } else {
-        updatedComments.push(newComment);
+        return mapped;
       }
-      setPosts(posts.map(p => p.id === postId ? { ...p, comments: updatedComments } : p));
-    }
+      if (list.some(c => c.id === newComment.id)) return list;
+      return [...list, newComment];
+    };
 
+    const removeCommentFromList = (list: Comment[]): Comment[] =>
+      list
+        .filter(c => c.id !== newComment.id)
+        .map(c =>
+          Array.isArray(c.replies)
+            ? { ...c, replies: c.replies.filter(r => r.id !== newComment.id) }
+            : c
+        );
+
+    const post = posts.find(p => p.id === postId);
+
+    // Optimistic UI update while Firestore transaction runs
+    setPosts(prev =>
+      prev.map(p =>
+        p.id === postId ? { ...p, comments: appendCommentToList(p.comments || []) } : p
+      )
+    );
     setExpandedCommentsPostId(postId);
-    if (addHasanat) addHasanat(attachedImage ? 3 : 2);
-    
+
     if (parentCommentId) {
       setReplyingTo(null);
       setReplyText('');
@@ -1889,52 +2040,63 @@ export default function FeedView({
     }
     setActivePhotoPicker(null);
 
-    // Send notification EXCLUSIVELY to the original post creator (never to the commenter or third parties)
-    if (post && post.userId && post.userId !== activeUser.uid) {
-      try {
-        notificationService.sendCommentNotificationToPostCreator({
-          postCreatorId: post.userId,
-          commenterId: activeUser.uid,
-          commenterName: activeUser.displayName || 'Community Member',
-          commentText: finalText,
-          postId: postId,
-          parentCommentId: parentCommentId || null
-        }).catch(() => {});
-      } catch (err) {
-        console.warn("Exclusive post creator notification failed:", err);
-      }
-    }
-
-    if (auth.currentUser) {
-      try {
-        const postRef = doc(db, 'posts', postId);
-        if (post) {
-          const currentPostComments = post.comments || [];
-          let updatedList: Comment[] = [];
-          if (parentCommentId) {
-            let parentFound = false;
-            updatedList = currentPostComments.map(c => {
-              if (c.id === parentCommentId) {
-                parentFound = true;
-                return {
-                  ...c,
-                  replies: [...(c.replies || []), newComment]
-                };
-              }
-              return c;
-            });
-            if (!parentFound) {
-              updatedList.push(newComment);
-            }
-          } else {
-            updatedList = [...currentPostComments, newComment];
-          }
-          await updateDoc(postRef, {
-            comments: updatedList
-          });
+    try {
+      const postRef = doc(db, 'posts', postId);
+      const committedComments = await runTransaction(db, async (tx) => {
+        const snap = await tx.get(postRef);
+        if (!snap.exists()) {
+          throw new Error('This post is still syncing. Please wait a moment and try again.');
         }
-      } catch (e) {
-        handleFirestoreError(e, OperationType.UPDATE, `posts/${postId}/comments`);
+        const serverData = snap.data() || {};
+        const serverComments: Comment[] = Array.isArray(serverData.comments) ? serverData.comments : [];
+        const merged = sanitizeFirestoreValue(appendCommentToList(serverComments));
+        tx.update(postRef, {
+          comments: merged,
+          commentsCount: countPostComments(merged)
+        });
+        return merged;
+      });
+
+      setPosts(prev =>
+        prev.map(p =>
+          p.id === postId ? { ...p, comments: committedComments } : p
+        )
+      );
+
+      if (addHasanat) addHasanat(attachedImage ? 3 : 2);
+
+      // Send notification EXCLUSIVELY to the original post creator (never to the commenter or third parties)
+      if (post && post.userId && post.userId !== activeUser.uid) {
+        try {
+          notificationService.sendCommentNotificationToPostCreator({
+            postCreatorId: post.userId,
+            commenterId: activeUser.uid,
+            commenterName: activeUser.displayName || 'Community Member',
+            commentText: finalText,
+            postId: postId,
+            parentCommentId: parentCommentId || null
+          }).catch(() => {});
+        } catch (err) {
+          console.warn("Exclusive post creator notification failed:", err);
+        }
+      }
+    } catch (e: any) {
+      // Revert optimistic comment so UI matches server truth if save failed
+      setPosts(prev =>
+        prev.map(p =>
+          p.id === postId ? { ...p, comments: removeCommentFromList(p.comments || []) } : p
+        )
+      );
+      if (!parentCommentId && override?.text === undefined) {
+        setActivePostComment({ postId, text: textToSubmit });
+      }
+      const errMsg = e?.message?.includes('permission') || e?.code === 'permission-denied'
+        ? 'Permission denied while saving comment. Please sign out and sign back in.'
+        : e?.message || 'Could not save your comment to Noor Talk. Please try again.';
+      showPublishError(errMsg);
+      console.warn('Firestore comment transaction failed:', e);
+      if (override?.throwOnError) {
+        throw e instanceof Error ? e : new Error(errMsg);
       }
     }
   };
@@ -1947,51 +2109,66 @@ export default function FeedView({
     parentCommentId?: string
   ) => {
     const activeUser = getActiveUser();
-    if (!activeUser) return;
+    if (!activeUser || !auth.currentUser) return;
 
     playHapticAudio('like');
     if (addHasanat) addHasanat(1);
 
     const post = posts.find(p => p.id === postId);
     if (!post) return;
+    const previousComments = post.comments || [];
 
-    const mutateComment = (c: Comment): Comment => {
-      if (c.id === commentId) {
-        const userReactions = { ...(c.userReactions || {}) };
-        const currentReaction = userReactions[activeUser.uid];
-        let hearts = c.hearts || c.likes || 0;
-        let ameens = c.ameens || 0;
+    const applyReactionToList = (list: Comment[]): Comment[] => {
+      const mutateComment = (c: Comment): Comment => {
+        if (c.id === commentId) {
+          const userReactions = { ...(c.userReactions || {}) };
+          const currentReaction = userReactions[activeUser.uid];
+          let hearts = c.hearts || c.likes || 0;
+          let ameens = c.ameens || 0;
 
-        if (currentReaction === reactionType) {
-          delete userReactions[activeUser.uid];
-          if (reactionType === 'ameen') ameens = Math.max(0, ameens - 1);
-          else hearts = Math.max(0, hearts - 1);
-        } else {
-          if (currentReaction === 'ameen') ameens = Math.max(0, ameens - 1);
-          if (currentReaction === 'heart' || currentReaction === 'like') hearts = Math.max(0, hearts - 1);
+          if (currentReaction === reactionType) {
+            delete userReactions[activeUser.uid];
+            if (reactionType === 'ameen') ameens = Math.max(0, ameens - 1);
+            else hearts = Math.max(0, hearts - 1);
+          } else {
+            if (currentReaction === 'ameen') ameens = Math.max(0, ameens - 1);
+            if (currentReaction === 'heart' || currentReaction === 'like') hearts = Math.max(0, hearts - 1);
 
-          userReactions[activeUser.uid] = reactionType;
-          if (reactionType === 'ameen') ameens += 1;
-          else hearts += 1;
+            userReactions[activeUser.uid] = reactionType;
+            if (reactionType === 'ameen') ameens += 1;
+            else hearts += 1;
+          }
+
+          return { ...c, hearts, likes: hearts, ameens, userReactions };
         }
-
-        return { ...c, hearts, likes: hearts, ameens, userReactions };
-      }
-      if (c.replies && c.replies.length > 0) {
-        return { ...c, replies: c.replies.map(mutateComment) };
-      }
-      return c;
+        if (c.replies && c.replies.length > 0) {
+          return { ...c, replies: c.replies.map(mutateComment) };
+        }
+        return c;
+      };
+      return list.map(mutateComment);
     };
 
-    const updatedComments = (post.comments || []).map(mutateComment);
-    setPosts(posts.map(p => p.id === postId ? { ...p, comments: updatedComments } : p));
+    const optimisticComments = applyReactionToList(previousComments);
+    setPosts(prev => prev.map(p => p.id === postId ? { ...p, comments: optimisticComments } : p));
 
     setPublishSuccessMessage(reactionType === 'ameen' ? "🤲 Ameen recorded (+5 Hasanat!)" : "❤️ Noor reaction sent (+5 Hasanat!)");
     setTimeout(() => setPublishSuccessMessage(null), 2500);
 
     try {
       const postRef = doc(db, 'posts', postId);
-      await updateDoc(postRef, { comments: updatedComments });
+      const committedComments = await runTransaction(db, async (tx) => {
+        const snap = await tx.get(postRef);
+        if (!snap.exists()) throw new Error('Post not found.');
+        const serverComments: Comment[] = Array.isArray(snap.data()?.comments) ? snap.data()!.comments : [];
+        const updated = sanitizeFirestoreValue(applyReactionToList(serverComments));
+        tx.update(postRef, {
+          comments: updated,
+          commentsCount: countPostComments(updated)
+        });
+        return updated;
+      });
+      setPosts(prev => prev.map(p => p.id === postId ? { ...p, comments: committedComments } : p));
 
       // Notify comment author
       const targetComment = (post.comments || []).find(c => c.id === commentId) || 
@@ -2013,36 +2190,55 @@ export default function FeedView({
         }).catch(() => {});
       }
     } catch (e) {
-      handleFirestoreError(e, OperationType.UPDATE, `posts/${postId}/comments`);
+      setPosts(prev => prev.map(p => p.id === postId ? { ...p, comments: previousComments } : p));
+      showPublishError('Could not save reaction. Please try again.');
+      console.warn('Firestore comment reaction failed:', e);
     }
   };
 
   // 📌 Pin/Unpin Comment (for Post Author or Scholars/Admins)
   const handleTogglePinComment = async (postId: string, commentId: string) => {
     const post = posts.find(p => p.id === postId);
-    if (!post) return;
+    if (!post || !auth.currentUser) return;
+    const previousComments = post.comments || [];
 
-    let wasPinned = false;
-    const updatedComments = (post.comments || []).map(c => {
-      if (c.id === commentId) {
-        wasPinned = !c.isPinned;
-        return { ...c, isPinned: !c.isPinned };
-      }
-      return c;
-    });
+    const applyPinToList = (list: Comment[]) => {
+      let pinnedNow = false;
+      const mapped = list.map(c => {
+        if (c.id === commentId) {
+          pinnedNow = !c.isPinned;
+          return { ...c, isPinned: pinnedNow };
+        }
+        return c;
+      });
+      mapped.sort((a, b) => (b.isPinned ? 1 : 0) - (a.isPinned ? 1 : 0));
+      return { mapped, pinnedNow };
+    };
 
-    // Sort pinned comments to the top
-    updatedComments.sort((a, b) => (b.isPinned ? 1 : 0) - (a.isPinned ? 1 : 0));
-    setPosts(posts.map(p => p.id === postId ? { ...p, comments: updatedComments } : p));
+    const { mapped: optimisticComments, pinnedNow } = applyPinToList(previousComments);
+    setPosts(prev => prev.map(p => p.id === postId ? { ...p, comments: optimisticComments } : p));
 
-    setPublishSuccessMessage(wasPinned ? "📌 Reflection pinned to top!" : "Unpinned reflection");
+    setPublishSuccessMessage(pinnedNow ? "📌 Reflection pinned to top!" : "Unpinned reflection");
     setTimeout(() => setPublishSuccessMessage(null), 2500);
 
-    if (auth.currentUser) {
-      try {
-        const postRef = doc(db, 'posts', postId);
-        await updateDoc(postRef, { comments: updatedComments });
-      } catch (e) {}
+    try {
+      const postRef = doc(db, 'posts', postId);
+      const committed = await runTransaction(db, async (tx) => {
+        const snap = await tx.get(postRef);
+        if (!snap.exists()) throw new Error('Post not found.');
+        const serverComments: Comment[] = Array.isArray(snap.data()?.comments) ? snap.data()!.comments : [];
+        const { mapped } = applyPinToList(serverComments);
+        const sanitized = sanitizeFirestoreValue(mapped);
+        tx.update(postRef, {
+          comments: sanitized,
+          commentsCount: countPostComments(sanitized)
+        });
+        return sanitized;
+      });
+      setPosts(prev => prev.map(p => p.id === postId ? { ...p, comments: committed } : p));
+    } catch (e) {
+      setPosts(prev => prev.map(p => p.id === postId ? { ...p, comments: previousComments } : p));
+      showPublishError('Could not update pinned comment. Please try again.');
     }
   };
 
@@ -2114,7 +2310,6 @@ export default function FeedView({
     return matchesCategory && matchesPrivacy && matchesHashtag;
   });
 
-  const currentUser: any = getActiveUser();
   const isAdmin = AdminConfigService.isAdminUser(currentUser);
 
   // Live Khatam Journey aggregate stats from Firebase/Local broadcasts
@@ -2398,7 +2593,7 @@ export default function FeedView({
             const next = new Set(prev);
             next.add(storyId);
             try {
-              localStorage.setItem('sanctuary_seen_stories', JSON.stringify(Array.from(next)));
+              setUserScopedItem('sanctuary_seen_stories', JSON.stringify(Array.from(next)), currentUser);
             } catch {}
             return next;
           });
@@ -3575,6 +3770,17 @@ export default function FeedView({
             >
               <Sparkles size={14} className="text-amber-300" />
               <span>{publishSuccessMessage}</span>
+            </motion.div>
+          )}
+          {publishErrorMessage && (
+            <motion.div
+              initial={{ opacity: 0, y: -10, scale: 0.95 }}
+              animate={{ opacity: 1, y: 0, scale: 1 }}
+              exit={{ opacity: 0, y: -10, scale: 0.95 }}
+              className="p-3.5 bg-rose-500/20 border border-rose-500/40 rounded-2xl text-xs font-bold text-rose-200 text-center flex items-center justify-center gap-2 shadow-lg"
+            >
+              <AlertCircle size={14} className="text-rose-300 shrink-0" />
+              <span>{publishErrorMessage}</span>
             </motion.div>
           )}
         </AnimatePresence>
@@ -5572,14 +5778,21 @@ export default function FeedView({
         currentUser={getActiveUser()}
         followedUserIds={followedUserIds}
         onToggleFollow={(creatorId, creatorName, isScholar) => handleToggleFollow(creatorId, creatorName, isScholar)}
-        onAddComment={async (postId, text) => {
-          setActivePostComment({ postId, text });
-          await handleCommentSubmit(postId);
+        onAddComment={async (postId, text, imageAttachment) => {
+          await handleCommentSubmit(postId, undefined, undefined, {
+            text,
+            imageUrl: imageAttachment?.imageUrl,
+            imageCaption: imageAttachment?.caption,
+            throwOnError: true,
+          });
         }}
-        onAddReply={async (postId, parentId, text, replyToUser) => {
-          setReplyingTo({ postId, parentCommentId: parentId, commentId: parentId, userName: replyToUser || '' });
-          setReplyText(text);
-          await handleCommentSubmit(postId, parentId, replyToUser);
+        onAddReply={async (postId, parentId, text, replyToUser, imageAttachment) => {
+          await handleCommentSubmit(postId, parentId, replyToUser, {
+            text,
+            imageUrl: imageAttachment?.imageUrl,
+            imageCaption: imageAttachment?.caption,
+            throwOnError: true,
+          });
         }}
         onVote={(postId, type) => handleVote(postId, type)}
         onCommentReaction={(postId, commentId, reaction, parentCommentId) => handleCommentReaction(postId, commentId, reaction, parentCommentId)}

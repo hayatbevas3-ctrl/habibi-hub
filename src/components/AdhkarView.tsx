@@ -35,6 +35,7 @@ import { VoiceService, VoicePlaybackState } from '../services/voiceService.ts';
 import { ALL_NAMES_OF_ALLAH, NameOfAllah } from '../data/namesOfAllahData.ts';
 import { DuaAudioService, DUA_RECITERS, DUA_AMBIENT_SOUNDS } from '../services/duaAudioService.ts';
 import duaTasbihBg from '../assets/images/resource_dua_tasbih_1795771956284.jpg';
+import { getUserScopedItem, setUserScopedItem } from '../lib/userStorage.ts';
 
 const NAMES_OF_ALLAH = ALL_NAMES_OF_ALLAH;
 
@@ -120,26 +121,39 @@ export default function AdhkarView({
     };
   }, []);
 
-  // Sync completion states
+  // Sync completion states per user account
   useEffect(() => {
-    if (!currentUser?.uid || currentUser.uid.startsWith('local_') || currentUser.uid.startsWith('rest_') || !auth.currentUser) {
-      const saved = localStorage.getItem('guest-adhkar-progress');
+    setCompletedMap({});
+    setCounterMap({});
+
+    const loadLocal = () => {
+      const saved = getUserScopedItem('guest-adhkar-progress', currentUser);
       if (saved) {
         try {
           setCompletedMap(JSON.parse(saved));
+          return;
         } catch (e) {}
       }
-      return;
+      setCompletedMap({});
+    };
+
+    if (!currentUser?.uid || currentUser.uid.startsWith('local_') || currentUser.uid.startsWith('rest_') || !auth.currentUser) {
+      loadLocal();
+      const onSwitch = () => loadLocal();
+      window.addEventListener('sanctuary_account_switched', onSwitch);
+      return () => window.removeEventListener('sanctuary_account_switched', onSwitch);
     }
 
     const unsub = onSnapshot(doc(db, `users/${auth.currentUser.uid}/adhkarProgress/all`), (docSnap) => {
       if (docSnap.exists()) {
         setCompletedMap(docSnap.data() as Record<string, boolean>);
+      } else {
+        setCompletedMap({});
       }
     }, () => {});
 
     return () => unsub();
-  }, [currentUser]);
+  }, [currentUser?.uid]);
 
   // Haptic feedback helper
   const triggerHaptic = () => {
@@ -212,14 +226,14 @@ export default function AdhkarView({
       incrementDua();
     }
 
-    if (currentUser) {
+    if (currentUser?.uid && !currentUser.uid.startsWith('local_') && !currentUser.uid.startsWith('rest_') && auth.currentUser) {
       try {
-        await setDoc(doc(db, `users/${currentUser.uid}/adhkarProgress/all`), newMap, { merge: true });
+        await setDoc(doc(db, `users/${auth.currentUser.uid}/adhkarProgress/all`), newMap, { merge: true });
       } catch (err) {
         handleFirestoreError(err, OperationType.WRITE, `adhkarProgress/all`);
       }
     } else {
-      localStorage.setItem('guest-adhkar-progress', JSON.stringify(newMap));
+      setUserScopedItem('guest-adhkar-progress', JSON.stringify(newMap), currentUser);
     }
   };
 

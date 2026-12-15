@@ -1,6 +1,8 @@
 // Dedicated Audio Engine for Sacred Supplications (Dua) Library
 // Supports Voice Reciters & Immersive Ambient Soundscapes (Rain, Madinah Breeze, River, Tahajjud Wind, 432Hz Drone)
 
+import { NativeAudioBridge } from './nativeAudioService';
+
 export interface DuaReciter {
   id: string;
   name: string;
@@ -69,15 +71,15 @@ export const DUA_RECITERS: DuaReciter[] = [
     sampleAudio: 'https://everyayah.com/data/Ghamadi_40kbps/001001.mp3'
   },
   {
-    id: 'ibn_bashiir',
-    name: 'Sheikh Ibn Bashiir',
-    arabicName: 'الشيخ ابن بشير',
-    description: 'Emotive, heart-stirring East African recitation noted for soulful delivery and poignant depth',
-    style: 'Soulful East African Murattal',
-    voiceLang: 'ar-SA',
+    id: 'noreen_siddiq',
+    name: 'Sheikh Noreen Mohammad Siddiq',
+    arabicName: 'الشيخ نورين محمد صديق',
+    description: 'Beloved Sudanese Qari renowned for soulful, heart-stirring recitation with poignant Khushoo',
+    style: 'Soulful Sudanese & East African Murattal',
+    voiceLang: 'ar-SD',
     rate: 0.9,
     pitch: 0.98,
-    sampleAudio: 'https://everyayah.com/data/Abu_Bakr_Ash-Shaatree_128kbps/001001.mp3'
+    sampleAudio: 'https://cdn.mp3quran.net/audio/noreen-siddiq/r1/001.mp3'
   },
   {
     id: 'ai_sanctuary',
@@ -158,10 +160,33 @@ export class DuaAudioService {
   private static audioElement: HTMLAudioElement | null = null;
   private static isPlayingAmbient: boolean = false;
   private static currentAmbientId: string = 'none';
+  private static usingNativeMedia: boolean = false;
+  private static nativeListenerAttached: boolean = false;
+
+  private static ensureNativeSync() {
+    if (this.nativeListenerAttached || typeof window === 'undefined') return;
+    this.nativeListenerAttached = true;
+    NativeAudioBridge.onAndroidMediaState((state) => {
+      if (!this.usingNativeMedia) return;
+      if (state.event === 'stopped' || !state.active || state.sessionId !== 'dua_ambient') {
+        this.usingNativeMedia = false;
+        this.isPlayingAmbient = false;
+        window.dispatchEvent(new CustomEvent('sanctuary_dua_audio_changed', {
+          detail: { isAmbientPlaying: false }
+        }));
+        return;
+      }
+      this.isPlayingAmbient = Boolean(state.isPlaying);
+      window.dispatchEvent(new CustomEvent('sanctuary_dua_audio_changed', {
+        detail: { isAmbientPlaying: this.isPlayingAmbient }
+      }));
+    });
+  }
 
   static getPreferences(): DuaAudioPreferences {
     try {
-      const reciterId = localStorage.getItem('sanctuary_dua_reciter') || 'alafasy';
+      const rawReciterId = localStorage.getItem('sanctuary_dua_reciter') || 'alafasy';
+      const reciterId = rawReciterId === 'ibn_bashiir' ? 'noreen_siddiq' : rawReciterId;
       const ambientSoundId = localStorage.getItem('sanctuary_dua_ambient_sound') || 'none';
       const volumeStr = localStorage.getItem('sanctuary_dua_ambient_vol');
       const ambientVolume = volumeStr !== null ? parseFloat(volumeStr) : 0.35;
@@ -209,6 +234,9 @@ export class DuaAudioService {
         this.synthGain.gain.setTargetAtTime(clamped * 0.25, this.audioCtx.currentTime, 0.1);
       } catch {}
     }
+    if (this.usingNativeMedia) {
+      NativeAudioBridge.mediaSetVolume(Math.max(0, Math.min(1, clamped * 0.65)));
+    }
     if (this.audioElement) {
       this.audioElement.volume = clamped;
     }
@@ -251,10 +279,29 @@ export class DuaAudioService {
     }
 
     this.stopAmbient();
+    this.ensureNativeSync();
 
     const soundDef = DUA_AMBIENT_SOUNDS.find((s) => s.id === targetId);
     const canTryRemote = Boolean(soundDef?.audioUrl && (typeof navigator === 'undefined' || navigator.onLine !== false));
     if (canTryRemote && soundDef?.audioUrl) {
+      if (NativeAudioBridge.hasBackgroundMediaService()) {
+        const startedNative = NativeAudioBridge.playMediaSingleNative({
+          url: soundDef.audioUrl,
+          title: soundDef.name,
+          subtitle: soundDef.arabicName || 'Sanctuary Soundscape',
+          volume: Math.max(0, Math.min(1, targetVol * 0.65)),
+          loop: true,
+          sessionId: 'dua_ambient',
+          route: '/#/resources?resId=adhkar',
+        });
+        if (startedNative) {
+          this.usingNativeMedia = true;
+          this.isPlayingAmbient = true;
+          this.currentAmbientId = targetId;
+          return;
+        }
+      }
+
       try {
         const audio = new Audio(soundDef.audioUrl);
         audio.setAttribute('playsinline', 'true');
@@ -275,9 +322,30 @@ export class DuaAudioService {
           this.playHarmonicPad(targetId, targetVol);
         };
         audio.onerror = fallbackToSynth;
+        audio.onplay = () => {
+          NativeAudioBridge.updateBrowserMediaPlaybackState('playing');
+        };
+        audio.onpause = () => {
+          NativeAudioBridge.updateBrowserMediaPlaybackState('paused');
+        };
         this.audioElement = audio;
         this.isPlayingAmbient = true;
         this.currentAmbientId = targetId;
+        NativeAudioBridge.setBrowserMediaSession({
+          title: soundDef.name,
+          artist: soundDef.arabicName || 'Sanctuary Soundscape',
+          album: 'Muslim Habibi • Ambient Soundscapes',
+          playbackState: 'playing',
+          onPlay: () => {
+            audio.play().catch(() => {});
+          },
+          onPause: () => {
+            audio.pause();
+          },
+          onStop: () => {
+            this.stopAmbient();
+          },
+        });
         audio.play().catch(fallbackToSynth);
         return;
       } catch {
@@ -347,6 +415,10 @@ export class DuaAudioService {
 
   static stopAmbient() {
     this.isPlayingAmbient = false;
+    if (this.usingNativeMedia) {
+      this.usingNativeMedia = false;
+      NativeAudioBridge.mediaStop();
+    }
     if (this.synthOscillators.length > 0) {
       this.synthOscillators.forEach(node => {
         try {
@@ -374,6 +446,7 @@ export class DuaAudioService {
         this.audioElement.src = '';
       } catch {}
       this.audioElement = null;
+      NativeAudioBridge.clearBrowserMediaSession();
     }
   }
 

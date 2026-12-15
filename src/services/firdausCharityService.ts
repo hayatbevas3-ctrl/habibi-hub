@@ -669,7 +669,11 @@ export const firdausCharityService = {
   ): () => void {
     const localDonations = readLocal<FirdausCharityDonation[]>(DONATIONS_STORAGE_KEY, []);
     onUpdate(
-      isAdmin ? localDonations : localDonations.filter((d) => !userId || d.donorId === userId)
+      isAdmin
+        ? localDonations
+        : userId
+        ? localDonations.filter((d) => d.donorId === userId)
+        : []
     );
 
     if (!auth.currentUser && (!userId || userId.startsWith('local_'))) {

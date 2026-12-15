@@ -43,6 +43,7 @@ import {
 import { auth, onAuthStateChanged } from '../lib/sanctuaryAuth.ts';
 import { handleFirestoreError, OperationType } from '../lib/utils.ts';
 import { apiFetch } from '../lib/api';
+import { getUserScopedItem, removeUserScopedItem, setUserScopedItem } from '../lib/userStorage.ts';
 import { telemetryService } from '../services/telemetryService.ts';
 import { VoiceService } from '../services/voiceService.ts';
 import GratitudeJournal from './GratitudeJournal.tsx';
@@ -116,22 +117,22 @@ const sanitizeSources = (raw: unknown): GroundingSource[] => {
   return out;
 };
 
-const readConvMetaMap = (convId: string): Record<string, MessageGroundMeta> => {
+const readConvMetaMap = (convId: string, uid?: string): Record<string, MessageGroundMeta> => {
   try {
-    const raw = localStorage.getItem(`sanctuary_ai_meta_${convId}`);
+    const raw = getUserScopedItem(`sanctuary_ai_meta_${convId}`, uid);
     return raw ? JSON.parse(raw) : {};
   } catch {
     return {};
   }
 };
 
-const saveConvMetaEntry = (convId: string, keys: string[], meta: MessageGroundMeta) => {
+const saveConvMetaEntry = (convId: string, keys: string[], meta: MessageGroundMeta, uid?: string) => {
   try {
-    const map = readConvMetaMap(convId);
+    const map = readConvMetaMap(convId, uid);
     for (const k of keys) {
       if (k) map[k] = meta;
     }
-    localStorage.setItem(`sanctuary_ai_meta_${convId}`, JSON.stringify(map));
+    setUserScopedItem(`sanctuary_ai_meta_${convId}`, JSON.stringify(map), uid);
   } catch {
     // ignore storage quota errors
   }
@@ -225,7 +226,7 @@ export default function CompanionView({
   const [pendingDeleteConvId, setPendingDeleteConvId] = useState<string | null>(null);
   const [responseLength, setResponseLength] = useState<AliyahLengthMode>(() => {
     try {
-      const saved = localStorage.getItem('aliyah_response_length_v2');
+      const saved = getUserScopedItem('aliyah_response_length_v2', currentUser);
       if (saved === 'short' || saved === 'balanced' || saved === 'long') return saved;
       return 'balanced';
     } catch {
@@ -234,17 +235,31 @@ export default function CompanionView({
   });
   const [webSearchEnabled, setWebSearchEnabled] = useState<boolean>(() => {
     try {
-      const saved = localStorage.getItem('aliyah_web_search');
+      const saved = getUserScopedItem('aliyah_web_search', currentUser);
       return saved === null ? true : saved === 'true';
     } catch {
       return true;
     }
   });
 
+  useEffect(() => {
+    setActiveConvId(null);
+    setMessages([]);
+    setConversations([]);
+    setStreamingReply(null);
+    setPendingDeleteConvId(null);
+    try {
+      const savedLen = getUserScopedItem('aliyah_response_length_v2', currentUser);
+      setResponseLength(savedLen === 'short' || savedLen === 'balanced' || savedLen === 'long' ? savedLen : 'balanced');
+      const savedSearch = getUserScopedItem('aliyah_web_search', currentUser);
+      setWebSearchEnabled(savedSearch === null ? true : savedSearch === 'true');
+    } catch {}
+  }, [currentUser?.uid]);
+
   const handleSetResponseLength = (mode: AliyahLengthMode) => {
     setResponseLength(mode);
     try {
-      localStorage.setItem('aliyah_response_length_v2', mode);
+      setUserScopedItem('aliyah_response_length_v2', mode, currentUser);
     } catch {
       // ignore storage errors
     }
@@ -254,7 +269,7 @@ export default function CompanionView({
     setWebSearchEnabled(prev => {
       const next = !prev;
       try {
-        localStorage.setItem('aliyah_web_search', String(next));
+        setUserScopedItem('aliyah_web_search', String(next), currentUser);
       } catch {
         // ignore storage errors
       }
@@ -540,7 +555,7 @@ export default function CompanionView({
     );
 
     const unsubscribe = onSnapshot(q, (snapshot) => {
-      const metaMap = readConvMetaMap(activeConvId);
+      const metaMap = readConvMetaMap(activeConvId, currentUser?.uid);
       const list = snapshot.docs.map(docSnap => {
         const base = { id: docSnap.id, ...docSnap.data() } as Message;
         const textContent = base.content || (base as any).text || '';
@@ -892,7 +907,7 @@ export default function CompanionView({
         setMessages(updatedMsgs);
       } else {
         const prefixKey = `txt:${assistantText.slice(0, 80)}`;
-        saveConvMetaEntry(currentConvId, [assistantMsg.id, prefixKey], groundMeta);
+        saveConvMetaEntry(currentConvId, [assistantMsg.id, prefixKey], groundMeta, currentUser?.uid);
         setMessages(prev => [...prev, assistantMsg]);
         try {
           const msgRef = collection(db, `ai_conversations/${currentConvId}/messages`);
@@ -1006,7 +1021,7 @@ export default function CompanionView({
         setActiveConvId(null);
         setMessages([]);
       }
-      localStorage.removeItem(`sanctuary_ai_meta_${id}`);
+      removeUserScopedItem(`sanctuary_ai_meta_${id}`, currentUser);
       
       const effectiveUid = currentUser?.uid || 'local_guest';
       if (!currentUser || !auth.currentUser || id.startsWith('local_conv_') || effectiveUid.startsWith('local_') || effectiveUid.startsWith('rest_')) {

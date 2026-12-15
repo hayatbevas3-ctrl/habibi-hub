@@ -158,6 +158,8 @@ export interface ReciterInfo {
   everyAyahFolder?: string;
   cdnBitrate?: number;
   cdnSlug?: string;
+  fullSurahServer?: string;
+  availableSurahs?: number[];
 }
 
 export const RECITERS: ReciterInfo[] = [
@@ -187,11 +189,57 @@ export const RECITERS: ReciterInfo[] = [
   { id: 31, name: 'Ibrahim Akhdar', slug: 'ar.ibrahimakhbar', cdnSlug: 'ar.ibrahimakhbar', cdnBitrate: 32, everyAyahFolder: 'Ibrahim_Akhdar_32kbps', sub: 'Madinah classical style' },
   { id: 32, name: 'Salah Al-Budair', slug: 'ar.salahalbudair', everyAyahFolder: 'Salah_Al_Budair_128kbps', sub: 'Imam of Prophet’s Mosque' },
   { id: 33, name: 'Ali Jaber', slug: 'ar.alijaber', everyAyahFolder: 'Ali_Jaber_64kbps', sub: 'Former Grand Imam of Makkah' },
-  { id: 26, name: 'Islam Sobhi', slug: 'ar.islamsobhi', everyAyahFolder: 'Alafasy_128kbps', sub: 'Calming, soothing recitation' },
-  { id: 27, name: 'Raad Al-Kurdi', slug: 'ar.raadalkurdi', everyAyahFolder: 'Minshawy_Murattal_128kbps', sub: 'Kurdish soulful vocal warmth' },
-  { id: 28, name: 'Hazza Al-Balushi', slug: 'ar.hazzaalbalushi', everyAyahFolder: 'Abdullah_Matroud_128kbps', sub: 'Soothing melodious delivery' },
-  { id: 29, name: 'Mansour Al-Salimi', slug: 'ar.mansoursalimi', everyAyahFolder: 'Yaser_Salamah_128kbps', sub: 'Moving motivational recitation' },
-  { id: 34, name: 'Ibn Bashiir', slug: 'ar.ibnbashiir', everyAyahFolder: 'Abu_Bakr_Ash-Shaatree_128kbps', sub: 'Soulful East African melody & poignant Khushoo' }
+  { id: 36, name: 'Abdullah Al-Matroud', slug: 'ar.abdullahmatroud', everyAyahFolder: 'Abdullah_Matroud_128kbps', sub: 'Deep emotive Riyadh & Makkah style' },
+  { id: 37, name: 'Yasser Salamah', slug: 'ar.yassersalamah', everyAyahFolder: 'Yaser_Salamah_128kbps', sub: 'Warm, soothing & devotional pacing' },
+  {
+    id: 26,
+    name: 'Islam Sobhi',
+    slug: 'ar.islamsobhi',
+    fullSurahServer: 'https://cdn.mp3quran.net/audio/islam-sobhi/r1/',
+    availableSurahs: Array.from({ length: 114 }, (_, idx) => idx + 1).filter(n => ![37, 39, 40, 45, 65].includes(n)),
+    sub: 'Calming, soothing recitation (Full Surah)'
+  },
+  {
+    id: 27,
+    name: 'Raad Al-Kurdi',
+    slug: 'ar.raadalkurdi',
+    fullSurahServer: 'https://cdn.mp3quran.net/audio/raad-kurdi/r1/',
+    sub: 'Kurdish soulful vocal warmth (Full Surah)'
+  },
+  {
+    id: 28,
+    name: 'Hazza Al-Balushi',
+    slug: 'ar.hazzaalbalushi',
+    fullSurahServer: 'https://cdn.mp3quran.net/audio/hazza-balushi/r1/',
+    availableSurahs: [
+      1, 6, 8, 12, 13, 14, 15, 17, 18, 19, 20, 21, 22, 25, 29, 30, 31, 32, 34, 35, 36, 37, 38, 39, 40, 41, 42,
+      43, 44, 45, 46, 47, 49, 50, 51, 52, 53, 54, 55, 56, 57, 61, 63, 67, 68, 69, 70, 71, 72, 73, 74, 75, 76,
+      77, 78, 79, 80, 81, 82, 83, 84, 85, 86, 87, 88, 89, 90, 91, 92, 93, 94, 95, 96, 97, 98, 99, 100, 101,
+      102, 103, 104, 105, 106, 107, 108, 109, 110, 111, 112, 113, 114
+    ],
+    sub: 'Soothing melodious Omani delivery (Full Surah)'
+  },
+  {
+    id: 29,
+    name: 'Mansour Al-Salimi',
+    slug: 'ar.mansoursalimi',
+    fullSurahServer: 'https://cdn.mp3quran.net/audio/mansour-salimi/r1/',
+    sub: 'Moving devotional recitation (Full Surah)'
+  },
+  {
+    id: 34,
+    name: 'Noreen Mohammad Siddiq',
+    slug: 'ar.noreensiddiq',
+    fullSurahServer: 'https://cdn.mp3quran.net/audio/noreen-siddiq/r1/',
+    sub: 'Soulful East African / Sudanese melody (Full Surah)'
+  },
+  {
+    id: 35,
+    name: 'Okasha Kameny',
+    slug: 'ar.okashakameny',
+    fullSurahServer: 'https://cdn.mp3quran.net/audio/okasha-kameny/r2/',
+    sub: 'Expressive Ghanaian voice & serene pacing (Full Surah)'
+  }
 ];
 
 export function resolveReciterInfo(reciterIdentifier: number | string | ReciterInfo): ReciterInfo {
@@ -199,6 +247,9 @@ export function resolveReciterInfo(reciterIdentifier: number | string | ReciterI
     return RECITERS.find(r => r.id === reciterIdentifier) || RECITERS[0];
   }
   if (typeof reciterIdentifier === 'string') {
+    if (reciterIdentifier === 'ar.ibnbashiir') {
+      return RECITERS.find(r => r.id === 34) || RECITERS[0];
+    }
     return (
       RECITERS.find(
         r => r.slug === reciterIdentifier || r.cdnSlug === reciterIdentifier || String(r.id) === reciterIdentifier
@@ -206,6 +257,31 @@ export function resolveReciterInfo(reciterIdentifier: number | string | ReciterI
     );
   }
   return reciterIdentifier || RECITERS[0];
+}
+
+export function isFullSurahReciter(reciterIdentifier: number | string | ReciterInfo): boolean {
+  const reciterObj = resolveReciterInfo(reciterIdentifier);
+  return Boolean(reciterObj.fullSurahServer && !reciterObj.everyAyahFolder);
+}
+
+export function isSurahAvailableForReciter(
+  reciterIdentifier: number | string | ReciterInfo,
+  surahNumber: number
+): boolean {
+  const reciterObj = resolveReciterInfo(reciterIdentifier);
+  if (!reciterObj.availableSurahs || reciterObj.availableSurahs.length === 0) return true;
+  return reciterObj.availableSurahs.includes(surahNumber);
+}
+
+export function getFullSurahAudioUrl(
+  reciterIdentifier: number | string | ReciterInfo,
+  surahNumber: number
+): string | null {
+  const reciterObj = resolveReciterInfo(reciterIdentifier);
+  if (!reciterObj.fullSurahServer) return null;
+  if (!isSurahAvailableForReciter(reciterObj, surahNumber)) return null;
+  const surahPad = String(surahNumber).padStart(3, '0');
+  return `${reciterObj.fullSurahServer}${surahPad}.mp3`;
 }
 
 export function getAyahAudioFallbackUrls(
@@ -228,6 +304,14 @@ export function getAyahAudioFallbackUrls(
     urls.push(`https://cdn.islamic.network/quran/audio/${bitrate}/${reciterObj.cdnSlug}/${globalAyahNumber}.mp3`);
   }
 
+  if (urls.length === 0 && reciterObj.fullSurahServer) {
+    if (isSurahAvailableForReciter(reciterObj, surahNumber)) {
+      urls.push(`${reciterObj.fullSurahServer}${surahPad}.mp3`);
+    }
+    // Never substitute another reciter's voice when a designated full-surah archive lacks a surah
+    return urls;
+  }
+
   if (urls.length === 0) {
     urls.push(`https://everyayah.com/data/Alafasy_128kbps/${surahPad}${ayahPad}.mp3`);
   }
@@ -241,7 +325,7 @@ export function getAyahAudioUrl(
   ayahNumberInSurah: number,
   globalAyahNumber: number
 ): string {
-  return getAyahAudioFallbackUrls(reciterIdentifier, surahNumber, ayahNumberInSurah, globalAyahNumber)[0];
+  return getAyahAudioFallbackUrls(reciterIdentifier, surahNumber, ayahNumberInSurah, globalAyahNumber)[0] || '';
 }
 
 export const GLOBAL_ADHAN_LIST = [

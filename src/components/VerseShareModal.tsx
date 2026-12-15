@@ -363,7 +363,7 @@ export default function VerseShareModal({ ayah, onClose }: VerseShareModalProps)
       );
     } catch (err) {
       console.error('Download failed', err);
-      alert('Failed to generate high-resolution image card. Try copying text instead.');
+      notificationService.notify('Export Notice', 'Could not generate image card. Try copying the verse text instead.', 'system');
     } finally {
       setIsGenerating(false);
     }

@@ -105,7 +105,8 @@ public class SanctuaryAlarmReceiver extends BroadcastReceiver {
         return "prayer_v2".equals(normalizedChannelId)
             || "ramadan_v2".equals(normalizedChannelId)
             || "tahajjud_v2".equals(normalizedChannelId)
-            || "whitedays_v3".equals(normalizedChannelId);
+            || "whitedays_v3".equals(normalizedChannelId)
+            || "adhkar_v2".equals(normalizedChannelId);
     }
 
     /**
@@ -302,11 +303,13 @@ public class SanctuaryAlarmReceiver extends BroadcastReceiver {
                 .setVisibility(NotificationCompat.VISIBILITY_PUBLIC)
                 .setPublicVersion(publicNotif)
                 .setAutoCancel(true)
-                .setDefaults(NotificationCompat.DEFAULT_VIBRATE | NotificationCompat.DEFAULT_LIGHTS)
+                .setVibrate(new long[]{0L, 420L, 180L, 420L})
+                .setDefaults(NotificationCompat.DEFAULT_LIGHTS)
                 .setContentIntent(contentPendingIntent);
 
             boolean isWhiteDaySuhoorAlarm = isWhiteDay && title.toLowerCase().contains("white day fast");
-            if (isExactAdhan || isTahajjud || isWhiteDaySuhoorAlarm) {
+            boolean isPriorityMorningEvening = "adhkar_v2".equals(channelId);
+            if (isExactAdhan || isTahajjud || isWhiteDaySuhoorAlarm || isPriorityMorningEvening) {
                 builder.setFullScreenIntent(contentPendingIntent, true);
             }
 
@@ -524,7 +527,9 @@ public class SanctuaryAlarmReceiver extends BroadcastReceiver {
 
         boolean useAlarmClock = isAlarmStreamChannel(channelId)
             || "adhkar_v2".equals(channelId)
-            || "islamicdays_v2".equals(channelId);
+            || "islamicdays_v2".equals(channelId)
+            || "khatam_v2".equals(channelId)
+            || "noortalk_v2".equals(channelId);
         Intent showIntent = new Intent(context, MainActivity.class);
         showIntent.setFlags(Intent.FLAG_ACTIVITY_NEW_TASK | Intent.FLAG_ACTIVITY_CLEAR_TOP | Intent.FLAG_ACTIVITY_SINGLE_TOP);
         showIntent.putExtra(EXTRA_ACTION_URL, actionUrl);
@@ -649,6 +654,8 @@ public class SanctuaryAlarmReceiver extends BroadcastReceiver {
         channel.setDescription(desc);
         channel.enableLights(true);
         channel.enableVibration(true);
+        channel.setVibrationPattern(new long[]{0L, 420L, 180L, 420L});
+        channel.setShowBadge(true);
         channel.setBypassDnd(isAlarmStreamChannel(channelId));
         channel.setLockscreenVisibility(android.app.Notification.VISIBILITY_PUBLIC);
 

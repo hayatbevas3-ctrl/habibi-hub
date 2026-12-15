@@ -1,21 +1,28 @@
-import { 
-  collection, 
-  doc, 
-  setDoc, 
-  deleteDoc, 
-  onSnapshot, 
-  query, 
+import {
+  collection,
+  doc,
+  setDoc,
+  updateDoc,
+  deleteDoc,
+  onSnapshot,
+  query,
   limit,
   serverTimestamp,
-  db 
+  db,
 } from '../lib/sanctuaryStore.ts';
 import { auth, onAuthStateChanged } from '../lib/sanctuaryAuth.ts';
 import { AdminConfigService } from './adminConfigService.ts';
 
+export type ReportTargetType = 'post' | 'comment' | 'story' | 'listing' | 'message' | 'user';
+export type ReportSeverity = 'low' | 'medium' | 'high' | 'critical';
+export type ReportStatus = 'pending' | 'reviewed' | 'dismissed' | 'actioned';
+
 export interface PostReportItem {
   id: string;
   postId: string;
+  targetType?: ReportTargetType;
   postAuthor?: string;
+  postAuthorId?: string;
   postContent?: string;
   postImage?: string;
   postCategory?: string;
@@ -24,55 +31,75 @@ export interface PostReportItem {
   reportedByEmail?: string;
   reason: string;
   details?: string;
-  status: 'pending' | 'reviewed' | 'dismissed' | 'actioned';
+  severity?: ReportSeverity;
+  status: ReportStatus;
   actionTaken?: string;
+  moderatorNotes?: string;
+  reviewedBy?: string;
   createdAt: string;
 }
 
-export const PREDEFINED_REPORT_REASONS = [
+export const PREDEFINED_REPORT_REASONS: Array<{
+  id: string;
+  label: string;
+  desc: string;
+  defaultSeverity: ReportSeverity;
+}> = [
   {
-    id: 'inappropriate',
-    label: 'Inappropriate or Offensive Content',
-    desc: 'Content that is vulgar, disrespectful, or breaches Islamic sanctuary decorum.'
-  },
-  {
-    id: 'spam',
-    label: 'Spam or Commercial Promotion',
-    desc: 'Unsolicited advertisements, repetitive promotional links, or bot posting.'
+    id: 'harassment',
+    label: 'Harassment, Bullying, or Hate Speech',
+    desc: 'Attacking individuals, inciting hostility, or personal targeting.',
+    defaultSeverity: 'critical',
   },
   {
     id: 'misinformation',
     label: 'Misinformation or Inauthentic Quotation',
-    desc: 'Fabricated Hadith, misattributed Quran verses, or misleading religious statements.'
-  },
-  {
-    id: 'harassment',
-    label: 'Harassment, Bullying, or Hate Speech',
-    desc: 'Attacking individuals, inciting hostility, or personal targeting.'
+    desc: 'Fabricated Hadith, misattributed Quran verses, or misleading religious statements.',
+    defaultSeverity: 'high',
   },
   {
     id: 'sectarian',
     label: 'Sectarian Discord or Hostility',
-    desc: 'Instigating conflict between communities or sectarian abuse.'
+    desc: 'Instigating conflict between communities or sectarian abuse.',
+    defaultSeverity: 'high',
+  },
+  {
+    id: 'inappropriate',
+    label: 'Inappropriate or Offensive Content',
+    desc: 'Content that is vulgar, disrespectful, or breaches Islamic sanctuary decorum.',
+    defaultSeverity: 'medium',
   },
   {
     id: 'copyright',
     label: 'Copyright or Intellectual Property Violation',
-    desc: 'Using protected original assets or material without attribution.'
+    desc: 'Using protected original assets or material without attribution.',
+    defaultSeverity: 'medium',
+  },
+  {
+    id: 'spam',
+    label: 'Spam or Commercial Promotion',
+    desc: 'Unsolicited advertisements, repetitive promotional links, or bot posting.',
+    defaultSeverity: 'low',
   },
   {
     id: 'other',
     label: 'Other Concern',
-    desc: 'Any other matter requiring Admin moderator intervention.'
-  }
+    desc: 'Any other matter requiring Admin moderator intervention.',
+    defaultSeverity: 'low',
+  },
 ];
 
 const LOCAL_REPORTS_KEY = 'sanctuary_local_post_reports_v1';
 
+const inferSeverityFromReason = (reason: string): ReportSeverity => {
+  const lower = reason.toLowerCase();
+  if (lower.includes('harassment') || lower.includes('hate') || lower.includes('bully')) return 'critical';
+  if (lower.includes('misinformation') || lower.includes('sectarian') || lower.includes('fabricated')) return 'high';
+  if (lower.includes('inappropriate') || lower.includes('copyright') || lower.includes('non-halal')) return 'medium';
+  return 'low';
+};
+
 export class ReportService {
-  /**
-   * Get cached reports
-   */
   static getLocalReports(): PostReportItem[] {
     try {
       const saved = localStorage.getItem(LOCAL_REPORTS_KEY);
@@ -80,25 +107,21 @@ export class ReportService {
         const parsed = JSON.parse(saved);
         if (Array.isArray(parsed)) return parsed;
       }
-    } catch (e) {}
+    } catch {}
     return [];
   }
 
-  /**
-   * Save reports to localStorage
-   */
   static saveLocalReports(reports: PostReportItem[]): void {
     try {
       localStorage.setItem(LOCAL_REPORTS_KEY, JSON.stringify(reports));
-    } catch (e) {}
+    } catch {}
   }
 
-  /**
-   * Submit a post report
-   */
   static async submitReport(reportData: {
     postId: string;
+    targetType?: ReportTargetType;
     postAuthor?: string;
+    postAuthorId?: string;
     postContent?: string;
     postImage?: string;
     postCategory?: string;
@@ -107,6 +130,7 @@ export class ReportService {
     reportedByEmail?: string;
     reason: string;
     details?: string;
+    severity?: ReportSeverity;
   }): Promise<{ success: boolean; id: string; error?: string }> {
     if (!reportData.postId || !reportData.reason) {
       return { success: false, id: '', error: 'Missing report parameters' };
@@ -114,29 +138,31 @@ export class ReportService {
 
     const reportId = `report_${Date.now()}_${Math.random().toString(36).substring(2, 7)}`;
     const reporterId = auth?.currentUser?.uid || reportData.reportedByUid;
+    const resolvedSeverity = reportData.severity || inferSeverityFromReason(reportData.reason);
+    const resolvedTargetType: ReportTargetType = reportData.targetType || 'post';
+
     const newReport: PostReportItem = {
       id: reportId,
       postId: reportData.postId,
+      targetType: resolvedTargetType,
       postAuthor: reportData.postAuthor || 'Community Member',
-      postContent: reportData.postContent || '',
+      postAuthorId: reportData.postAuthorId || '',
+      postContent: (reportData.postContent || '').slice(0, 7500),
       postImage: reportData.postImage || '',
       postCategory: reportData.postCategory || 'General',
       reportedByUid: reporterId,
       reportedByName: reportData.reportedByName || 'Seeker',
       reportedByEmail: reportData.reportedByEmail || '',
-      reason: reportData.reason,
-      details: reportData.details?.trim() || '',
+      reason: reportData.reason.slice(0, 950),
+      details: reportData.details?.trim().slice(0, 1900) || '',
+      severity: resolvedSeverity,
       status: 'pending',
-      createdAt: new Date().toISOString()
+      createdAt: new Date().toISOString(),
     };
 
-    // 1. Local storage update
-    const current = this.getLocalReports();
-    const updated = [newReport, ...current.filter(r => r.id !== reportId)];
-    this.saveLocalReports(updated);
-
-    // 2. Firestore write (only when Firebase-authenticated)
     if (!auth?.currentUser) {
+      const current = this.getLocalReports();
+      this.saveLocalReports([newReport, ...current.filter((r) => r.id !== reportId)]);
       return { success: true, id: reportId };
     }
 
@@ -145,18 +171,46 @@ export class ReportService {
       await setDoc(docRef, {
         ...newReport,
         reporterId: auth.currentUser.uid,
-        createdAt: serverTimestamp()
+        createdAt: serverTimestamp(),
       });
+
+      const current = this.getLocalReports();
+      this.saveLocalReports([newReport, ...current.filter((r) => r.id !== reportId)]);
+
+      // Best-effort flag on the target post when severity is medium/high/critical
+      if (resolvedTargetType === 'post' && resolvedSeverity !== 'low') {
+        updateDoc(doc(db, 'posts', reportData.postId), {
+          isFlagged: true,
+          flagReason: newReport.reason,
+          flaggedBy: newReport.reportedByName,
+          flaggedAt: serverTimestamp(),
+        }).catch(() => {});
+      }
+
       return { success: true, id: reportId };
     } catch (e: any) {
-      console.warn("Firestore report submission fallback to local:", e);
-      return { success: true, id: reportId };
+      const code = e?.code || '';
+      if (code === 'permission-denied') {
+        return {
+          success: false,
+          id: '',
+          error: 'Unable to submit report while account permissions are restricted.',
+        };
+      }
+      if (typeof navigator !== 'undefined' && !navigator.onLine) {
+        const current = this.getLocalReports();
+        this.saveLocalReports([newReport, ...current.filter((r) => r.id !== reportId)]);
+        return { success: true, id: reportId };
+      }
+      console.warn('Firestore report submission error:', e);
+      return {
+        success: false,
+        id: '',
+        error: e?.message || 'Failed to record report in moderation queue.',
+      };
     }
   }
 
-  /**
-   * Real-time subscription to `post_reports` collection for Admin
-   */
   static subscribeToReports(callback: (reports: PostReportItem[]) => void): () => void {
     callback(this.getLocalReports());
     let unsubFirestore: (() => void) | null = null;
@@ -171,48 +225,70 @@ export class ReportService {
       }
 
       try {
-        const q = query(collection(db, 'post_reports'), limit(100));
-        unsubFirestore = onSnapshot(q, (snapshot) => {
-          if (!snapshot.empty) {
+        const q = query(collection(db, 'post_reports'), limit(150));
+        unsubFirestore = onSnapshot(
+          q,
+          (snapshot) => {
             const list: PostReportItem[] = [];
             snapshot.forEach((docSnap) => {
               const data = docSnap.data();
+              const reason = data.reason || 'General Report';
               list.push({
                 id: docSnap.id,
                 postId: data.postId || '',
+                targetType: data.targetType || 'post',
                 postAuthor: data.postAuthor || 'Community Member',
+                postAuthorId: data.postAuthorId || '',
                 postContent: data.postContent || '',
                 postImage: data.postImage || '',
                 postCategory: data.postCategory || 'General',
                 reportedByUid: data.reportedByUid || data.reporterId || '',
                 reportedByName: data.reportedByName || 'Anonymous',
                 reportedByEmail: data.reportedByEmail || '',
-                reason: data.reason || 'General Report',
+                reason,
                 details: data.details || '',
+                severity: data.severity || inferSeverityFromReason(reason),
                 status: data.status || 'pending',
                 actionTaken: data.actionTaken || '',
-                createdAt: data.createdAt ? (data.createdAt.toDate ? data.createdAt.toDate().toISOString() : data.createdAt) : new Date().toISOString()
+                moderatorNotes: data.moderatorNotes || '',
+                reviewedBy: data.reviewedBy || '',
+                createdAt: data.createdAt
+                  ? data.createdAt.toDate
+                    ? data.createdAt.toDate().toISOString()
+                    : String(data.createdAt)
+                  : new Date().toISOString(),
               });
             });
 
-            // Sort pending first, then by date desc
+            const severityWeight: Record<ReportSeverity, number> = {
+              critical: 4,
+              high: 3,
+              medium: 2,
+              low: 1,
+            };
+
             list.sort((a, b) => {
               if (a.status === 'pending' && b.status !== 'pending') return -1;
               if (a.status !== 'pending' && b.status === 'pending') return 1;
+              if (a.status === 'pending' && b.status === 'pending') {
+                const diff =
+                  (severityWeight[b.severity || 'low'] || 1) -
+                  (severityWeight[a.severity || 'low'] || 1);
+                if (diff !== 0) return diff;
+              }
               return new Date(b.createdAt).getTime() - new Date(a.createdAt).getTime();
             });
 
             this.saveLocalReports(list);
             callback(list);
-          } else {
+          },
+          (err) => {
+            console.warn('Firestore post_reports listener warning:', err);
             callback(this.getLocalReports());
           }
-        }, (err) => {
-          console.warn("Firestore post_reports listener fallback:", err);
-          callback(this.getLocalReports());
-        });
+        );
       } catch (e) {
-        console.warn("Error setting up post_reports listener:", e);
+        console.warn('Error setting up post_reports listener:', e);
       }
     };
 
@@ -226,36 +302,49 @@ export class ReportService {
     };
   }
 
-  /**
-   * Update report status (Dismiss / Actioned / Reviewed)
-   */
-  static async updateReportStatus(reportId: string, status: 'pending' | 'reviewed' | 'dismissed' | 'actioned', actionTaken?: string): Promise<boolean> {
+  static async updateReportStatus(
+    reportId: string,
+    status: ReportStatus,
+    actionTaken?: string,
+    moderatorNotes?: string,
+    reviewedBy?: string
+  ): Promise<boolean> {
     const current = this.getLocalReports();
-    const updated = current.map(r => r.id === reportId ? { ...r, status, actionTaken: actionTaken || r.actionTaken } : r);
+    const updated = current.map((r) =>
+      r.id === reportId
+        ? {
+            ...r,
+            status,
+            actionTaken: actionTaken ?? r.actionTaken,
+            moderatorNotes: moderatorNotes ?? r.moderatorNotes,
+            reviewedBy: reviewedBy ?? r.reviewedBy,
+          }
+        : r
+    );
     this.saveLocalReports(updated);
 
     if (!auth?.currentUser) return true;
 
     try {
       const docRef = doc(db, 'post_reports', reportId);
-      await setDoc(docRef, {
+      const payload: Record<string, any> = {
         status,
         actionTaken: actionTaken || '',
-        updatedAt: serverTimestamp()
-      }, { merge: true });
+        updatedAt: serverTimestamp(),
+      };
+      if (moderatorNotes !== undefined) payload.moderatorNotes = moderatorNotes;
+      if (reviewedBy !== undefined) payload.reviewedBy = reviewedBy;
+      await setDoc(docRef, payload, { merge: true });
       return true;
     } catch (e) {
-      console.warn("Firestore update report status fallback:", e);
-      return true;
+      console.warn('Firestore update report status warning:', e);
+      return false;
     }
   }
 
-  /**
-   * Delete report document
-   */
   static async deleteReport(reportId: string): Promise<boolean> {
     const current = this.getLocalReports();
-    const next = current.filter(r => r.id !== reportId);
+    const next = current.filter((r) => r.id !== reportId);
     this.saveLocalReports(next);
 
     if (!auth?.currentUser) return true;
@@ -265,8 +354,8 @@ export class ReportService {
       await deleteDoc(docRef);
       return true;
     } catch (e) {
-      console.warn("Firestore delete report fallback:", e);
-      return true;
+      console.warn('Firestore delete report warning:', e);
+      return false;
     }
   }
 }

@@ -76,11 +76,16 @@ import {
   ShieldAlert,
   Share2,
   Ticket,
-  HeartHandshake
+  HeartHandshake,
+  Menu,
+  PanelLeftClose,
+  PanelLeftOpen,
+  Ban
 } from 'lucide-react';
 import {
   db,
   collection,
+  getDoc,
   getDocs,
   doc,
   updateDoc,
@@ -88,6 +93,7 @@ import {
   setDoc,
   onSnapshot,
   query,
+  where,
   orderBy,
   serverTimestamp,
   addDoc,
@@ -113,38 +119,16 @@ import EditKhatamVideoModal from './EditKhatamVideoModal.tsx';
 import EditHaramainVideoModal from './EditHaramainVideoModal.tsx';
 import EditIslamicTeachingModal from './EditIslamicTeachingModal.tsx';
 import AdminFirdausCharityPanel from './AdminFirdausCharityPanel.tsx';
+import ConfirmDialog, { ConfirmDialogVariant } from './ConfirmDialog.tsx';
+import AdminBanModal from './admin/AdminBanModal.tsx';
+import AdminModerationPanel from './admin/AdminModerationPanel.tsx';
+import { SanctuaryUser, AdminTabId, BanActionPayload } from './admin/adminTypes.ts';
+
+export type { SanctuaryUser };
 
 interface AdminViewProps {
   currentUser: any;
   addHasanat?: (amount: number) => void;
-}
-
-export interface SanctuaryUser {
-  uid: string;
-  id?: string;
-  displayName?: string;
-  name?: string;
-  email?: string;
-  photoURL?: string;
-  hasanat?: number;
-  streak?: number;
-  versesRead?: number;
-  duaCount?: number;
-  rank?: string;
-  level?: number;
-  role?: 'admin' | 'user' | 'moderator' | 'superadmin' | string;
-  status?: 'active' | 'suspended' | 'banned' | string;
-  isBanned?: boolean;
-  isPremium?: boolean;
-  isHabibiKing?: boolean;
-  subscriptionTier?: string;
-  premiumExpiresAt?: string;
-  lastActive?: any;
-  createdAt?: any;
-  updatedAt?: any;
-  location?: string;
-  adminNotes?: string;
-  directAlert?: string;
 }
 
 interface ActivityEvent {
@@ -162,7 +146,9 @@ export default function AdminView({ currentUser, addHasanat }: AdminViewProps) {
   const [loading, setLoading] = useState<boolean>(true);
   const [searchTerm, setSearchTerm] = useState<string>('');
   const [roleFilter, setRoleFilter] = useState<'all' | 'admin' | 'user' | 'banned' | 'fire' | 'premium' | 'king'>('all');
-  const [activeTab, setActiveTab] = useState<'analytics' | 'users' | 'database' | 'khatam_videos' | 'haramain_videos' | 'market_moderation' | 'market_and_wisdom' | 'post_reports' | 'islamic_wisdom' | 'firdaus_charity' | 'broadcast' | 'audit' | 'security'>('users');
+  const [activeTab, setActiveTab] = useState<AdminTabId>('users');
+  const [sidebarOpen, setSidebarOpen] = useState<boolean>(true);
+  const [mobileSidebarOpen, setMobileSidebarOpen] = useState<boolean>(false);
   const [userViewMode, setUserViewMode] = useState<'table' | 'grid'>('table');
   const [firestoreStats, setFirestoreStats] = useState<Record<string, number> | null>(null);
   const [firestoreUsers, setFirestoreUsers] = useState<SanctuaryUser[]>([]);
@@ -175,8 +161,22 @@ export default function AdminView({ currentUser, addHasanat }: AdminViewProps) {
 
   // 🚩 Post Moderation & Community Reports State
   const [postReports, setPostReports] = useState<PostReportItem[]>([]);
-  const [reportFilter, setReportFilter] = useState<'all' | 'pending' | 'actioned' | 'dismissed'>('all');
-  const [reportSearch, setReportSearch] = useState<string>('');
+  const [banModalTarget, setBanModalTarget] = useState<{
+    user: SanctuaryUser;
+    fromReport?: PostReportItem;
+    sourceReason?: string;
+  } | null>(null);
+  const [isSubmittingBan, setIsSubmittingBan] = useState<boolean>(false);
+
+  // Accessible Confirmation Dialog State (replaces native window.confirm)
+  const [adminConfirm, setAdminConfirm] = useState<{
+    title: string;
+    message: string;
+    confirmLabel?: string;
+    variant?: ConfirmDialogVariant;
+    onConfirm: () => Promise<void> | void;
+  } | null>(null);
+  const [adminConfirmLoading, setAdminConfirmLoading] = useState<boolean>(false);
 
   // 📖 Islamic Wisdom Teachings & Picture Cards Management State
   const [teachings, setTeachings] = useState<IslamicTeachingItem[]>(DEFAULT_ISLAMIC_TEACHINGS);
@@ -237,7 +237,7 @@ export default function AdminView({ currentUser, addHasanat }: AdminViewProps) {
       );
       logActivity('admin', 'Uploaded wisdom picture card (Compressed WebP -> Firestore)', currentUser?.displayName || 'Admin', 'STORAGE UPLOAD');
     } catch (err: any) {
-      alert("Storage Upload Failed: " + (err.message || 'Unknown error'));
+      showActionFeedback("Storage Upload Failed: " + (err.message || 'Unknown error'));
     } finally {
       setIsUploadingToStorage(false);
     }
@@ -253,7 +253,7 @@ export default function AdminView({ currentUser, addHasanat }: AdminViewProps) {
       setStorageUploadSuccess(false);
       showActionFeedback("Sacred visual compressed for Sanctuary Firestore storage!");
     } catch (err: any) {
-      alert("Failed to process image: " + (err.message || 'Unknown error'));
+      showActionFeedback("Failed to process image: " + (err.message || 'Unknown error'));
     } finally {
       setIsCompressingWisdomImage(false);
     }
@@ -410,7 +410,7 @@ export default function AdminView({ currentUser, addHasanat }: AdminViewProps) {
   const handleAddYouTubeMarketItem = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!ytMarketUrl.trim()) {
-      alert("Please paste a valid YouTube URL.");
+      showActionFeedback("Please paste a valid YouTube URL.");
       return;
     }
 
@@ -481,7 +481,7 @@ export default function AdminView({ currentUser, addHasanat }: AdminViewProps) {
       logActivity('admin', `Published YouTube product to market: "${createdListing.title}"`, currentUser?.displayName || 'Admin', 'MARKET PRODUCT');
       window.dispatchEvent(new CustomEvent('sanctuary_market_updated', { detail: { id: createdDocId } }));
     } catch (err: any) {
-      alert("Error adding YouTube product: " + (err.message || 'Unknown error'));
+      showActionFeedback("Error adding YouTube product: " + (err.message || 'Unknown error'));
     } finally {
       setIsAddingYtMarketItem(false);
     }
@@ -544,7 +544,7 @@ export default function AdminView({ currentUser, addHasanat }: AdminViewProps) {
   const handleAddAdminMarketProduct = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!newMarketForm.title.trim()) {
-      alert("Please enter a product title.");
+      showActionFeedback("Please enter a product title.");
       return;
     }
 
@@ -621,7 +621,7 @@ export default function AdminView({ currentUser, addHasanat }: AdminViewProps) {
       });
       setShowAddMarketModal(false);
     } catch (e: any) {
-      alert("Failed to add listing: " + (e?.message || 'Unknown error'));
+      showActionFeedback("Failed to add listing: " + (e?.message || 'Unknown error'));
     } finally {
       setIsAddingMarketProduct(false);
     }
@@ -1279,6 +1279,10 @@ export default function AdminView({ currentUser, addHasanat }: AdminViewProps) {
             role: data.role || (docSnap.id === 'hamloria' || docSnap.id === '0207' || docSnap.id === '0214' ? 'superadmin' : 'user'),
             status: data.status || (data.isBanned ? 'banned' : 'active'),
             isBanned: !!data.isBanned,
+            banReason: data.banReason || '',
+            bannedAt: data.bannedAt,
+            bannedBy: data.bannedBy || '',
+            suspendedUntil: data.suspendedUntil || '',
             isPremium: !!data.isPremium,
             isHabibiKing: !!data.isHabibiKing,
             lastActive: data.lastActive || data.updatedAt || data.lastSeen,
@@ -1335,34 +1339,40 @@ export default function AdminView({ currentUser, addHasanat }: AdminViewProps) {
 
     if (success) {
       setNewAdminEmail('');
-      showActionFeedback(`Added ${cleanEmail} to authorized overseers in Sanctuary SQL.`);
+      showActionFeedback(`Added ${cleanEmail} to authorized overseers in Cloud Firestore.`);
       logActivity('admin', `Added ${cleanEmail} to authorized admin emails`, currentUser?.displayName || 'Super Admin', 'SECURITY');
     }
   };
 
-  const handleRemoveAllowedAdmin = async (emailToRemove: string) => {
+  const handleRemoveAllowedAdmin = (emailToRemove: string) => {
     if (adminConfig.allowedAdminEmails.length <= 1) {
-      alert("Cannot remove the last administrator.");
+      showActionFeedback("Cannot remove the last administrator.");
       return;
     }
-    if (!window.confirm(`Revoke overseer administrative rights from ${emailToRemove}?`)) return;
+    setAdminConfirm({
+      title: 'Revoke Overseer Access',
+      message: `Revoke administrative privileges from ${emailToRemove}? They will no longer be able to access the Master Console.`,
+      confirmLabel: 'Revoke Access',
+      variant: 'warning',
+      onConfirm: async () => {
+        setSavingConfig(true);
+        const updatedEmails = adminConfig.allowedAdminEmails.filter(e => e.toLowerCase() !== emailToRemove.toLowerCase());
+        const success = await AdminConfigService.updateConfig({ allowedAdminEmails: updatedEmails }, currentUser);
+        setSavingConfig(false);
 
-    setSavingConfig(true);
-    const updatedEmails = adminConfig.allowedAdminEmails.filter(e => e.toLowerCase() !== emailToRemove.toLowerCase());
-    const success = await AdminConfigService.updateConfig({ allowedAdminEmails: updatedEmails }, currentUser);
-    setSavingConfig(false);
-
-    if (success) {
-      showActionFeedback(`Revoked administrative access from ${emailToRemove}.`);
-      logActivity('admin', `Revoked admin privileges from ${emailToRemove}`, currentUser?.displayName || 'Super Admin', 'SECURITY');
-    }
+        if (success) {
+          showActionFeedback(`Revoked administrative access from ${emailToRemove}.`);
+          logActivity('admin', `Revoked admin privileges from ${emailToRemove}`, currentUser?.displayName || 'Super Admin', 'SECURITY');
+        }
+      },
+    });
   };
 
   const handleUpdateAdminPasscode = async (e: React.FormEvent) => {
     e.preventDefault();
     const cleanPass = newPasscode.trim();
     if (cleanPass.length < 4) {
-      alert("Passcode must be at least 4 characters.");
+      showActionFeedback("Passcode must be at least 4 characters.");
       return;
     }
 
@@ -1372,7 +1382,7 @@ export default function AdminView({ currentUser, addHasanat }: AdminViewProps) {
 
     if (success) {
       setNewPasscode('');
-      showActionFeedback(`Successfully updated admin security passcode in Sanctuary SQL!`);
+      showActionFeedback(`Successfully updated admin security passcode in Cloud Firestore.`);
       logActivity('admin', `Updated Admin security passcode`, currentUser?.displayName || 'Super Admin', 'SECURITY');
     }
   };
@@ -1381,7 +1391,7 @@ export default function AdminView({ currentUser, addHasanat }: AdminViewProps) {
   const handleAddKhatamVideo = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!newVideoUrl.trim()) {
-      alert("Please paste a video link.");
+      showActionFeedback("Please paste a video link.");
       return;
     }
 
@@ -1413,10 +1423,10 @@ export default function AdminView({ currentUser, addHasanat }: AdminViewProps) {
       setNewVideoJuz('');
       setNewVideoFeatured(false);
 
-      showActionFeedback(`Broadcast & Announcement for "${titleToUse}" published to Sanctuary SQL!`);
+      showActionFeedback(`Broadcast & Announcement for "${titleToUse}" published to Cloud Firestore.`);
       logActivity('admin', `Published Khatam video announcement: ${titleToUse}`, currentUser?.displayName || 'Admin', 'KHATAM ANNOUNCEMENT');
     } else {
-      alert(res.error || "Failed to add video announcement.");
+      showActionFeedback(res.error || "Failed to add video announcement.");
     }
   };
 
@@ -1438,19 +1448,18 @@ export default function AdminView({ currentUser, addHasanat }: AdminViewProps) {
       showActionFeedback(`Successfully imported ${res.addedCount} Khatam videos!`);
       logActivity('admin', `Bulk imported ${res.addedCount} Khatam Journey videos`, currentUser?.displayName || 'Admin', 'BULK VIDEO');
     } else {
-      alert(res.errors?.join('\n') || "No valid video links found.");
+      showActionFeedback(res.errors?.join(' · ') || "No valid video links found.");
     }
   };
 
   const handleDeleteKhatamVideo = (video: KhatamVideoItem) => {
-    // Open secure confirmation modal preventing accidental data loss
     setPendingDeleteModal({
       type: 'khatam_video',
       id: video.id,
       title: video.title,
       subtitle: `${video.speaker || 'Sanctuary Scholar'} • ${video.categoryLabel || video.category}${video.duration ? ` (${video.duration})` : ''}`,
       imageUrl: video.thumbnailUrl,
-      badge: `🎬 ${video.categoryLabel || 'Khatam Video'}`,
+      badge: `${video.categoryLabel || 'Khatam Video'}`,
       metadata: video
     });
   };
@@ -1469,7 +1478,7 @@ export default function AdminView({ currentUser, addHasanat }: AdminViewProps) {
   const handleAddHaramainVideo = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!newHaramainUrl.trim()) {
-      alert("Please paste a YouTube or live broadcast URL.");
+      showActionFeedback("Please paste a YouTube or live broadcast URL.");
       return;
     }
 
@@ -1501,7 +1510,7 @@ export default function AdminView({ currentUser, addHasanat }: AdminViewProps) {
       showActionFeedback(`Broadcast "${titleToUse}" published to Haramain 4K Live!`);
       logActivity('admin', `Published Haramain 4K Live card: ${titleToUse}`, currentUser?.displayName || 'Admin', 'HARAMAIN 4K LIVE');
     } else {
-      alert(res.error || "Failed to add Haramain 4K Live broadcast.");
+      showActionFeedback(res.error || "Failed to add Haramain 4K Live broadcast.");
     }
   };
 
@@ -1512,7 +1521,7 @@ export default function AdminView({ currentUser, addHasanat }: AdminViewProps) {
       title: video.title,
       subtitle: `${video.speaker || 'Haramain Broadcast'} • ${video.categoryLabel || video.category}${video.duration ? ` (${video.duration})` : ''}`,
       imageUrl: video.thumbnailUrl,
-      badge: `🕋 ${video.categoryLabel || 'Haramain 4K'}`,
+      badge: `${video.categoryLabel || 'Haramain 4K'}`,
       metadata: video
     });
   };
@@ -1527,76 +1536,168 @@ export default function AdminView({ currentUser, addHasanat }: AdminViewProps) {
     showActionFeedback("Restored default Makkah & Madinah 4K streams.");
   };
 
-  const handleDeleteAllCustomKhatamVideos = async () => {
-    if (!window.confirm("Are you sure you want to delete ALL custom videos you posted? This will reset the video repository back to curated defaults in Sanctuary SQL and on all devices.")) return;
-    const res = await KhatamVideoService.deleteAllCustomVideos();
-    if (res.success) {
-      showActionFeedback(`🗑️ Cleared ${res.deletedCount} custom videos. Clean slate active!`);
-      logActivity('admin', `Admin purged all custom Khatam videos (${res.deletedCount} items)`, currentUser?.displayName || 'Admin', 'VIDEOS PURGED');
-    } else {
-      alert("Failed to delete custom videos.");
-    }
+  const handleDeleteAllCustomKhatamVideos = () => {
+    setAdminConfirm({
+      title: 'Reset Khatam Videos',
+      message: 'Delete ALL custom Khatam videos you posted? This resets the repository back to curated defaults in Cloud Firestore.',
+      confirmLabel: 'Delete Custom Videos',
+      variant: 'danger',
+      onConfirm: async () => {
+        const res = await KhatamVideoService.deleteAllCustomVideos();
+        if (res.success) {
+          showActionFeedback(`Cleared ${res.deletedCount} custom videos. Clean slate active!`);
+          logActivity('admin', `Admin purged all custom Khatam videos (${res.deletedCount} items)`, currentUser?.displayName || 'Admin', 'VIDEOS PURGED');
+        } else {
+          showActionFeedback('Failed to delete custom videos.');
+        }
+      },
+    });
   };
 
-  const handleDeleteAllCustomTeachings = async () => {
-    if (!window.confirm("Are you sure you want to delete ALL custom wisdom teachings you posted? This will reset the wisdom repository back to curated defaults in Sanctuary SQL and on all devices.")) return;
-    const res = await IslamicWisdomService.deleteAllCustomTeachings();
-    if (res.success) {
-      showActionFeedback(`🗑️ Cleared ${res.deletedCount} custom teachings. Clean slate active!`);
-      logActivity('admin', `Admin purged all custom wisdom teachings (${res.deletedCount} items)`, currentUser?.displayName || 'Admin', 'WISDOM PURGED');
-    } else {
-      alert("Failed to delete custom teachings.");
-    }
+  const handleDeleteAllCustomTeachings = () => {
+    setAdminConfirm({
+      title: 'Reset Wisdom Teachings',
+      message: 'Delete ALL custom wisdom teachings you posted? This resets the wisdom repository back to curated defaults in Cloud Firestore.',
+      confirmLabel: 'Delete Custom Teachings',
+      variant: 'danger',
+      onConfirm: async () => {
+        const res = await IslamicWisdomService.deleteAllCustomTeachings();
+        if (res.success) {
+          showActionFeedback(`Cleared ${res.deletedCount} custom teachings. Clean slate active!`);
+          logActivity('admin', `Admin purged all custom wisdom teachings (${res.deletedCount} items)`, currentUser?.displayName || 'Admin', 'WISDOM PURGED');
+        } else {
+          showActionFeedback('Failed to delete custom teachings.');
+        }
+      },
+    });
   };
 
   // POST MODERATION & REPORTS OPERATIONS
-  const handleDismissReport = async (report: PostReportItem) => {
-    const success = await ReportService.updateReportStatus(report.id, 'dismissed', `Dismissed / Approved by ${currentUser?.displayName || 'Admin'}`);
+  const handleDismissReport = async (report: PostReportItem, note?: string) => {
+    const adminName = currentUser?.displayName || 'Admin';
+    const success = await ReportService.updateReportStatus(
+      report.id,
+      'dismissed',
+      `Dismissed / Safe by ${adminName}`,
+      note?.trim() || undefined,
+      adminName
+    );
     if (success) {
+      if (report.targetType !== 'listing' && report.postId) {
+        updateDoc(doc(db, 'posts', report.postId), { isFlagged: false, flagReason: '' }).catch(() => {});
+      }
       showActionFeedback(`Report #${report.id.slice(-6)} marked as Dismissed / Safe.`);
-      logActivity('admin', `Dismissed report against post by ${report.postAuthor}`, currentUser?.displayName || 'Admin', 'REPORT DISMISSED');
+      logActivity('admin', `Dismissed report against content by ${report.postAuthor}`, adminName, 'REPORT DISMISSED');
     }
   };
 
-  const handleDeleteReportedPost = async (report: PostReportItem) => {
-    if (!window.confirm(`Permanently delete reported reflection from "${report.postAuthor}"?`)) return;
+  const handleDeleteReportedPost = (report: PostReportItem, note?: string) => {
+    const isListing = report.targetType === 'listing';
+    setAdminConfirm({
+      title: isListing ? 'Remove Reported Listing' : 'Delete Reported Post',
+      message: `Permanently delete reported ${isListing ? 'marketplace listing' : 'reflection'} from "${report.postAuthor || 'Community Member'}"?`,
+      confirmLabel: isListing ? 'Remove Listing' : 'Delete Post',
+      variant: 'danger',
+      onConfirm: async () => {
+        const adminName = currentUser?.displayName || 'Admin';
+        try {
+          if (isListing && report.postId) {
+            await deleteDoc(doc(db, 'listings', report.postId)).catch(() => {});
+            setAdminListings((prev) => prev.filter((l) => l.id !== report.postId));
+          } else if (report.postId) {
+            await deleteDoc(doc(db, 'posts', report.postId)).catch(() => {});
+          }
 
-    try {
-      // 1. Delete from Firestore posts
-      try {
-        await deleteDoc(doc(db, 'posts', report.postId));
-      } catch (e) {
-        console.warn("Firestore delete reported post fallback:", e);
-      }
+          await ReportService.updateReportStatus(
+            report.id,
+            'actioned',
+            `${isListing ? 'Listing' : 'Post'} permanently deleted by ${adminName}`,
+            note?.trim() || undefined,
+            adminName
+          );
 
-      // 2. Mark report as actioned
-      await ReportService.updateReportStatus(report.id, 'actioned', `Post permanently deleted by ${currentUser?.displayName || 'Admin'}`);
-
-      // 3. Log
-      logActivity('admin', `Deleted inappropriate post #${report.postId} by ${report.postAuthor}`, currentUser?.displayName || 'Admin', 'POST PURGED');
-      showActionFeedback(`Post by ${report.postAuthor} permanently deleted and report resolved.`);
-    } catch (err) {
-      console.error("Error deleting reported post:", err);
-    }
+          logActivity('admin', `Deleted reported ${isListing ? 'listing' : 'post'} #${report.postId} by ${report.postAuthor}`, adminName, 'CONTENT PURGED');
+          showActionFeedback(`Content by ${report.postAuthor || 'member'} deleted and report resolved.`);
+        } catch (err) {
+          console.error('Error deleting reported content:', err);
+          showActionFeedback('Could not delete content from Firestore.');
+        }
+      },
+    });
   };
 
   const handleBanReportedAuthor = async (report: PostReportItem) => {
-    const authorUser = users.find(u => u.uid === report.reportedByUid || u.displayName === report.postAuthor);
+    let targetUid = report.postAuthorId?.trim() || '';
+    if (!targetUid && report.postId) {
+      try {
+        const colName = report.targetType === 'listing' ? 'listings' : 'posts';
+        const snap = await getDoc(doc(db, colName, report.postId));
+        if (snap.exists()) {
+          const data = snap.data() as any;
+          targetUid = data.userId || data.authorId || data.sellerId || '';
+        }
+      } catch {}
+    }
+
+    let authorUser = targetUid ? users.find((u) => u.uid === targetUid) : undefined;
+    if (!authorUser && report.postAuthor) {
+      authorUser = users.find(
+        (u) =>
+          u.uid !== report.reportedByUid &&
+          (u.displayName || '').trim().toLowerCase() === report.postAuthor!.trim().toLowerCase()
+      );
+    }
+
+    if (!authorUser && targetUid) {
+      try {
+        const userSnap = await getDoc(doc(db, 'users', targetUid));
+        if (userSnap.exists()) {
+          const d = userSnap.data() as any;
+          authorUser = {
+            uid: userSnap.id,
+            id: userSnap.id,
+            displayName: d.displayName || report.postAuthor || 'Community Member',
+            photoURL: d.photoURL,
+            status: d.status || (d.isBanned ? 'banned' : 'active'),
+            isBanned: !!d.isBanned,
+            banReason: d.banReason || '',
+            suspendedUntil: d.suspendedUntil || '',
+            role: d.role || 'user',
+          };
+        }
+      } catch {}
+    }
+
     if (!authorUser) {
-      alert(`User "${report.postAuthor}" not found in registered accounts list.`);
+      showActionFeedback(`Could not locate registered author account for "${report.postAuthor || 'unknown'}" (UID not linked).`);
       return;
     }
-    if (!window.confirm(`Suspend/Ban user "${report.postAuthor}"?`)) return;
 
-    await handleToggleBan(authorUser);
-    await ReportService.updateReportStatus(report.id, 'actioned', `Author ${report.postAuthor} suspended/banned by Admin.`);
+    setBanModalTarget({
+      user: authorUser,
+      fromReport: report,
+      sourceReason: report.reason,
+    });
+  };
+
+  const handleClearReportRecord = (report: PostReportItem) => {
+    setAdminConfirm({
+      title: 'Clear Report Record',
+      message: `Remove report record #${report.id.slice(-6)} (${report.reason}) from the moderation archive?`,
+      confirmLabel: 'Remove Record',
+      variant: 'warning',
+      onConfirm: async () => {
+        await ReportService.deleteReport(report.id);
+        showActionFeedback('Report record removed from moderation log.');
+      },
+    });
   };
 
   // ISLAMIC WISDOM & TEACHINGS (PICTURES) OPERATIONS
   const handleAddWisdom = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!newTeachingTitle.trim() || !newTeachingContent.trim()) {
-      alert("Please enter a title and teaching reflection content.");
+      showActionFeedback("Please enter a title and teaching reflection content.");
       return;
     }
 
@@ -1621,7 +1722,7 @@ export default function AdminView({ currentUser, addHasanat }: AdminViewProps) {
       showActionFeedback(`Published Islamic Teaching: "${newTeachingTitle.trim()}"!`);
       logActivity('admin', `Published wisdom teaching: ${newTeachingTitle.trim()}`, currentUser?.displayName || 'Admin', 'WISDOM ADDED');
     } else {
-      alert(res.error || "Failed to publish wisdom.");
+      showActionFeedback(res.error || "Failed to publish wisdom.");
     }
   };
 
@@ -1651,7 +1752,7 @@ export default function AdminView({ currentUser, addHasanat }: AdminViewProps) {
       showActionFeedback(`Successfully imported ${res.addedCount} teachings and pictures!`);
       logActivity('admin', `Bulk imported ${res.addedCount} wisdom teachings`, currentUser?.displayName || 'Admin', 'BULK WISDOM');
     } else {
-      alert(res.errors?.join('\n') || "Failed to parse teachings.");
+      showActionFeedback(res.errors?.join(' · ') || "Failed to parse teachings.");
     }
   };
 
@@ -1754,36 +1855,189 @@ export default function AdminView({ currentUser, addHasanat }: AdminViewProps) {
     }
   };
 
-  // REAL-TIME ACTION: Toggle Ban / Suspension
-  const handleToggleBan = async (user: SanctuaryUser) => {
-    const isCurrentlyBanned = user.status === 'banned' || user.isBanned;
-    const nextStatus = isCurrentlyBanned ? 'active' : 'banned';
-    const nextIsBanned = !isCurrentlyBanned;
+  // REAL-TIME ACTION: Open Moderation Ban / Suspend Modal
+  const handleToggleBan = (user: SanctuaryUser) => {
+    setBanModalTarget({ user });
+  };
 
+  const handleConfirmBanAction = async (payload: BanActionPayload) => {
+    const { user, action, reason, durationDays, directMessage, autoFlagContent } = payload;
+    const adminName = currentUser?.displayName || currentUser?.email || 'Admin';
+    const isUnban = action === 'unban';
+    const nextStatus = isUnban ? 'active' : action === 'suspend' ? 'suspended' : 'banned';
+    const nextIsBanned = !isUnban && action === 'ban';
+    const suspendedUntilIso =
+      !isUnban && action === 'suspend' && durationDays
+        ? new Date(Date.now() + durationDays * 24 * 60 * 60 * 1000).toISOString()
+        : '';
+
+    const firestorePatch: Record<string, any> = isUnban
+      ? {
+          status: 'active',
+          isBanned: false,
+          banReason: '',
+          suspendedUntil: '',
+          ...(directMessage ? { directAlert: directMessage, directAlertAt: serverTimestamp() } : {}),
+          updatedAt: serverTimestamp(),
+        }
+      : {
+          status: nextStatus,
+          isBanned: nextIsBanned,
+          banReason: reason,
+          bannedBy: adminName,
+          bannedAt: serverTimestamp(),
+          suspendedUntil: suspendedUntilIso,
+          ...(directMessage ? { directAlert: directMessage, directAlertAt: serverTimestamp() } : {}),
+          updatedAt: serverTimestamp(),
+        };
+
+    const localPatch: Partial<SanctuaryUser> = {
+      status: nextStatus,
+      isBanned: nextIsBanned,
+      banReason: isUnban ? '' : reason,
+      bannedBy: isUnban ? '' : adminName,
+      suspendedUntil: suspendedUntilIso,
+      ...(directMessage ? { directAlert: directMessage } : {}),
+    };
+
+    setIsSubmittingBan(true);
     try {
-      const userRef = doc(db, 'users', user.uid);
-      await updateDoc(userRef, {
-        status: nextStatus,
-        isBanned: nextIsBanned,
-        updatedAt: serverTimestamp()
-      });
+      await updateDoc(doc(db, 'users', user.uid), firestorePatch);
 
-      window.dispatchEvent(new CustomEvent('sanctuary_user_updated', {
-        detail: { uid: user.uid, status: nextStatus, isBanned: nextIsBanned }
-      }));
-
-      setUsers(prev => prev.map(u => u.uid === user.uid ? { ...u, status: nextStatus, isBanned: nextIsBanned } : u));
-      if (selectedUser && selectedUser.uid === user.uid) {
-        setSelectedUser(prev => prev ? { ...prev, status: nextStatus, isBanned: nextIsBanned } : null);
+      if (autoFlagContent && !isUnban) {
+        try {
+          const userPostsSnap = await getDocs(
+            query(collection(db, 'posts'), where('userId', '==', user.uid), limit(15))
+          );
+          await Promise.all(
+            userPostsSnap.docs.map((pDoc) =>
+              updateDoc(pDoc.ref, {
+                isFlagged: true,
+                flagReason: `Auto-flagged on account ${nextStatus}: ${reason}`,
+                flaggedBy: adminName,
+                flaggedAt: serverTimestamp(),
+              }).catch(() => {})
+            )
+          );
+        } catch {}
       }
 
-      logActivity('admin', `${nextIsBanned ? 'Banned' : 'Unbanned'} account: ${user.displayName}`, 'Admin', nextStatus.toUpperCase());
-      showActionFeedback(`User ${user.displayName} is now ${nextStatus.toUpperCase()}!`);
+      if (banModalTarget?.fromReport) {
+        await ReportService.updateReportStatus(
+          banModalTarget.fromReport.id,
+          'actioned',
+          `${isUnban ? 'Account reinstated' : action === 'suspend' ? `Suspended (${durationDays}d)` : 'Permanently banned'} by ${adminName}: ${reason}`,
+          reason,
+          adminName
+        );
+      }
+
+      window.dispatchEvent(
+        new CustomEvent('sanctuary_user_updated', {
+          detail: { uid: user.uid, ...localPatch },
+        })
+      );
+
+      setUsers((prev) => prev.map((u) => (u.uid === user.uid ? { ...u, ...localPatch } : u)));
+      if (selectedUser && selectedUser.uid === user.uid) {
+        setSelectedUser((prev) => (prev ? { ...prev, ...localPatch } : null));
+      }
+
+      logActivity(
+        'admin',
+        `${isUnban ? 'Reinstated' : action === 'suspend' ? `Suspended (${durationDays}d)` : 'Banned'} account: ${user.displayName || user.uid} — ${reason}`,
+        adminName,
+        nextStatus.toUpperCase()
+      );
+      showActionFeedback(
+        isUnban
+          ? `Account ${user.displayName} reinstated and active.`
+          : `${user.displayName} marked ${nextStatus.toUpperCase()}${suspendedUntilIso ? ` for ${durationDays} days` : ''}.`
+      );
+      setBanModalTarget(null);
     } catch (err) {
-      console.warn("Firestore ban toggle error:", err);
-      setUsers(prev => prev.map(u => u.uid === user.uid ? { ...u, status: nextStatus, isBanned: nextIsBanned } : u));
-      showActionFeedback(`Status changed locally to ${nextStatus}.`);
+      console.warn('Firestore moderation action error:', err);
+      showActionFeedback('Failed to apply restriction in Cloud Firestore. Check permissions.');
+    } finally {
+      setIsSubmittingBan(false);
     }
+  };
+
+  const handleBatchSuspendUsers = (days: number = 7) => {
+    if (selectedUserUids.length === 0) return;
+    const count = selectedUserUids.length;
+    setAdminConfirm({
+      title: `Suspend ${count} Selected Accounts`,
+      message: `Temporarily suspend ${count} selected pilgrim account(s) for ${days} days? They will be restricted from posting or chatting until reinstated.`,
+      confirmLabel: `Suspend ${count} Accounts`,
+      variant: 'warning',
+      onConfirm: async () => {
+        const untilIso = new Date(Date.now() + days * 24 * 60 * 60 * 1000).toISOString();
+        const adminName = currentUser?.displayName || 'Admin';
+        const reason = `Batch administrative suspension (${days} days)`;
+
+        await Promise.all(
+          selectedUserUids.map((uid) =>
+            updateDoc(doc(db, 'users', uid), {
+              status: 'suspended',
+              isBanned: false,
+              banReason: reason,
+              bannedBy: adminName,
+              bannedAt: serverTimestamp(),
+              suspendedUntil: untilIso,
+              updatedAt: serverTimestamp(),
+            }).catch(() => {})
+          )
+        );
+
+        setUsers((prev) =>
+          prev.map((u) =>
+            selectedUserUids.includes(u.uid)
+              ? { ...u, status: 'suspended', isBanned: false, banReason: reason, suspendedUntil: untilIso }
+              : u
+          )
+        );
+        logActivity('admin', `Batch suspended ${count} accounts for ${days}d`, adminName, 'BATCH SUSPEND');
+        showActionFeedback(`Suspended ${count} selected accounts for ${days} days.`);
+        setSelectedUserUids([]);
+      },
+    });
+  };
+
+  const handleBatchUnbanUsers = () => {
+    if (selectedUserUids.length === 0) return;
+    const count = selectedUserUids.length;
+    setAdminConfirm({
+      title: `Reinstate ${count} Selected Accounts`,
+      message: `Restore full active status for ${count} selected account(s)?`,
+      confirmLabel: `Reinstate ${count} Accounts`,
+      variant: 'primary',
+      onConfirm: async () => {
+        const adminName = currentUser?.displayName || 'Admin';
+        await Promise.all(
+          selectedUserUids.map((uid) =>
+            updateDoc(doc(db, 'users', uid), {
+              status: 'active',
+              isBanned: false,
+              banReason: '',
+              suspendedUntil: '',
+              updatedAt: serverTimestamp(),
+            }).catch(() => {})
+          )
+        );
+
+        setUsers((prev) =>
+          prev.map((u) =>
+            selectedUserUids.includes(u.uid)
+              ? { ...u, status: 'active', isBanned: false, banReason: '', suspendedUntil: '' }
+              : u
+          )
+        );
+        logActivity('admin', `Batch reinstated ${count} accounts`, adminName, 'BATCH REINSTATE');
+        showActionFeedback(`Reinstated ${count} selected accounts to Active status.`);
+        setSelectedUserUids([]);
+      },
+    });
   };
 
   // REAL-TIME ACTION: Toggle Habibi King Crown & 1-Month (30-Day) Free Premium Reward
@@ -1928,93 +2182,94 @@ export default function AdminView({ currentUser, addHasanat }: AdminViewProps) {
   };
 
   // REAL-TIME ACTION: Delete User Document from Firestore
-  const handleDeleteUser = async (user: SanctuaryUser) => {
-    if (!window.confirm(`Are you certain you want to permanently delete "${user.displayName || 'Pilgrim'}" (${user.email || user.uid})?\n\nThis will remove the user's account and profile document from Sanctuary SQL.`)) {
-      return;
-    }
+  const handleDeleteUser = (user: SanctuaryUser) => {
+    setAdminConfirm({
+      title: 'Permanently Delete User',
+      message: `Are you certain you want to permanently delete "${user.displayName || 'Pilgrim'}" (${user.uid})?\n\nThis will remove the user's profile document from Cloud Firestore.`,
+      confirmLabel: 'Delete User',
+      variant: 'danger',
+      onConfirm: async () => {
+        setDeletingUid(user.uid);
+        try {
+          const deletedUserKey = 'sanctuary_deleted_user_ids';
+          try {
+            const stored = localStorage.getItem(deletedUserKey);
+            const parsed = stored ? JSON.parse(stored) : [];
+            if (!parsed.includes(user.uid)) {
+              parsed.push(user.uid);
+              localStorage.setItem(deletedUserKey, JSON.stringify(parsed));
+            }
+          } catch {}
 
-    setDeletingUid(user.uid);
+          setUsers(prev => prev.filter(u => u.uid !== user.uid));
+          setSelectedUserUids(prev => prev.filter(id => id !== user.uid));
+          if (selectedUser?.uid === user.uid) setSelectedUser(null);
 
-    try {
-      // 1. Record in permanently deleted user IDs for local resiliency
-      const deletedUserKey = 'sanctuary_deleted_user_ids';
-      try {
-        const stored = localStorage.getItem(deletedUserKey);
-        const parsed = stored ? JSON.parse(stored) : [];
-        if (!parsed.includes(user.uid)) {
-          parsed.push(user.uid);
-          localStorage.setItem(deletedUserKey, JSON.stringify(parsed));
+          const userRef = doc(db, 'users', user.uid);
+          try {
+            await deleteDoc(userRef);
+          } catch (error) {
+            handleFirestoreError(error, OperationType.DELETE, `users/${user.uid}`);
+          }
+
+          localStorage.removeItem(`sanctuary_profile_${user.uid}`);
+
+          await ActivityLoggerService.logUserDeletion({
+            uid: user.uid,
+            displayName: user.displayName,
+            email: user.email
+          }, currentUser?.displayName || 'Admin');
+
+          showActionFeedback(`User "${user.displayName}" permanently deleted from Cloud Firestore.`);
+        } catch (err) {
+          console.warn("Delete user fallback:", err);
+          setUsers(prev => prev.filter(u => u.uid !== user.uid));
+          showActionFeedback(`User "${user.displayName}" removed.`);
+        } finally {
+          setDeletingUid(null);
         }
-      } catch (e) {}
-
-      // 2. Optimistically remove from state immediately
-      setUsers(prev => prev.filter(u => u.uid !== user.uid));
-      setSelectedUserUids(prev => prev.filter(id => id !== user.uid));
-      if (selectedUser?.uid === user.uid) setSelectedUser(null);
-
-      // 3. Delete from Firestore collection
-      const userRef = doc(db, 'users', user.uid);
-      try {
-        await deleteDoc(userRef);
-      } catch (error) {
-        handleFirestoreError(error, OperationType.DELETE, `users/${user.uid}`);
-      }
-
-      // Also clean up local storage cache if present
-      localStorage.removeItem(`sanctuary_profile_${user.uid}`);
-
-      // Log to Firestore /activity_logs
-      await ActivityLoggerService.logUserDeletion({
-        uid: user.uid,
-        displayName: user.displayName,
-        email: user.email
-      }, currentUser?.displayName || 'Admin');
-
-      showActionFeedback(`User "${user.displayName}" permanently deleted from Sanctuary SQL.`);
-    } catch (err) {
-      console.warn("Delete user fallback:", err);
-      setUsers(prev => prev.filter(u => u.uid !== user.uid));
-      showActionFeedback(`User "${user.displayName}" removed.`);
-    } finally {
-      setDeletingUid(null);
-    }
+      },
+    });
   };
 
   // BATCH ACTION: Delete Multiple Selected Users
-  const handleBatchDeleteUsers = async () => {
+  const handleBatchDeleteUsers = () => {
     if (selectedUserUids.length === 0) return;
-    if (!window.confirm(`Permanently delete ${selectedUserUids.length} selected user account(s) from Sanctuary SQL? This action cannot be undone.`)) {
-      return;
-    }
+    const count = selectedUserUids.length;
+    setAdminConfirm({
+      title: `Delete ${count} User Accounts`,
+      message: `Permanently delete ${count} selected user account(s) from Cloud Firestore? This action cannot be undone.`,
+      confirmLabel: `Delete ${count} Accounts`,
+      variant: 'danger',
+      onConfirm: async () => {
+        const uidsToDelete = [...selectedUserUids];
+        const deletedUserKey = 'sanctuary_deleted_user_ids';
+        try {
+          const stored = localStorage.getItem(deletedUserKey);
+          const parsed = stored ? JSON.parse(stored) : [];
+          const updated = Array.from(new Set([...parsed, ...uidsToDelete]));
+          localStorage.setItem(deletedUserKey, JSON.stringify(updated));
+        } catch {}
 
-    const uidsToDelete = [...selectedUserUids];
-    const deletedUserKey = 'sanctuary_deleted_user_ids';
-    try {
-      const stored = localStorage.getItem(deletedUserKey);
-      const parsed = stored ? JSON.parse(stored) : [];
-      const updated = Array.from(new Set([...parsed, ...uidsToDelete]));
-      localStorage.setItem(deletedUserKey, JSON.stringify(updated));
-    } catch (e) {}
+        setUsers(prev => prev.filter(u => !uidsToDelete.includes(u.uid)));
+        setSelectedUserUids([]);
+        if (selectedUser && uidsToDelete.includes(selectedUser.uid)) {
+          setSelectedUser(null);
+        }
 
-    // Optimistic state update
-    setUsers(prev => prev.filter(u => !uidsToDelete.includes(u.uid)));
-    setSelectedUserUids([]);
-    if (selectedUser && uidsToDelete.includes(selectedUser.uid)) {
-      setSelectedUser(null);
-    }
+        for (const uid of uidsToDelete) {
+          try {
+            await deleteDoc(doc(db, 'users', uid));
+            localStorage.removeItem(`sanctuary_profile_${uid}`);
+          } catch (error) {
+            handleFirestoreError(error, OperationType.DELETE, `users/${uid}`);
+          }
+        }
 
-    // Delete in Sanctuary SQL
-    for (const uid of uidsToDelete) {
-      try {
-        await deleteDoc(doc(db, 'users', uid));
-        localStorage.removeItem(`sanctuary_profile_${uid}`);
-      } catch (error) {
-        handleFirestoreError(error, OperationType.DELETE, `users/${uid}`);
-      }
-    }
-
-    logActivity('admin', `Batch deleted ${uidsToDelete.length} user accounts`, currentUser?.displayName || 'Admin', 'BATCH DELETE');
-    showActionFeedback(`Permanently deleted ${uidsToDelete.length} user accounts from Sanctuary SQL.`);
+        logActivity('admin', `Batch deleted ${uidsToDelete.length} user accounts`, currentUser?.displayName || 'Admin', 'BATCH DELETE');
+        showActionFeedback(`Permanently deleted ${uidsToDelete.length} user accounts from Cloud Firestore.`);
+      },
+    });
   };
 
   // User Selection Handlers
@@ -2304,95 +2559,253 @@ export default function AdminView({ currentUser, addHasanat }: AdminViewProps) {
     );
   }
 
+  const pendingReportCount = postReports.filter((r) => r.status === 'pending').length;
+  const flaggedMarketCount = adminListings.filter((l) => l.isFlagged).length;
+
+  const navGroups: Array<{
+    label: string;
+    items: Array<{ id: AdminTabId; label: string; icon: any; badge?: number; badgeTone?: 'rose' | 'amber' | 'neutral' }>;
+  }> = [
+    {
+      label: 'Analytics',
+      items: [
+        { id: 'analytics', label: 'Overview & Graphs', icon: BarChart3 },
+        { id: 'audit', label: 'Activity Audit', icon: Activity },
+      ],
+    },
+    {
+      label: 'Moderation',
+      items: [
+        {
+          id: 'post_reports',
+          label: 'Content Reports',
+          icon: Flag,
+          badge: pendingReportCount > 0 ? pendingReportCount : postReports.length,
+          badgeTone: pendingReportCount > 0 ? 'rose' : 'neutral',
+        },
+        {
+          id: 'market_moderation',
+          label: 'Marketplace Guard',
+          icon: ShoppingBag,
+          badge: flaggedMarketCount > 0 ? flaggedMarketCount : adminListings.length,
+          badgeTone: flaggedMarketCount > 0 ? 'amber' : 'neutral',
+        },
+      ],
+    },
+    {
+      label: 'Directory',
+      items: [
+        { id: 'users', label: 'Users & Roles', icon: Users, badge: users.length, badgeTone: 'neutral' },
+        { id: 'broadcast', label: 'Global Broadcast', icon: Radio },
+      ],
+    },
+    {
+      label: 'Content Studios',
+      items: [
+        { id: 'market_and_wisdom', label: 'Market & Wisdom Hub', icon: Sparkles },
+        { id: 'khatam_videos', label: 'Khatam Videos', icon: Video, badge: khatamVideos.length, badgeTone: 'neutral' },
+        { id: 'haramain_videos', label: 'Haramain 4K', icon: Film, badge: haramainVideos.length, badgeTone: 'neutral' },
+        { id: 'islamic_wisdom', label: 'Islamic Wisdom', icon: GraduationCap, badge: teachings.length, badgeTone: 'neutral' },
+        { id: 'firdaus_charity', label: 'Firdaus Charity', icon: HeartHandshake },
+      ],
+    },
+    {
+      label: 'System',
+      items: [
+        { id: 'database', label: 'Cloud Firestore', icon: Database },
+        { id: 'security', label: 'Security & VIP Passes', icon: Key },
+      ],
+    },
+  ];
+
+  const activeNavTitle =
+    navGroups.flatMap((g) => g.items).find((item) => item.id === activeTab)?.label || 'Admin Console';
+
   return (
-    <div className="p-4 sm:p-6 lg:p-10 max-w-7xl mx-auto space-y-8">
-      
-      {/* Real-time Notification Banner */}
+    <div className="min-h-screen flex bg-brand-depth text-white">
+      {/* Toast Action Notice */}
       <AnimatePresence>
         {actionNotice && (
-          <motion.div 
-            initial={{ opacity: 0, y: -20 }}
+          <motion.div
+            initial={{ opacity: 0, y: -16 }}
             animate={{ opacity: 1, y: 0 }}
-            exit={{ opacity: 0, y: -20 }}
-            className="fixed top-20 right-6 z-50 bg-emerald-500 text-black font-black text-xs px-6 py-3.5 rounded-2xl shadow-2xl flex items-center gap-3 border border-emerald-300"
+            exit={{ opacity: 0, y: -16 }}
+            className="fixed top-20 right-6 z-[10060] bg-emerald-500 text-slate-950 font-bold text-xs px-5 py-3 rounded-xl shadow-2xl flex items-center gap-2.5 border border-emerald-300"
           >
-            <CheckCircle2 size={18} />
+            <CheckCircle2 size={16} />
             <span>{actionNotice}</span>
           </motion.div>
         )}
       </AnimatePresence>
 
-      {/* ADMIN HEADER & CONTROL BAR */}
-      <div className="pb-6 border-b border-white/10 flex flex-col md:flex-row items-start md:items-center justify-between gap-6">
-        <div className="flex items-center gap-4">
-          <div className="w-12 h-12 rounded-xl border border-amber-500/30 flex items-center justify-center text-amber-400 shrink-0">
-            <Crown size={26} />
-          </div>
-          <div className="space-y-1">
-            <div className="flex items-center gap-2 text-[10px] font-black uppercase tracking-[0.25em]">
-              <span className="text-amber-400">Master Console</span>
-              <span className="text-white/25">·</span>
-              <span className="text-emerald-400">Live Sync Active</span>
+      {/* Mobile Sidebar Backdrop */}
+      {mobileSidebarOpen && (
+        <div
+          className="fixed inset-0 z-40 bg-black/70 backdrop-blur-xs lg:hidden"
+          onClick={() => setMobileSidebarOpen(false)}
+        />
+      )}
+
+      {/* Collapsible Enterprise Sidebar */}
+      <aside
+        className={`fixed lg:sticky top-0 left-0 z-50 h-screen shrink-0 bg-brand-sidebar border-r border-white/10 flex flex-col transition-all duration-200 ${
+          mobileSidebarOpen ? 'translate-x-0 w-64' : '-translate-x-full lg:translate-x-0'
+        } ${sidebarOpen ? 'lg:w-64' : 'lg:w-20'}`}
+      >
+        {/* Brand Header */}
+        <div className="h-16 px-4 border-b border-white/10 flex items-center justify-between gap-2 shrink-0">
+          <div className="flex items-center gap-2.5 min-w-0">
+            <div className="w-9 h-9 rounded-xl bg-amber-500/15 border border-amber-500/30 flex items-center justify-center text-amber-400 shrink-0">
+              <Crown size={18} />
             </div>
-            <h1 className="text-2xl sm:text-4xl font-black text-white italic tracking-tight">
-              Habibi Sanctuary Central Command
-            </h1>
-            <p className="text-xs text-slate-400 font-medium tabular-nums">
-              Administrator: <span className="text-white font-mono font-bold">{currentUser?.displayName || currentUser?.email || 'Authorized Overseer'}</span> · Real-Time Latency: <span className="text-emerald-400 font-mono font-bold">18ms</span>
-            </p>
+            {(sidebarOpen || mobileSidebarOpen) && (
+              <div className="min-w-0">
+                <p className="text-xs font-black tracking-tight text-white truncate">Sanctuary Admin</p>
+                <p className="text-[10px] font-medium text-slate-400 truncate">Central Operations</p>
+              </div>
+            )}
           </div>
+          <button
+            type="button"
+            onClick={() => setSidebarOpen((prev) => !prev)}
+            className="hidden lg:flex p-1.5 rounded-lg text-slate-400 hover:text-white hover:bg-white/5 cursor-pointer"
+            title={sidebarOpen ? 'Collapse sidebar' : 'Expand sidebar'}
+          >
+            {sidebarOpen ? <PanelLeftClose size={16} /> : <PanelLeftOpen size={16} />}
+          </button>
+          <button
+            type="button"
+            onClick={() => setMobileSidebarOpen(false)}
+            className="lg:hidden p-1.5 rounded-lg text-slate-400 hover:text-white hover:bg-white/5 cursor-pointer"
+          >
+            <X size={16} />
+          </button>
         </div>
 
-        {/* Quick Nav Tabs & Admin Logout & Back Navigation */}
-        <div className="flex flex-wrap items-center gap-2 w-full md:w-auto">
-          <button
-            onClick={() => navigate('/home')}
-            className="px-3.5 py-2 rounded-xl text-xs font-black uppercase tracking-wider flex items-center gap-2 border border-white/15 hover:bg-white/5 text-white transition-all cursor-pointer active:scale-95"
-            title="Return to Main Sanctuary App"
-          >
-            <ArrowLeft size={15} className="text-amber-400" />
-            <span>Back to App</span>
-          </button>
-
-          {[
-            { id: 'analytics', label: 'Realtime Graphs', icon: BarChart3 },
-            { id: 'users', label: `Users (${users.length})`, icon: Users },
-            { id: 'database', label: 'Firestore DB', icon: Database },
-            { id: 'market_and_wisdom', label: 'YouTube Market & Wisdom Hub', icon: Sparkles },
-            { id: 'khatam_videos', label: `YouTube Videos (${khatamVideos.length})`, icon: Video },
-            { id: 'haramain_videos', label: `Haramain 4K (${haramainVideos.length})`, icon: Radio },
-            { id: 'islamic_wisdom', label: `Islamic Wisdom (${teachings.length})`, icon: GraduationCap },
-            { id: 'post_reports', label: postReports.filter(r => r.status === 'pending').length > 0 ? `Reports (${postReports.filter(r => r.status === 'pending').length} Pending)` : `Reports (${postReports.length})`, icon: Flag },
-            { id: 'market_moderation', label: adminListings.filter(l => l.isFlagged).length > 0 ? `Market (${adminListings.filter(l => l.isFlagged).length} Flagged)` : `Market (${adminListings.length})`, icon: ShoppingBag },
-            { id: 'firdaus_charity', label: 'Firdaus Charity', icon: HeartHandshake },
-            { id: 'broadcast', label: 'Broadcast', icon: Radio },
-            { id: 'audit', label: 'Activity Feed', icon: Activity },
-            { id: 'security', label: 'Security & Access', icon: Key }
-          ].map((tab) => (
-            <button
-              key={tab.id}
-              onClick={() => setActiveTab(tab.id as any)}
-              className={`px-3.5 py-2 rounded-xl text-xs font-black uppercase tracking-wider flex items-center gap-2 transition-all cursor-pointer ${
-                activeTab === tab.id
-                  ? 'bg-amber-500 text-brand-depth'
-                  : 'text-slate-300 hover:text-white border border-white/10 hover:bg-white/5'
-              }`}
-            >
-              <tab.icon size={14} />
-              <span>{tab.label}</span>
-            </button>
+        {/* Navigation Groups */}
+        <nav className="flex-1 overflow-y-auto p-3 space-y-5">
+          {navGroups.map((group) => (
+            <div key={group.label} className="space-y-1">
+              {(sidebarOpen || mobileSidebarOpen) && (
+                <p className="px-2.5 text-[10px] font-bold uppercase tracking-wider text-slate-500">
+                  {group.label}
+                </p>
+              )}
+              {group.items.map((item) => {
+                const isActive = activeTab === item.id;
+                const Icon = item.icon;
+                return (
+                  <button
+                    key={item.id}
+                    type="button"
+                    onClick={() => {
+                      setActiveTab(item.id);
+                      setMobileSidebarOpen(false);
+                    }}
+                    title={!sidebarOpen ? item.label : undefined}
+                    className={`w-full flex items-center justify-between gap-2.5 px-2.5 py-2 rounded-xl text-xs font-semibold transition-colors cursor-pointer ${
+                      isActive
+                        ? 'bg-amber-500 text-slate-950 font-bold'
+                        : 'text-slate-300 hover:text-white hover:bg-white/[0.06]'
+                    }`}
+                  >
+                    <span className="flex items-center gap-2.5 min-w-0">
+                      <Icon size={16} className="shrink-0" />
+                      {(sidebarOpen || mobileSidebarOpen) && (
+                        <span className="truncate">{item.label}</span>
+                      )}
+                    </span>
+                    {(sidebarOpen || mobileSidebarOpen) && item.badge !== undefined && (
+                      <span
+                        className={`px-1.5 py-0.5 rounded-md text-[10px] font-mono font-bold tabular-nums shrink-0 ${
+                          isActive
+                            ? 'bg-slate-950/20 text-slate-950'
+                            : item.badgeTone === 'rose'
+                            ? 'bg-rose-500/20 text-rose-300'
+                            : item.badgeTone === 'amber'
+                            ? 'bg-amber-500/20 text-amber-300'
+                            : 'bg-white/10 text-slate-300'
+                        }`}
+                      >
+                        {item.badge}
+                      </span>
+                    )}
+                  </button>
+                );
+              })}
+            </div>
           ))}
+        </nav>
 
+        {/* Sidebar Footer */}
+        <div className="p-3 border-t border-white/10 space-y-1.5 shrink-0">
           <button
-            onClick={handleAdminLogout}
-            className="px-3.5 py-2 rounded-xl text-xs font-black uppercase tracking-wider flex items-center gap-2 text-red-300 border border-red-500/30 hover:bg-red-500/15 transition-all cursor-pointer active:scale-95"
-            title="Lock and Log Out Administrator Session"
+            type="button"
+            onClick={() => navigate('/home')}
+            className="w-full flex items-center gap-2.5 px-2.5 py-2 rounded-xl text-xs font-semibold text-slate-300 hover:text-white hover:bg-white/[0.06] transition-colors cursor-pointer"
           >
-            <LogOut size={14} />
-            <span>Logout</span>
+            <ArrowLeft size={15} className="text-amber-400 shrink-0" />
+            {(sidebarOpen || mobileSidebarOpen) && <span>Back to App</span>}
+          </button>
+          <button
+            type="button"
+            onClick={handleAdminLogout}
+            className="w-full flex items-center gap-2.5 px-2.5 py-2 rounded-xl text-xs font-semibold text-rose-300 hover:bg-rose-500/15 transition-colors cursor-pointer"
+          >
+            <LogOut size={15} className="shrink-0" />
+            {(sidebarOpen || mobileSidebarOpen) && <span>Lock Console</span>}
           </button>
         </div>
-      </div>
+      </aside>
+
+      {/* Main Content Area */}
+      <div className="flex-1 min-w-0 flex flex-col">
+        {/* Sticky Top Header Bar */}
+        <header className="sticky top-0 z-30 h-16 px-4 sm:px-6 lg:px-8 border-b border-white/10 bg-brand-depth/90 backdrop-blur-md flex items-center justify-between gap-4">
+          <div className="flex items-center gap-3 min-w-0">
+            <button
+              type="button"
+              onClick={() => setMobileSidebarOpen(true)}
+              className="lg:hidden p-2 rounded-xl bg-white/5 border border-white/10 text-slate-300 hover:text-white cursor-pointer"
+              aria-label="Open navigation menu"
+            >
+              <Menu size={18} />
+            </button>
+            <div className="min-w-0">
+              <h1 className="text-base sm:text-lg font-black text-white tracking-tight truncate">
+                {activeNavTitle}
+              </h1>
+              <p className="text-[11px] text-slate-400 truncate">
+                Overseer: <span className="text-slate-200 font-medium">{currentUser?.displayName || currentUser?.email || 'Authorized Admin'}</span>
+              </p>
+            </div>
+          </div>
+
+          <div className="flex items-center gap-2 shrink-0">
+            {pendingReportCount > 0 && (
+              <button
+                type="button"
+                onClick={() => setActiveTab('post_reports')}
+                className="hidden sm:flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-rose-500/15 border border-rose-500/30 text-rose-300 hover:bg-rose-500/25 text-xs font-bold transition-colors cursor-pointer"
+              >
+                <Flag size={13} />
+                <span className="tabular-nums">{pendingReportCount} Pending</span>
+              </button>
+            )}
+            <button
+              type="button"
+              onClick={fetchFirestoreDatabaseSnapshot}
+              disabled={firestoreLoading}
+              className="px-3 py-1.5 rounded-xl bg-white/5 hover:bg-white/10 border border-white/10 text-xs font-semibold text-slate-200 flex items-center gap-1.5 transition-colors cursor-pointer disabled:opacity-50"
+              title="Refresh Cloud Firestore snapshot"
+            >
+              <RefreshCw size={13} className={firestoreLoading ? 'animate-spin' : ''} />
+              <span className="hidden sm:inline">Refresh</span>
+            </button>
+          </div>
+        </header>
+
+        <main className="p-4 sm:p-6 lg:p-8 max-w-7xl w-full mx-auto space-y-8 flex-1">
 
       {/* TAB 1: REAL-TIME ANALYTICS & LIVE GRAPHS */}
       {activeTab === 'analytics' && (
@@ -2728,7 +3141,7 @@ export default function AdminView({ currentUser, addHasanat }: AdminViewProps) {
         </div>
       )}
 
-      {/* TAB 2: LIVE USER MANAGEMENT CONTROLLER (SANCTUARY SQL USER MANAGEMENT TABLE) */}
+      {/* TAB 2: LIVE USER MANAGEMENT CONTROLLER */}
       {activeTab === 'users' && (
         <div className="space-y-6">
           
@@ -2870,6 +3283,22 @@ export default function AdminView({ currentUser, addHasanat }: AdminViewProps) {
                 >
                   <Sparkles size={13} />
                   <span>+500 Hasanat All</span>
+                </button>
+
+                <button
+                  onClick={() => handleBatchSuspendUsers(7)}
+                  className="px-3 py-1.5 bg-amber-500/20 hover:bg-amber-500/30 text-amber-300 border border-amber-500/35 rounded-xl text-xs font-bold flex items-center gap-1.5 transition-all cursor-pointer"
+                >
+                  <Ban size={13} />
+                  <span>Suspend (7d)</span>
+                </button>
+
+                <button
+                  onClick={handleBatchUnbanUsers}
+                  className="px-3 py-1.5 bg-white/10 hover:bg-emerald-500/20 text-slate-200 hover:text-emerald-300 border border-white/15 rounded-xl text-xs font-bold flex items-center gap-1.5 transition-all cursor-pointer"
+                >
+                  <UserCheck size={13} />
+                  <span>Reinstate</span>
                 </button>
 
                 <button
@@ -3177,14 +3606,28 @@ export default function AdminView({ currentUser, addHasanat }: AdminViewProps) {
                               <button
                                 onClick={() => handleToggleBan(u)}
                                 className={`px-2.5 py-1 rounded-full text-[9px] font-black uppercase tracking-wider border transition-all cursor-pointer flex items-center gap-1 ${
-                                  isBanned
+                                  u.status === 'banned' || u.isBanned
                                     ? 'bg-red-500/20 text-red-300 border-red-500/40 hover:bg-red-500/30'
+                                    : u.status === 'suspended'
+                                    ? 'bg-amber-500/20 text-amber-300 border-amber-500/40 hover:bg-amber-500/30'
                                     : 'bg-emerald-500/15 text-emerald-300 border-emerald-500/30 hover:bg-emerald-500/25'
                                 }`}
-                                title={isBanned ? "Click to unban account" : "Click to ban account"}
+                                title={u.banReason ? `Restricted: ${u.banReason}` : "Manage account ban or suspension"}
                               >
-                                {isBanned ? <UserX size={10} /> : <UserCheck size={10} />}
-                                <span>{isBanned ? 'Banned' : 'Active'}</span>
+                                {u.status === 'banned' || u.isBanned ? (
+                                  <UserX size={10} />
+                                ) : u.status === 'suspended' ? (
+                                  <Clock size={10} />
+                                ) : (
+                                  <UserCheck size={10} />
+                                )}
+                                <span>
+                                  {u.status === 'banned' || u.isBanned
+                                    ? 'Banned'
+                                    : u.status === 'suspended'
+                                    ? 'Suspended'
+                                    : 'Active'}
+                                </span>
                               </button>
                             </td>
 
@@ -3235,7 +3678,7 @@ export default function AdminView({ currentUser, addHasanat }: AdminViewProps) {
                                   onClick={() => handleDeleteUser(u)}
                                   disabled={isCurrentlyDeleting}
                                   className="px-3 py-1.5 bg-red-500/20 hover:bg-red-500/30 active:scale-95 text-red-200 hover:text-red-100 rounded-xl border border-red-500/40 text-[11px] font-black uppercase tracking-wider transition-all flex items-center gap-1.5 cursor-pointer shadow-sm disabled:opacity-50"
-                                  title={`Permanently delete user ${u.displayName} from Sanctuary SQL`}
+                                  title={`Permanently delete user ${u.displayName} from Cloud Firestore`}
                                 >
                                   {isCurrentlyDeleting ? (
                                     <RefreshCw className="animate-spin text-red-300" size={12} />
@@ -3260,7 +3703,7 @@ export default function AdminView({ currentUser, addHasanat }: AdminViewProps) {
                   Showing <span className="text-white font-bold">{filteredUsers.length}</span> of <span className="text-white font-bold">{users.length}</span> total registered accounts
                 </div>
                 <div className="flex items-center gap-2 text-[11px]">
-                  <span>Real-Time Sanctuary SQL Sync Enabled</span>
+                  <span>Real-Time Cloud Firestore Sync Enabled</span>
                 </div>
               </div>
             </div>
@@ -3455,7 +3898,7 @@ export default function AdminView({ currentUser, addHasanat }: AdminViewProps) {
                         onClick={() => handleDeleteUser(u)}
                         disabled={isCurrentlyDeleting}
                         className="w-full py-2.5 bg-red-500/20 hover:bg-red-500/30 active:scale-95 text-red-200 rounded-xl border border-red-500/40 text-[10px] font-black uppercase tracking-wider transition-all flex items-center justify-center gap-1.5 cursor-pointer disabled:opacity-50 mt-1"
-                        title={`Permanently delete user ${u.displayName} from Sanctuary SQL`}
+                        title={`Permanently delete user ${u.displayName} from Cloud Firestore`}
                       >
                         {isCurrentlyDeleting ? (
                           <RefreshCw className="animate-spin" size={12} />
@@ -3784,7 +4227,7 @@ export default function AdminView({ currentUser, addHasanat }: AdminViewProps) {
                 <Activity size={28} className="mx-auto text-slate-500" />
                 <p className="text-sm font-bold text-slate-300">Awaiting Real-Time Activity Events...</p>
                 <p className="text-xs text-slate-500 max-w-sm mx-auto">
-                  Click the test buttons above to simulate live administrative actions and user events in Sanctuary SQL.
+                  Click the test buttons above to simulate live administrative actions and user events in Cloud Firestore.
                 </p>
               </div>
             )}
@@ -3792,14 +4235,14 @@ export default function AdminView({ currentUser, addHasanat }: AdminViewProps) {
         </div>
       )}
 
-      {/* TAB 5: DYNAMIC SANCTUARY SQL ADMIN_CONFIG & SECURITY SETTINGS */}
+      {/* TAB 5: DYNAMIC CLOUD FIRESTORE ADMIN_CONFIG & SECURITY SETTINGS */}
       {activeTab === 'security' && (
         <div className="space-y-8">
           {/* Header Banner */}
           <div className="pb-6 border-b border-white/10 flex flex-col md:flex-row items-start md:items-center justify-between gap-6">
             <div className="space-y-2 max-w-xl">
               <div className="flex items-center gap-2 text-[10px] font-black uppercase tracking-widest">
-                <span className="text-purple-300">Live Sanctuary SQL Sync</span>
+                <span className="text-purple-300">Live Cloud Firestore Sync</span>
                 <span className="text-white/25">·</span>
                 <span className="text-slate-400 font-mono normal-case">/admin_config/security_settings</span>
               </div>
@@ -3807,7 +4250,7 @@ export default function AdminView({ currentUser, addHasanat }: AdminViewProps) {
                 Overseer Access & Dynamic Authority
               </h2>
               <p className="text-xs text-slate-300 leading-relaxed">
-                All credentials, authorized emails, passcodes, and platform policies are dynamically fetched and enforced from Sanctuary SQL. No app rebuilds required.
+                All credentials, authorized emails, passcodes, and platform policies are dynamically fetched and enforced from Cloud Firestore. No app rebuilds required.
               </p>
             </div>
 
@@ -3939,7 +4382,7 @@ export default function AdminView({ currentUser, addHasanat }: AdminViewProps) {
                   </button>
                 </div>
                 <p className="text-[10px] text-slate-500">
-                  Current active passcode stored in Sanctuary SQL is enforced immediately across all administrator entry routes.
+                  Current active passcode stored in Cloud Firestore is enforced immediately across all administrator entry routes.
                 </p>
               </form>
 
@@ -3963,7 +4406,7 @@ export default function AdminView({ currentUser, addHasanat }: AdminViewProps) {
             </div>
           </div>
 
-          {/* 🎟️ VIP GATE PASS SYSTEM MANAGER (MH-VIP Single-Use Code Generator & Ledger) */}
+          {/* VIP GATE PASS SYSTEM MANAGER */}
           <div className="pt-6 border-t border-white/10 space-y-6">
             <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4 border-b border-white/10 pb-5">
               <div className="flex items-center gap-3.5">
@@ -3976,7 +4419,7 @@ export default function AdminView({ currentUser, addHasanat }: AdminViewProps) {
                   </div>
                   <h3 className="text-lg font-black text-white mt-0.5">VIP Gate Pass Generator & Ledger</h3>
                   <p className="text-xs text-slate-300">
-                    Generate 15-character MH passcodes (including "-") granting strictly 1 Month (30 Days) of Premium access, and audit redeemed codes in Sanctuary SQL.
+                    Generate 15-character MH passcodes (including "-") granting strictly 1 Month (30 Days) of Premium access, and audit redeemed codes in Cloud Firestore.
                   </p>
                 </div>
               </div>
@@ -4384,7 +4827,7 @@ export default function AdminView({ currentUser, addHasanat }: AdminViewProps) {
                       />
                       <UploadCloud size={18} className="text-emerald-400" />
                       <span className="text-[11px] font-bold">Upload to Storage</span>
-                      <span className="text-[9px] text-slate-400">Sanctuary SQL Storage</span>
+                      <span className="text-[9px] text-slate-400">Cloud Firestore Storage</span>
                     </label>
 
                     {/* Fast Local Compress */}
@@ -5272,7 +5715,7 @@ export default function AdminView({ currentUser, addHasanat }: AdminViewProps) {
                           <button
                             onClick={() => handleDeleteKhatamVideo(video)}
                             className="px-3.5 py-1.5 rounded-xl bg-red-500/20 hover:bg-red-500 text-red-300 hover:text-white border border-red-500/40 transition-all font-bold text-xs flex items-center gap-1.5 cursor-pointer shadow-md shadow-red-500/10 active:scale-95"
-                            title="Delete Video from Sanctuary SQL & App"
+                            title="Delete Video from Cloud Firestore & App"
                           >
                             <Trash2 size={13} />
                             <span>Delete</span>
@@ -5941,7 +6384,7 @@ export default function AdminView({ currentUser, addHasanat }: AdminViewProps) {
                       <button
                         onClick={() => handleOpenEditListing(p)}
                         className="px-3 py-1.5 rounded-xl bg-amber-500/15 hover:bg-amber-500 text-amber-300 hover:text-black border border-amber-500/30 text-[11px] font-bold transition-all cursor-pointer flex items-center gap-1"
-                        title="Edit product details in Sanctuary SQL"
+                        title="Edit product details in Cloud Firestore"
                       >
                         <Edit3 size={12} />
                         <span>Edit</span>
@@ -5997,237 +6440,13 @@ export default function AdminView({ currentUser, addHasanat }: AdminViewProps) {
 
       {/* TAB: POST REPORTS & COMMUNITY CONTENT MODERATION */}
       {activeTab === 'post_reports' && (
-        <div className="space-y-8">
-          {/* Header Banner */}
-          <div className="pb-6 border-b border-white/10 flex flex-col lg:flex-row items-start lg:items-center justify-between gap-6">
-            <div className="space-y-2 max-w-2xl">
-              <div className="flex items-center gap-2 flex-wrap text-[10px] font-black uppercase tracking-widest">
-                <span className="text-rose-300 flex items-center gap-1.5">
-                  <Flag size={12} /> Community Moderation Hub
-                </span>
-                <span className="text-white/25">·</span>
-                <span className="text-slate-400 font-mono normal-case tabular-nums">
-                  {postReports.length} Reports Recorded
-                </span>
-                {postReports.filter(r => r.status === 'pending').length > 0 && (
-                  <>
-                    <span className="text-white/25">·</span>
-                    <span className="text-rose-400 tabular-nums">
-                      {postReports.filter(r => r.status === 'pending').length} Pending Action
-                    </span>
-                  </>
-                )}
-              </div>
-              <h2 className="text-2xl sm:text-3xl font-black text-white italic">
-                NoorTalk Content Reports & Moderation
-              </h2>
-              <p className="text-xs text-slate-300 leading-relaxed">
-                Super Admin audit panel: Review flagged NoorTalk posts reported by community members. Inspect compliance reasons (Inappropriate, Spam, Misinformation, Harassment), dismiss safe reflections, or permanently delete violating content from Sanctuary SQL.
-              </p>
-            </div>
-
-            {/* Quick Stats Strip */}
-            <div className="grid grid-cols-2 sm:grid-cols-4 border-y border-white/10 divide-x divide-white/10 w-full lg:w-auto">
-              <div className="py-3 px-4 text-center">
-                <p className="text-xl font-black text-white font-mono tabular-nums">{postReports.length}</p>
-                <p className="text-[9px] font-bold text-slate-400 uppercase">Total</p>
-              </div>
-              <div className="py-3 px-4 text-center">
-                <p className="text-xl font-black font-mono text-rose-400 tabular-nums">
-                  {postReports.filter(r => r.status === 'pending').length}
-                </p>
-                <p className="text-[9px] font-bold text-rose-300 uppercase">Pending</p>
-              </div>
-              <div className="py-3 px-4 text-center">
-                <p className="text-xl font-black text-emerald-400 font-mono tabular-nums">
-                  {postReports.filter(r => r.status === 'dismissed').length}
-                </p>
-                <p className="text-[9px] font-bold text-slate-400 uppercase">Dismissed</p>
-              </div>
-              <div className="py-3 px-4 text-center">
-                <p className="text-xl font-black text-amber-400 font-mono tabular-nums">
-                  {postReports.filter(r => r.status === 'actioned').length}
-                </p>
-                <p className="text-[9px] font-bold text-slate-400 uppercase">Actioned</p>
-              </div>
-            </div>
-          </div>
-
-          {/* Search & Filter Bar */}
-          <div className="pb-4 border-b border-white/10 flex flex-col sm:flex-row items-center justify-between gap-4">
-            <div className="relative flex-1 w-full">
-              <Search className="absolute left-4 top-1/2 -translate-y-1/2 text-slate-400" size={16} />
-              <input
-                type="text"
-                value={reportSearch}
-                onChange={(e) => setReportSearch(e.target.value)}
-                placeholder="Search reports by reason, author, reporter, post text..."
-                className="w-full bg-black/40 border border-white/10 rounded-2xl py-3 pl-11 pr-10 text-xs text-white placeholder:text-slate-500 focus:border-rose-400 outline-none"
-              />
-              {reportSearch && (
-                <button onClick={() => setReportSearch('')} className="absolute right-3.5 top-1/2 -translate-y-1/2 text-slate-400 hover:text-white cursor-pointer">
-                  <X size={14} />
-                </button>
-              )}
-            </div>
-
-            <div className="flex items-center gap-2 w-full sm:w-auto overflow-x-auto">
-              {(['all', 'pending', 'actioned', 'dismissed'] as const).map((filterVal) => (
-                <button
-                  key={filterVal}
-                  onClick={() => setReportFilter(filterVal)}
-                  className={`px-4 py-2.5 rounded-xl text-xs font-black uppercase tracking-wider transition-all cursor-pointer shrink-0 ${
-                    reportFilter === filterVal
-                      ? 'bg-rose-500 text-white shadow-lg shadow-rose-500/20'
-                      : 'bg-white/5 hover:bg-white/10 text-slate-400 border border-white/10'
-                  }`}
-                >
-                  {filterVal}
-                </button>
-              ))}
-            </div>
-          </div>
-
-          {/* Reports List */}
-          <div className="space-y-4">
-            {postReports
-              .filter(r => {
-                if (reportFilter !== 'all' && r.status !== reportFilter) return false;
-                if (!reportSearch.trim()) return true;
-                const q = reportSearch.toLowerCase();
-                return (
-                  r.reason.toLowerCase().includes(q) ||
-                  (r.postAuthor && r.postAuthor.toLowerCase().includes(q)) ||
-                  (r.postContent && r.postContent.toLowerCase().includes(q)) ||
-                  (r.reportedByName && r.reportedByName.toLowerCase().includes(q)) ||
-                  (r.details && r.details.toLowerCase().includes(q))
-                );
-              })
-              .map((report) => (
-                <motion.div
-                  key={report.id}
-                  layout
-                  className={`py-5 border-b border-white/10 transition-all ${
-                    report.status === 'dismissed' ? 'opacity-70' : ''
-                  }`}
-                >
-                  <div className="flex flex-col lg:flex-row items-start lg:items-center justify-between gap-6">
-                    {/* Report Information */}
-                    <div className="space-y-3 flex-1">
-                      <div className="flex items-center gap-2.5 flex-wrap text-[10px]">
-                        <span className={`font-black uppercase tracking-wider ${
-                          report.status === 'pending'
-                            ? 'text-rose-400'
-                            : report.status === 'actioned'
-                            ? 'text-amber-300'
-                            : 'text-emerald-300'
-                        }`}>
-                          Status: {report.status}
-                        </span>
-                        <span className="text-white/25">·</span>
-                        <span className="text-rose-300 font-bold">
-                          Reason: {report.reason}
-                        </span>
-                        <span className="text-white/25">·</span>
-                        <span className="font-mono text-slate-400 tabular-nums">
-                          {new Date(report.createdAt).toLocaleDateString()} at {new Date(report.createdAt).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })}
-                        </span>
-                      </div>
-
-                      {/* Reported Post */}
-                      <div className="py-3 border-y border-white/10 space-y-2">
-                        <div className="flex items-center justify-between text-xs text-slate-400">
-                          <span>Post Author: <strong className="text-white">{report.postAuthor || 'Community Member'}</strong></span>
-                          <span className="text-[10px] font-mono text-slate-500">Post ID: {report.postId}</span>
-                        </div>
-                        {report.postContent && (
-                          <p className="text-xs text-slate-200 italic font-medium leading-relaxed">
-                            "{report.postContent}"
-                          </p>
-                        )}
-                        {report.postImage && (
-                          <div className="mt-2 w-28 h-20 rounded-xl overflow-hidden bg-black/60 border border-white/10">
-                            <img src={report.postImage} alt="Reported Media" className="w-full h-full object-cover" />
-                          </div>
-                        )}
-                      </div>
-
-                      {/* Reporter details */}
-                      <div className="text-[11px] text-slate-400 flex items-center gap-2 flex-wrap">
-                        <span>Reported by: <strong className="text-slate-200">{report.reportedByName}</strong> {report.reportedByEmail ? `(${report.reportedByEmail})` : ''}</span>
-                        {report.details && (
-                          <span className="text-amber-300/90 font-medium">
-                            • Note: "{report.details}"
-                          </span>
-                        )}
-                        {report.actionTaken && (
-                          <span className="text-emerald-400 font-medium">
-                            • Action: {report.actionTaken}
-                          </span>
-                        )}
-                      </div>
-                    </div>
-
-                    {/* Admin Action Buttons */}
-                    <div className="flex flex-row lg:flex-col items-center gap-2 shrink-0 w-full lg:w-48">
-                      {report.status === 'pending' && (
-                        <>
-                          <button
-                            onClick={() => handleDismissReport(report)}
-                            className="w-full py-2.5 px-4 bg-emerald-500/20 hover:bg-emerald-500 text-emerald-300 hover:text-slate-950 font-black rounded-xl text-xs uppercase tracking-wider transition-all border border-emerald-500/40 cursor-pointer flex items-center justify-center gap-1.5"
-                          >
-                            <Check size={13} />
-                            <span>Dismiss / Safe</span>
-                          </button>
-
-                          <button
-                            onClick={() => handleDeleteReportedPost(report)}
-                            className="w-full py-2.5 px-4 bg-rose-600 hover:bg-rose-500 text-white font-black rounded-xl text-xs uppercase tracking-wider transition-all shadow-lg shadow-rose-600/30 cursor-pointer flex items-center justify-center gap-1.5"
-                          >
-                            <Trash2 size={13} />
-                            <span>Delete Post</span>
-                          </button>
-
-                          <button
-                            onClick={() => handleBanReportedAuthor(report)}
-                            className="w-full py-2 px-4 bg-white/5 hover:bg-white/10 text-amber-300 font-bold rounded-xl text-xs transition-all border border-white/10 cursor-pointer flex items-center justify-center gap-1.5"
-                          >
-                            <UserX size={13} />
-                            <span>Suspend Author</span>
-                          </button>
-                        </>
-                      )}
-
-                      {report.status !== 'pending' && (
-                        <button
-                          onClick={() => {
-                            if (window.confirm("Remove this report record from list?")) {
-                              ReportService.deleteReport(report.id);
-                              showActionFeedback("Report record removed.");
-                            }
-                          }}
-                          className="w-full py-2 px-3 bg-white/5 hover:bg-red-500/20 text-slate-400 hover:text-red-300 font-bold rounded-xl text-xs transition-all border border-white/5 cursor-pointer flex items-center justify-center gap-1"
-                        >
-                          <Trash2 size={12} />
-                          <span>Clear Record</span>
-                        </button>
-                      )}
-                    </div>
-                  </div>
-                </motion.div>
-              ))}
-
-            {postReports.length === 0 && (
-              <div className="py-16 border-y border-white/10 text-center space-y-3">
-                <Flag size={36} className="mx-auto text-slate-600" />
-                <h3 className="text-base font-black text-white">No Reports Submitted</h3>
-                <p className="text-xs text-slate-400 max-w-sm mx-auto">
-                  Alhamdulillah! Community posts are currently clean and compliant with Sanctuary ethical guidelines.
-                </p>
-              </div>
-            )}
-          </div>
-        </div>
+        <AdminModerationPanel
+          reports={postReports}
+          onDismissReport={handleDismissReport}
+          onDeleteReportedContent={handleDeleteReportedPost}
+          onModerateAuthor={handleBanReportedAuthor}
+          onClearReportRecord={handleClearReportRecord}
+        />
       )}
 
       {/* TAB: ISLAMIC WISDOM & TEACHINGS (PICTURES) MANAGEMENT */}
@@ -6786,7 +7005,7 @@ export default function AdminView({ currentUser, addHasanat }: AdminViewProps) {
                       <button
                         onClick={() => handleDeleteWisdom(item)}
                         className="px-3.5 py-1.5 rounded-xl bg-rose-600/80 hover:bg-rose-600 text-white font-black text-xs uppercase tracking-wider transition-all cursor-pointer flex items-center gap-1.5 shadow-lg shadow-rose-600/20 active:scale-95"
-                        title="Delete teaching from Sanctuary SQL"
+                        title="Delete teaching from Cloud Firestore"
                       >
                         <Trash2 size={13} />
                         <span>Delete</span>
@@ -7043,13 +7262,24 @@ export default function AdminView({ currentUser, addHasanat }: AdminViewProps) {
               </div>
 
               <div className="flex items-center justify-between gap-3 pt-4 border-t border-white/10">
-                <button
-                  type="button"
-                  onClick={() => handleDeleteUser(selectedUser)}
-                  className="px-4 py-3 bg-red-500/15 hover:bg-red-500/25 text-red-300 font-bold rounded-2xl text-xs uppercase tracking-wider transition-all cursor-pointer"
-                >
-                  Delete User
-                </button>
+                <div className="flex items-center gap-2">
+                  <button
+                    type="button"
+                    onClick={() => handleToggleBan(selectedUser)}
+                    className="px-4 py-3 bg-amber-500/15 hover:bg-amber-500/25 text-amber-300 font-bold rounded-2xl text-xs uppercase tracking-wider transition-all cursor-pointer"
+                  >
+                    {selectedUser.isBanned || selectedUser.status === 'banned' || selectedUser.status === 'suspended'
+                      ? 'Manage Restriction'
+                      : 'Ban / Suspend'}
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => handleDeleteUser(selectedUser)}
+                    className="px-4 py-3 bg-red-500/15 hover:bg-red-500/25 text-red-300 font-bold rounded-2xl text-xs uppercase tracking-wider transition-all cursor-pointer"
+                  >
+                    Delete User
+                  </button>
+                </div>
 
                 <div className="flex items-center gap-2">
                   <button
@@ -7224,7 +7454,7 @@ export default function AdminView({ currentUser, addHasanat }: AdminViewProps) {
                   </div>
                   <div>
                     <h3 className="text-lg font-black text-white">Bulk Import YouTube Video Links</h3>
-                    <p className="text-xs text-slate-400">Paste multiple links at once to save directly to Sanctuary SQL</p>
+                    <p className="text-xs text-slate-400">Paste multiple links at once to save directly to Cloud Firestore</p>
                   </div>
                 </div>
                 <button
@@ -7565,7 +7795,7 @@ export default function AdminView({ currentUser, addHasanat }: AdminViewProps) {
                   </div>
                   <div>
                     <h3 className="text-lg font-black text-white">Bulk Import Islamic Teachings & Cards</h3>
-                    <p className="text-xs text-slate-400">Paste multiple picture teachings at once to save directly to Sanctuary SQL</p>
+                    <p className="text-xs text-slate-400">Paste multiple picture teachings at once to save directly to Cloud Firestore</p>
                   </div>
                 </div>
                 <button
@@ -7802,6 +8032,39 @@ export default function AdminView({ currentUser, addHasanat }: AdminViewProps) {
         }}
       />
 
+      {/* BAN / SUSPEND ACCOUNT MODAL */}
+      <AdminBanModal
+        isOpen={!!banModalTarget}
+        user={banModalTarget?.user || null}
+        sourceReportReason={banModalTarget?.sourceReason}
+        isSubmitting={isSubmittingBan}
+        onClose={() => !isSubmittingBan && setBanModalTarget(null)}
+        onConfirm={handleConfirmBanAction}
+      />
+
+      {/* ACCESSIBLE CONFIRMATION DIALOG */}
+      <ConfirmDialog
+        isOpen={!!adminConfirm}
+        title={adminConfirm?.title || ''}
+        message={adminConfirm?.message || ''}
+        confirmLabel={adminConfirm?.confirmLabel || 'Confirm'}
+        variant={adminConfirm?.variant || 'danger'}
+        isLoading={adminConfirmLoading}
+        onCancel={() => !adminConfirmLoading && setAdminConfirm(null)}
+        onConfirm={async () => {
+          if (!adminConfirm) return;
+          setAdminConfirmLoading(true);
+          try {
+            await adminConfirm.onConfirm();
+          } finally {
+            setAdminConfirmLoading(false);
+            setAdminConfirm(null);
+          }
+        }}
+      />
+
+        </main>
+      </div>
     </div>
   );
 }

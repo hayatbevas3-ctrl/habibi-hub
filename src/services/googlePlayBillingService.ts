@@ -1,6 +1,12 @@
 import { auth, onAuthStateChanged } from '../lib/sanctuaryAuth.ts';
 import { getPublicBackendOrigin } from '../config/paymentLinks';
 import { NativeAudioBridge } from './nativeAudioService';
+import {
+  getUserScopedItem,
+  removeUserScopedItem,
+  resolveStorageUid,
+  setUserScopedItem,
+} from '../lib/userStorage.ts';
 
 export const PLAY_PACKAGE_NAME = 'com.habibisanctuary.app';
 
@@ -43,6 +49,7 @@ export interface NativePlayPurchase {
   purchaseState?: number;
   acknowledged?: boolean;
   autoRenewing?: boolean;
+  accountUid?: string;
 }
 
 export interface PlayPurchaseOutcome {
@@ -116,6 +123,7 @@ let bridgeWired = false;
 let lifecycleWired = false;
 let isFlushingPending = false;
 let isSyncingOwned = false;
+let lastPlayBillingUid = '';
 
 function buildCoinCreditKey(productId?: string, orderId?: string, purchaseToken?: string): string {
   const cleanProduct = String(productId || 'coins').trim();
@@ -130,25 +138,32 @@ function buildCoinCreditKey(productId?: string, orderId?: string, purchaseToken?
  * Ensures each verified Google Play Noor Coins purchase is credited to the user's
  * balance exactly once across live checkout, app-resume completion, and restores.
  */
-export function claimPlayCoinCredit(creditKey?: string): boolean {
+export function claimPlayCoinCredit(
+  creditKey?: string,
+  userOrUid?: string | { uid?: string | null } | null
+): boolean {
   if (!creditKey || typeof window === 'undefined') return true;
+  const scopedUid = resolveStorageUid(userOrUid || auth.currentUser?.uid);
   try {
-    const raw = localStorage.getItem(CREDITED_COINS_KEY);
+    const raw = getUserScopedItem(CREDITED_COINS_KEY, scopedUid);
     const parsed = raw ? JSON.parse(raw) : [];
     const list: string[] = Array.isArray(parsed) ? parsed.filter((v) => typeof v === 'string') : [];
     if (list.includes(creditKey)) return false;
     const next = [...list.slice(-99), creditKey];
-    localStorage.setItem(CREDITED_COINS_KEY, JSON.stringify(next));
+    setUserScopedItem(CREDITED_COINS_KEY, JSON.stringify(next), scopedUid);
     return true;
   } catch {
     return true;
   }
 }
 
-function loadPendingPlayPurchases(): NativePlayPurchase[] {
+function loadPendingPlayPurchases(
+  userOrUid?: string | { uid?: string | null } | null
+): NativePlayPurchase[] {
   if (typeof window === 'undefined') return [];
+  const scopedUid = resolveStorageUid(userOrUid || auth.currentUser?.uid);
   try {
-    const raw = localStorage.getItem(PENDING_PURCHASES_KEY);
+    const raw = getUserScopedItem(PENDING_PURCHASES_KEY, scopedUid);
     const parsed = raw ? JSON.parse(raw) : [];
     return Array.isArray(parsed)
       ? parsed.filter((p) => p && typeof p.purchaseToken === 'string' && typeof p.productId === 'string')
@@ -158,22 +173,30 @@ function loadPendingPlayPurchases(): NativePlayPurchase[] {
   }
 }
 
-function savePendingPlayPurchases(items: NativePlayPurchase[]): void {
+function savePendingPlayPurchases(
+  items: NativePlayPurchase[],
+  userOrUid?: string | { uid?: string | null } | null
+): void {
   if (typeof window === 'undefined') return;
+  const scopedUid = resolveStorageUid(userOrUid || auth.currentUser?.uid);
   try {
     if (items.length === 0) {
-      localStorage.removeItem(PENDING_PURCHASES_KEY);
+      removeUserScopedItem(PENDING_PURCHASES_KEY, scopedUid);
     } else {
-      localStorage.setItem(PENDING_PURCHASES_KEY, JSON.stringify(items.slice(-20)));
+      setUserScopedItem(PENDING_PURCHASES_KEY, JSON.stringify(items.slice(-20)), scopedUid);
     }
   } catch {
     // ignore storage quota errors
   }
 }
 
-function queuePendingPlayPurchase(purchase: NativePlayPurchase): void {
+function queuePendingPlayPurchase(
+  purchase: NativePlayPurchase,
+  userOrUid?: string | { uid?: string | null } | null
+): void {
   if (!purchase?.purchaseToken || !purchase?.productId) return;
-  const existing = loadPendingPlayPurchases().filter((p) => p.purchaseToken !== purchase.purchaseToken);
+  const targetUid = resolveStorageUid(userOrUid || purchase.accountUid || auth.currentUser?.uid);
+  const existing = loadPendingPlayPurchases(targetUid).filter((p) => p.purchaseToken !== purchase.purchaseToken);
   existing.push({
     productId: purchase.productId,
     productType: purchase.productType || 'subs',
@@ -184,16 +207,21 @@ function queuePendingPlayPurchase(purchase: NativePlayPurchase): void {
     purchaseState: purchase.purchaseState,
     acknowledged: purchase.acknowledged,
     autoRenewing: purchase.autoRenewing,
+    accountUid: purchase.accountUid || targetUid || undefined,
   });
-  savePendingPlayPurchases(existing);
+  savePendingPlayPurchases(existing, targetUid);
 }
 
-function removePendingPlayPurchase(purchaseToken?: string): void {
+function removePendingPlayPurchase(
+  purchaseToken?: string,
+  userOrUid?: string | { uid?: string | null } | null
+): void {
   if (!purchaseToken) return;
-  const existing = loadPendingPlayPurchases();
+  const targetUid = resolveStorageUid(userOrUid || auth.currentUser?.uid);
+  const existing = loadPendingPlayPurchases(targetUid);
   const next = existing.filter((p) => p.purchaseToken !== purchaseToken);
   if (next.length !== existing.length) {
-    savePendingPlayPurchases(next);
+    savePendingPlayPurchases(next, targetUid);
   }
 }
 
@@ -354,6 +382,13 @@ async function verifyPurchaseOnServer(
   opts?: { silent?: boolean }
 ): Promise<PlayPurchaseOutcome> {
   const isSilent = Boolean(opts?.silent);
+  const startingUid = auth.currentUser?.uid || '';
+  if (purchase.accountUid && startingUid && purchase.accountUid !== startingUid) {
+    return {
+      success: false,
+      message: 'This purchase belongs to a different account.',
+    };
+  }
   // purchaseState === 2 in Play BillingClient means PENDING (e.g. awaiting Mobile Money confirmation)
   if (purchase.purchaseState === 2) {
     return {
@@ -373,7 +408,7 @@ async function verifyPurchaseOnServer(
   });
 
   if (result.authMissing) {
-    queuePendingPlayPurchase(purchase);
+    queuePendingPlayPurchase(purchase, startingUid);
     return {
       success: false,
       message: 'Please sign in to your Habibi Sanctuary account so we can activate your saved Google Play purchase.',
@@ -381,7 +416,7 @@ async function verifyPurchaseOnServer(
   }
 
   if (result.networkError || (result.status >= 500 && result.data?.code !== 'BILLING_NOT_CONFIGURED')) {
-    queuePendingPlayPurchase(purchase);
+    queuePendingPlayPurchase(purchase, startingUid);
     return {
       success: false,
       pending: true,
@@ -404,9 +439,9 @@ async function verifyPurchaseOnServer(
 
   if (!ok || !data?.verified) {
     if (status === 400 || status === 409) {
-      removePendingPlayPurchase(purchase.purchaseToken);
+      removePendingPlayPurchase(purchase.purchaseToken, startingUid);
     } else if (data?.code === 'BILLING_NOT_CONFIGURED' || status === 401) {
-      queuePendingPlayPurchase(purchase);
+      queuePendingPlayPurchase(purchase, startingUid);
     }
     return {
       success: false,
@@ -414,7 +449,14 @@ async function verifyPurchaseOnServer(
     };
   }
 
-  removePendingPlayPurchase(purchase.purchaseToken);
+  removePendingPlayPurchase(purchase.purchaseToken, startingUid);
+
+  if ((auth.currentUser?.uid || '') !== startingUid) {
+    return {
+      success: false,
+      message: 'Active account changed while verifying Google Play purchase.',
+    };
+  }
 
   if (data.kind === 'subscription') {
     dispatchSubscriptionActivated(data, isSilent);
@@ -479,12 +521,15 @@ async function verifyPurchaseOnServer(
 }
 
 export async function flushPendingPlayPurchases(): Promise<void> {
-  if (isFlushingPending || !auth.currentUser) return;
-  const queued = loadPendingPlayPurchases();
+  const activeUid = auth.currentUser?.uid;
+  if (isFlushingPending || !activeUid) return;
+  const queued = loadPendingPlayPurchases(activeUid);
   if (queued.length === 0) return;
   isFlushingPending = true;
   try {
     for (const purchase of queued) {
+      if (auth.currentUser?.uid !== activeUid) break;
+      if (purchase.accountUid && purchase.accountUid !== activeUid) continue;
       await verifyPurchaseOnServer(purchase, { silent: true });
     }
   } finally {
@@ -493,12 +538,14 @@ export async function flushPendingPlayPurchases(): Promise<void> {
 }
 
 async function syncOwnedUnfinishedPurchases(): Promise<void> {
-  if (isSyncingOwned || !auth.currentUser || !isGooglePlayBillingAvailable()) return;
+  const activeUid = auth.currentUser?.uid;
+  if (isSyncingOwned || !activeUid || !isGooglePlayBillingAvailable()) return;
   isSyncingOwned = true;
   try {
     const owned = await queryNativeOwnedPurchases();
-    if (owned.error || !owned.list.length) return;
+    if (auth.currentUser?.uid !== activeUid || owned.error || !owned.list.length) return;
     for (const purchase of owned.list) {
+      if (auth.currentUser?.uid !== activeUid) break;
       if (purchase?.purchaseToken && purchase?.productId && purchase.purchaseState === 1 && !purchase.acknowledged) {
         await verifyPurchaseOnServer(purchase, { silent: true });
       }
@@ -618,7 +665,14 @@ export function initGooglePlayBilling(): void {
   ensureBridgeCallbacks();
   if (!lifecycleWired && typeof window !== 'undefined') {
     lifecycleWired = true;
+    lastPlayBillingUid = auth.currentUser?.uid || '';
     onAuthStateChanged(auth, (user) => {
+      const nextUid = user?.uid || '';
+      if (nextUid !== lastPlayBillingUid) {
+        lastPlayBillingUid = nextUid;
+        isFlushingPending = false;
+        isSyncingOwned = false;
+      }
       if (user) {
         void flushPendingPlayPurchases();
         void syncOwnedUnfinishedPurchases();

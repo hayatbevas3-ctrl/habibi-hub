@@ -1,4 +1,5 @@
 import moment from 'moment-hijri';
+import { getUserScopedItem, removeUserScopedItem } from '../lib/userStorage.ts';
 
 export interface TahajjudTiming {
   startTime: Date;
@@ -743,11 +744,11 @@ export function getRamadanStatus(customNow?: Date): RamadanStatus {
   let isForced = false;
   let exitedThisRamadanYear = false;
   if (typeof window !== 'undefined') {
-    isForced = localStorage.getItem('force-ramadan-mode') === 'true';
-    const exitedYear = localStorage.getItem('sanctuary_ramadan_exited_year');
+    isForced = getUserScopedItem('force-ramadan-mode') === 'true';
+    const exitedYear = getUserScopedItem('sanctuary_ramadan_exited_year');
     if (isActualRamadan && exitedYear && exitedYear !== String(currentHijriYear)) {
-      localStorage.removeItem('sanctuary_ramadan_exited_year');
-      localStorage.removeItem('sanctuary_user_exited_ramadan');
+      removeUserScopedItem('sanctuary_ramadan_exited_year');
+      removeUserScopedItem('sanctuary_user_exited_ramadan');
     } else if (isActualRamadan && exitedYear === String(currentHijriYear)) {
       exitedThisRamadanYear = true;
     }
@@ -759,7 +760,7 @@ export function getRamadanStatus(customNow?: Date): RamadanStatus {
   const isShawwalSixWindow = currentHijriMonthIdx === 9 && currentHijriDay >= 2 && currentHijriDay <= 29;
 
   const savedPreviewDay =
-    typeof window !== 'undefined' ? Number(localStorage.getItem('ramadan-current-day') || '0') : 0;
+    typeof window !== 'undefined' ? Number(getUserScopedItem('ramadan-current-day') || '0') : 0;
   const ramadanDay = isActualRamadan
     ? Math.min(30, Math.max(1, currentHijriDay))
     : isForced && savedPreviewDay >= 1 && savedPreviewDay <= 30

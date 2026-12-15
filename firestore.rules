@@ -51,6 +51,20 @@ service cloud.firestore {
       );
     }
 
+    function isNotBanned() {
+      return isAdmin() || (
+        isSignedIn() && (
+          !exists(/databases/$(database)/documents/users/$(request.auth.uid)) ||
+          (
+            (!('isBanned' in get(/databases/$(database)/documents/users/$(request.auth.uid)).data) ||
+             get(/databases/$(database)/documents/users/$(request.auth.uid)).data.isBanned != true) &&
+            (!('status' in get(/databases/$(database)/documents/users/$(request.auth.uid)).data) ||
+             !(get(/databases/$(database)/documents/users/$(request.auth.uid)).data.status in ['banned', 'suspended']))
+          )
+        )
+      );
+    }
+
     function isBoundedString(val, minLen, maxLen) {
       return val is string && val.size() >= minLen && val.size() <= maxLen;
     }
@@ -97,7 +111,8 @@ service cloud.firestore {
           'masterCodeUsed', 'gatePassUsed', 'promoCodeUsed', 'redeemedPasses',
           'isHabibiKing', 'onboardingCompleted', 'tourCompleted',
           'coins', 'unlockedShopItems', 'equippedTitle', 'isOnline', 'location',
-          'isBanned', 'directAlert', 'directAlertAt', 'adminNotes',
+          'isBanned', 'banReason', 'bannedAt', 'bannedBy', 'suspendedUntil',
+          'directAlert', 'directAlertAt', 'adminNotes',
           'createdAt', 'updatedAt', 'lastSeen'
         ]) &&
         isValidId(data.uid) &&
@@ -128,8 +143,10 @@ service cloud.firestore {
         isOptionalBool(data, 'isOnline') &&
         isOptionalBoundedString(data, 'location', 160) &&
         isOptionalBool(data, 'isBanned') &&
-        isOptionalBoundedString(data, 'directAlert', 1000) &&
-        isOptionalBoundedString(data, 'adminNotes', 2000) &&
+        isOptionalNullableBoundedString(data, 'banReason', 1000) &&
+        isOptionalNullableBoundedString(data, 'bannedBy', 128) &&
+        isOptionalNullableBoundedString(data, 'directAlert', 1000) &&
+        isOptionalNullableBoundedString(data, 'adminNotes', 2000) &&
         (!('bookmarks' in data) || (data.bookmarks is list && data.bookmarks.size() <= 300)) &&
         isOptionalStringList(data, 'redeemedPasses', 50);
     }
@@ -186,30 +203,33 @@ service cloud.firestore {
 
     function isValidPost(data) {
       return data is map &&
-        data.keys().size() <= 40 &&
+        data.keys().size() <= 50 &&
         (
           ('userId' in data && isValidId(data.userId)) ||
           ('authorId' in data && isValidId(data.authorId))
         ) &&
-        isOptionalBoundedString(data, 'user', 120) &&
-        isOptionalBoundedString(data, 'authorName', 120) &&
-        isOptionalBoundedString(data, 'authorAvatar', 300000) &&
-        isOptionalBoundedString(data, 'authorRole', 64) &&
-        isOptionalBoundedString(data, 'content', 8000) &&
-        isOptionalBoundedString(data, 'caption', 1000) &&
-        isOptionalBoundedString(data, 'category', 64) &&
-        (!('privacy' in data) || data.privacy in ['public', 'friends']) &&
-        isOptionalBoundedString(data, 'mediaType', 32) &&
-        isOptionalBoundedString(data, 'mediaUrl', 500000) &&
-        isOptionalBoundedString(data, 'embedUrl', 1000) &&
+        isOptionalNullableBoundedString(data, 'user', 120) &&
+        isOptionalNullableBoundedString(data, 'authorName', 120) &&
+        isOptionalNullableBoundedString(data, 'authorAvatar', 500000) &&
+        isOptionalNullableBoundedString(data, 'authorRole', 64) &&
+        isOptionalNullableBoundedString(data, 'content', 8000) &&
+        isOptionalNullableBoundedString(data, 'caption', 1000) &&
+        isOptionalNullableBoundedString(data, 'category', 64) &&
+        (!('privacy' in data) || data.privacy == null || data.privacy in ['public', 'friends']) &&
+        isOptionalNullableBoundedString(data, 'mediaType', 32) &&
+        isOptionalNullableBoundedString(data, 'mediaUrl', 900000) &&
+        isOptionalNullableBoundedString(data, 'image', 1000000) &&
+        isOptionalNullableBoundedString(data, 'embedUrl', 1000) &&
         isOptionalBool(data, 'isFlagged') &&
+        isOptionalNullableBoundedString(data, 'flagReason', 1000) &&
+        isOptionalNullableBoundedString(data, 'flaggedBy', 160) &&
         isOptionalBool(data, 'approved') &&
         isOptionalNumber(data, 'supportCount') &&
         isOptionalNumber(data, 'reconsiderCount') &&
         isOptionalNumber(data, 'views') &&
         isOptionalNumber(data, 'viewsCount') &&
         isOptionalNumber(data, 'commentsCount') &&
-        (!('comments' in data) || (data.comments is list && data.comments.size() <= 500)) &&
+        (!('comments' in data) || (data.comments is list && data.comments.size() <= 1000)) &&
         isOptionalStringList(data, 'likedBy', 5000);
     }
 
@@ -377,11 +397,24 @@ service cloud.firestore {
     function isValidPostReport(data) {
       return data is map &&
         data.keys().hasAll(['postId', 'reason']) &&
-        data.keys().size() <= 20 &&
-        isValidId(data.postId) &&
+        data.keys().size() <= 28 &&
+        isBoundedString(data.postId, 1, 128) &&
         isBoundedString(data.reason, 1, 1000) &&
-        isOptionalBoundedString(data, 'details', 2000) &&
+        isOptionalNullableBoundedString(data, 'targetType', 32) &&
+        isOptionalNullableBoundedString(data, 'postAuthor', 160) &&
+        isOptionalNullableBoundedString(data, 'postAuthorId', 128) &&
+        isOptionalNullableBoundedString(data, 'postContent', 8000) &&
+        isOptionalNullableBoundedString(data, 'postImage', 500000) &&
+        isOptionalNullableBoundedString(data, 'postCategory', 64) &&
+        isOptionalNullableBoundedString(data, 'reportedByUid', 128) &&
+        isOptionalNullableBoundedString(data, 'reportedByName', 160) &&
+        isOptionalNullableBoundedString(data, 'reportedByEmail', 254) &&
+        isOptionalNullableBoundedString(data, 'details', 2000) &&
+        isOptionalNullableBoundedString(data, 'actionTaken', 120) &&
+        isOptionalNullableBoundedString(data, 'moderatorNotes', 2000) &&
+        isOptionalNullableBoundedString(data, 'reviewedBy', 160) &&
         (!('reporterId' in data) || isValidId(data.reporterId)) &&
+        (!('severity' in data) || data.severity in ['low', 'medium', 'high', 'critical']) &&
         (!('status' in data) || data.status in ['pending', 'resolved', 'dismissed', 'reviewed', 'actioned']);
     }
 
@@ -605,7 +638,7 @@ service cloud.firestore {
       allow get: if isSignedIn() && isValidId(postId);
       allow list: if isSignedIn();
 
-      allow create: if isSignedIn() &&
+      allow create: if isNotBanned() &&
         isValidId(postId) &&
         isValidPost(incoming()) &&
         (
@@ -613,7 +646,7 @@ service cloud.firestore {
           (('authorId' in incoming()) && incoming().authorId == request.auth.uid)
         );
 
-      allow update: if isSignedIn() &&
+      allow update: if isNotBanned() &&
         isValidId(postId) &&
         isValidPost(incoming()) &&
         (
@@ -625,7 +658,7 @@ service cloud.firestore {
             ])
           ) ||
           incoming().diff(existing()).affectedKeys().hasOnly([
-            'supportCount', 'reconsiderCount', 'userVotes', 'poll', 'views', 'viewsCount', 'comments', 'commentsCount', 'likedBy', 'isFlagged', 'approved'
+            'supportCount', 'reconsiderCount', 'userVotes', 'poll', 'views', 'viewsCount', 'comments', 'commentsCount', 'likedBy', 'isFlagged', 'approved', 'flagReason', 'flaggedBy', 'flaggedAt'
           ])
         );
 
@@ -640,12 +673,12 @@ service cloud.firestore {
       allow get: if isSignedIn() && isValidId(storyId);
       allow list: if isSignedIn();
 
-      allow create: if isSignedIn() &&
+      allow create: if isNotBanned() &&
         isValidId(storyId) &&
         isValidStory(incoming()) &&
         incoming().userId == request.auth.uid;
 
-      allow update: if isSignedIn() &&
+      allow update: if isNotBanned() &&
         isValidId(storyId) &&
         isValidStory(incoming()) &&
         incoming().userId == existing().userId &&
@@ -660,12 +693,12 @@ service cloud.firestore {
       match /comments/{commentId} {
         allow get: if isSignedIn() && isValidId(storyId) && isValidId(commentId);
         allow list: if isSignedIn();
-        allow create: if isSignedIn() &&
+        allow create: if isNotBanned() &&
           isValidId(storyId) &&
           isValidId(commentId) &&
           isValidComment(incoming()) &&
           incoming().userId == request.auth.uid;
-        allow update: if isSignedIn() &&
+        allow update: if isNotBanned() &&
           isValidId(storyId) &&
           isValidId(commentId) &&
           isValidComment(incoming()) &&
@@ -684,6 +717,7 @@ service cloud.firestore {
     // =========================================================================
     match /rooms/{roomId} {
       allow get: if isSignedIn() && isValidId(roomId) && (
+        resource == null ||
         isAdmin() ||
         !('type' in existing()) ||
         existing().type != 'private' ||
@@ -694,10 +728,10 @@ service cloud.firestore {
       allow list: if isSignedIn() && (
         isAdmin() ||
         existing().type in ['group', 'business', 'public'] ||
-        request.auth.uid in existing().participants
+        ('participants' in existing() && request.auth.uid in existing().participants)
       );
 
-      allow create: if isSignedIn() &&
+      allow create: if isNotBanned() &&
         isValidId(roomId) &&
         isValidRoom(incoming()) &&
         (
@@ -707,7 +741,7 @@ service cloud.firestore {
           ('participants' in incoming() && request.auth.uid in incoming().participants)
         );
 
-      allow update: if isSignedIn() &&
+      allow update: if isNotBanned() &&
         isValidId(roomId) &&
         isValidRoom(incoming()) &&
         (
@@ -715,8 +749,9 @@ service cloud.firestore {
           (
             (!('type' in existing()) || existing().type != 'private' || ('participants' in existing() && request.auth.uid in existing().participants)) &&
             incoming().diff(existing()).affectedKeys().hasOnly([
-              'lastMessage', 'lastMessageAt', 'lastSenderId', 'updatedAt', 'participants', 'participantNames', 'participantPhotos', 'name', 'title', 'type', 'isBusiness', 'pinnedMessage'
-            ])
+              'id', 'lastMessage', 'lastMessageAt', 'lastSenderId', 'updatedAt', 'participants', 'participantNames', 'participantPhotos', 'name', 'title', 'type', 'isBusiness', 'pinnedMessage'
+            ]) &&
+            (!('id' in incoming().diff(existing()).affectedKeys()) || incoming().id == roomId)
           )
         );
 
@@ -751,7 +786,7 @@ service cloud.firestore {
           )
         );
 
-        allow create: if isSignedIn() &&
+        allow create: if isNotBanned() &&
           isValidId(roomId) &&
           isValidId(messageId) &&
           isValidChatMessage(incoming()) &&
@@ -764,7 +799,7 @@ service cloud.firestore {
             request.auth.uid in get(/databases/$(database)/documents/rooms/$(roomId)).data.participants
           );
 
-        allow update: if isSignedIn() &&
+        allow update: if isNotBanned() &&
           isValidId(roomId) &&
           isValidId(messageId) &&
           isValidChatMessage(incoming()) &&
@@ -798,9 +833,9 @@ service cloud.firestore {
         existing().toId == request.auth.uid ||
         isAdmin()
       );
-      allow create: if isSignedIn() && isValidId(requestId) && isValidFriendRequest(incoming()) &&
+      allow create: if isNotBanned() && isValidId(requestId) && isValidFriendRequest(incoming()) &&
         incoming().fromId == request.auth.uid && incoming().status == 'pending';
-      allow update: if isSignedIn() && isValidId(requestId) && isValidFriendRequest(incoming()) &&
+      allow update: if isNotBanned() && isValidId(requestId) && isValidFriendRequest(incoming()) &&
         incoming().fromId == existing().fromId &&
         incoming().toId == existing().toId &&
         (
@@ -818,7 +853,7 @@ service cloud.firestore {
     match /follows/{followId} {
       allow get: if isSignedIn() && isValidId(followId);
       allow list: if isSignedIn();
-      allow create: if isSignedIn() && isValidId(followId) && isValidFollow(incoming()) && incoming().followerId == request.auth.uid;
+      allow create: if isNotBanned() && isValidId(followId) && isValidFollow(incoming()) && incoming().followerId == request.auth.uid;
       allow update: if false;
       allow delete: if isValidId(followId) && (existing().followerId == request.auth.uid || isAdmin());
     }
@@ -826,7 +861,7 @@ service cloud.firestore {
     match /user_follows/{followId} {
       allow get: if isSignedIn() && isValidId(followId);
       allow list: if isSignedIn();
-      allow create: if isSignedIn() && isValidId(followId) && isValidFollow(incoming()) && incoming().followerId == request.auth.uid;
+      allow create: if isNotBanned() && isValidId(followId) && isValidFollow(incoming()) && incoming().followerId == request.auth.uid;
       allow update: if false;
       allow delete: if isValidId(followId) && (existing().followerId == request.auth.uid || isAdmin());
     }
@@ -873,7 +908,7 @@ service cloud.firestore {
     match /post_reports/{reportId} {
       allow get: if isValidId(reportId) && (isAdmin() || ('reporterId' in existing() && existing().reporterId == request.auth.uid));
       allow list: if isAdmin();
-      allow create: if isSignedIn() && isValidId(reportId) && isValidPostReport(incoming()) &&
+      allow create: if isNotBanned() && isValidId(reportId) && isValidPostReport(incoming()) &&
         (!('reporterId' in incoming()) || incoming().reporterId == request.auth.uid);
       allow update, delete: if isValidId(reportId) && isAdmin();
     }
@@ -894,9 +929,9 @@ service cloud.firestore {
     match /listings/{listingId} {
       allow get: if isSignedIn() && isValidId(listingId);
       allow list: if isSignedIn();
-      allow create: if isSignedIn() && isValidId(listingId) && isValidListing(incoming()) &&
+      allow create: if isNotBanned() && isValidId(listingId) && isValidListing(incoming()) &&
         (incoming().sellerId == request.auth.uid || isAdmin());
-      allow update: if isSignedIn() && isValidId(listingId) && isValidListing(incoming()) && (
+      allow update: if isNotBanned() && isValidId(listingId) && isValidListing(incoming()) && (
         isAdmin() ||
         (existing().sellerId == request.auth.uid && incoming().diff(existing()).affectedKeys().hasOnly([
           'title', 'description', 'price', 'coinPrice', 'stockCount', 'category',
@@ -911,9 +946,9 @@ service cloud.firestore {
     match /seller_profiles/{sellerId} {
       allow get: if isSignedIn() && isValidId(sellerId);
       allow list: if isSignedIn();
-      allow create: if isSignedIn() && isValidId(sellerId) && isValidSellerProfile(incoming()) &&
+      allow create: if isNotBanned() && isValidId(sellerId) && isValidSellerProfile(incoming()) &&
         (incoming().userId == request.auth.uid || isAdmin());
-      allow update: if isSignedIn() && isValidId(sellerId) && isValidSellerProfile(incoming()) &&
+      allow update: if isNotBanned() && isValidId(sellerId) && isValidSellerProfile(incoming()) &&
         (existing().userId == request.auth.uid || isAdmin());
       allow delete: if isValidId(sellerId) && (existing().userId == request.auth.uid || isAdmin());
     }
@@ -968,9 +1003,9 @@ service cloud.firestore {
       match /comments/{commentId} {
         allow get: if isSignedIn() && isValidId(videoId) && isValidId(commentId);
         allow list: if isSignedIn();
-        allow create: if isSignedIn() && isValidId(videoId) && isValidId(commentId) &&
+        allow create: if isNotBanned() && isValidId(videoId) && isValidId(commentId) &&
           isValidComment(incoming()) && incoming().userId == request.auth.uid;
-        allow update: if isSignedIn() && isValidId(videoId) && isValidId(commentId) &&
+        allow update: if isNotBanned() && isValidId(videoId) && isValidId(commentId) &&
           isValidComment(incoming()) && incoming().userId == existing().userId && (
             isAdmin() ||
             (existing().userId == request.auth.uid && incoming().diff(existing()).affectedKeys().hasOnly(['text'])) ||
@@ -1000,9 +1035,9 @@ service cloud.firestore {
       match /comments/{commentId} {
         allow get: if isSignedIn() && isValidId(videoId) && isValidId(commentId);
         allow list: if isSignedIn();
-        allow create: if isSignedIn() && isValidId(videoId) && isValidId(commentId) &&
+        allow create: if isNotBanned() && isValidId(videoId) && isValidId(commentId) &&
           isValidComment(incoming()) && incoming().userId == request.auth.uid;
-        allow update: if isSignedIn() && isValidId(videoId) && isValidId(commentId) &&
+        allow update: if isNotBanned() && isValidId(videoId) && isValidId(commentId) &&
           isValidComment(incoming()) && incoming().userId == existing().userId && (
             isAdmin() ||
             (existing().userId == request.auth.uid && incoming().diff(existing()).affectedKeys().hasOnly(['text'])) ||
@@ -1033,9 +1068,9 @@ service cloud.firestore {
       match /comments/{commentId} {
         allow get: if isSignedIn() && isValidId(wisdomId) && isValidId(commentId);
         allow list: if isSignedIn();
-        allow create: if isSignedIn() && isValidId(wisdomId) && isValidId(commentId) &&
+        allow create: if isNotBanned() && isValidId(wisdomId) && isValidId(commentId) &&
           isValidComment(incoming()) && incoming().userId == request.auth.uid;
-        allow update: if isSignedIn() && isValidId(wisdomId) && isValidId(commentId) &&
+        allow update: if isNotBanned() && isValidId(wisdomId) && isValidId(commentId) &&
           isValidComment(incoming()) && incoming().userId == existing().userId && (
             isAdmin() ||
             (existing().userId == request.auth.uid && incoming().diff(existing()).affectedKeys().hasOnly(['text'])) ||
@@ -1059,9 +1094,9 @@ service cloud.firestore {
       match /comments/{commentId} {
         allow get: if isSignedIn() && isValidId(teachingId) && isValidId(commentId);
         allow list: if isSignedIn();
-        allow create: if isSignedIn() && isValidId(teachingId) && isValidId(commentId) &&
+        allow create: if isNotBanned() && isValidId(teachingId) && isValidId(commentId) &&
           isValidComment(incoming()) && incoming().userId == request.auth.uid;
-        allow update: if isSignedIn() && isValidId(teachingId) && isValidId(commentId) &&
+        allow update: if isNotBanned() && isValidId(teachingId) && isValidId(commentId) &&
           isValidComment(incoming()) && incoming().userId == existing().userId && (
             isAdmin() ||
             (existing().userId == request.auth.uid && incoming().diff(existing()).affectedKeys().hasOnly(['text'])) ||

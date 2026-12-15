@@ -34,7 +34,9 @@ import {
   HelpCircle,
   ShieldCheck,
   Heart,
-  CheckCircle2
+  CheckCircle2,
+  Ban,
+  AlertTriangle
 } from 'lucide-react';
 import { NAVIGATION_TABS, SURAH_LIST, JUZ_LIST, GLOBAL_ADHAN_LIST } from './constants.ts';
 import { getAudioStreamUrl } from './lib/api.ts';
@@ -132,6 +134,13 @@ import { trialService, TrialStatus } from './services/trialService.ts';
 import { getRamadanStatus, RamadanStatus, calculateFastingProgress, FastingProgress } from './services/islamicScheduleService.ts';
 import { VoiceCommandService, ParsedVoiceCommand } from './services/voiceCommandService.ts';
 import { getPrayerTimes as computeLocalPrayerTimes, PrayerTimeData } from './services/prayerService.ts';
+import {
+  getUserScopedItem,
+  removeUserScopedItem,
+  resolveStorageUid,
+  setUserScopedItem,
+  clearCrossAccountSessionKeys,
+} from './lib/userStorage.ts';
 import kaabaDuaThemeBg from './assets/images/kaaba_dua_theme_bg_1786900551467.jpg';
 
 function RamadanFloatingStatusPill({
@@ -263,6 +272,19 @@ function RamadanRouteView({
   );
 }
 
+function RouteSkeletonFallback() {
+  return (
+    <div className="space-y-6 animate-pulse py-4" aria-label="Loading view">
+      <div className="h-28 rounded-3xl bg-white/5 border border-white/10" />
+      <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
+        <div className="h-36 rounded-2xl bg-white/5 border border-white/10" />
+        <div className="h-36 rounded-2xl bg-white/5 border border-white/10" />
+      </div>
+      <div className="h-48 rounded-2xl bg-white/5 border border-white/10" />
+    </div>
+  );
+}
+
 export default function App() {
   const navigate = useNavigate();
   const location = useLocation();
@@ -334,20 +356,23 @@ export default function App() {
   const [showTour, setShowTour] = useState(false);
   const [tourPendingTick, setTourPendingTick] = useState(0);
   const [authLoading, setAuthLoading] = useState(true);
-  const [isPremium, setIsPremium] = useState(() => trialService.getStatus().isPremium);
+  const [accountRestriction, setAccountRestriction] = useState<{
+    status: 'banned' | 'suspended';
+    reason: string;
+    suspendedUntil?: string | null;
+  } | null>(null);
+  const [appealMessage, setAppealMessage] = useState('');
+  const [appealSending, setAppealSending] = useState(false);
+  const [appealSubmitted, setAppealSubmitted] = useState(false);
+  const [isPremium, setIsPremium] = useState(false);
   const [isChatKeyboardOpen, setIsChatKeyboardOpen] = useState(false);
   const [premiumActivatedAt, setPremiumActivatedAt] = useState<Date | null>(null);
-  const [subscriptionTier, setSubscriptionTier] = useState<string>(() => {
-    return localStorage.getItem('sanctuary_premium_tier') || 'free';
-  });
-  const [premiumExpiresAt, setPremiumExpiresAt] = useState<Date | null>(() => {
-    const exp = localStorage.getItem('sanctuary_premium_expires_at');
-    return exp ? new Date(exp) : null;
-  });
+  const [subscriptionTier, setSubscriptionTier] = useState<string>('free');
+  const [premiumExpiresAt, setPremiumExpiresAt] = useState<Date | null>(null);
   const [showPremiumGateway, setShowPremiumGateway] = useState(false);
   const [premiumGatewayFeature, setPremiumGatewayFeature] = useState<string | undefined>(undefined);
   const [userJoinedAt, setUserJoinedAt] = useState<Date | null>(null);
-  const [trialState, setTrialState] = useState<TrialStatus>(() => trialService.getStatus());
+  const [trialState, setTrialState] = useState<TrialStatus>(() => trialService.getStatus(null));
   const [ramadanStatus, setRamadanStatus] = useState<RamadanStatus>(() => getRamadanStatus());
   const currentUserRef = useRef<any | null>(currentUser);
   currentUserRef.current = currentUser;
@@ -387,9 +412,13 @@ export default function App() {
       }
 
       if (status.isPremium) {
-        const storedTier = localStorage.getItem('sanctuary_premium_tier') || user?.subscriptionTier || status.tier || 'standard_monthly';
+        const storedTier =
+          getUserScopedItem('sanctuary_premium_tier', user?.uid) ||
+          user?.subscriptionTier ||
+          status.tier ||
+          'standard_monthly';
         setSubscriptionTier((prev) => (prev === storedTier ? prev : storedTier));
-        const storedExp = localStorage.getItem('sanctuary_premium_expires_at') || user?.premiumExpiresAt;
+        const storedExp = getUserScopedItem('sanctuary_premium_expires_at', user?.uid) || user?.premiumExpiresAt;
         const nextExpMs = storedExp ? new Date(storedExp).getTime() : status.premiumExpiresAtMs || null;
         if (nextExpMs) {
           setPremiumExpiresAt((prev) => (prev && prev.getTime() === nextExpMs ? prev : new Date(nextExpMs)));
@@ -492,7 +521,7 @@ export default function App() {
 
     const todayKey = new Date().toDateString();
     const storageKey = `sanctuary_sub_notice_${lifecycleMsg.phase}_${todayKey}`;
-    if (localStorage.getItem(storageKey)) return;
+    if (getUserScopedItem(storageKey, currentUser.uid)) return;
 
     const delayMs =
       lifecycleMsg.phase === 'expired' || lifecycleMsg.phase === 'soon_done'
@@ -506,7 +535,7 @@ export default function App() {
         'premium',
         '/premium'
       );
-      localStorage.setItem(storageKey, 'shown');
+      setUserScopedItem(storageKey, 'shown', currentUser.uid);
     }, delayMs);
 
     return () => clearTimeout(timer);
@@ -559,7 +588,13 @@ export default function App() {
       expiresAt?: string | null;
       activatedAt?: string | null;
       gateway?: 'paytrust' | 'google_play';
+      expectedUid?: string | null;
     }) => {
+      const activeUid = resolveStorageUid(auth.currentUser?.uid || currentUserRef.current?.uid);
+      if (params.expectedUid && activeUid && params.expectedUid !== activeUid) {
+        return false;
+      }
+
       const planConfig = resolvePlanConfig({
         amount: params.amount,
         plan: params.planId,
@@ -570,7 +605,7 @@ export default function App() {
 
       let processedRefs: string[] = [];
       try {
-        const rawRefs = localStorage.getItem('sanctuary_processed_payment_refs');
+        const rawRefs = getUserScopedItem('sanctuary_processed_payment_refs', activeUid);
         processedRefs = rawRefs ? JSON.parse(rawRefs) : [];
         if (Array.isArray(processedRefs) && processedRefs.includes(params.txRef)) {
           return false;
@@ -580,7 +615,7 @@ export default function App() {
       }
 
       const nextRefs = [...processedRefs.slice(-24), params.txRef];
-      localStorage.setItem('sanctuary_processed_payment_refs', JSON.stringify(nextRefs));
+      setUserScopedItem('sanctuary_processed_payment_refs', JSON.stringify(nextRefs), activeUid);
 
       const now = params.activatedAt ? new Date(params.activatedAt) : new Date();
       const nowIso = now.toISOString();
@@ -589,9 +624,10 @@ export default function App() {
         : new Date(now.getTime() + planConfig.daysGranted * 86400000);
       const expiryIso = expiry.toISOString();
 
-      localStorage.setItem(
+      setUserScopedItem(
         'sanctuary_confirmed_payment_sync',
         JSON.stringify({
+          uid: activeUid || undefined,
           tier: planConfig.tier,
           planId: planConfig.id,
           paidAmount: planConfig.amount,
@@ -601,9 +637,11 @@ export default function App() {
           transactionId: params.txRef,
           gateway: params.gateway || 'paytrust',
           activatedAt: nowIso,
-        })
+        }),
+        activeUid
       );
       localStorage.removeItem(PENDING_CHECKOUT_KEY);
+      removeUserScopedItem(PENDING_CHECKOUT_KEY, activeUid);
       setPendingCheckoutPrompt(null);
       setCheckoutRefInput('');
       setCheckoutFeedback(null);
@@ -612,10 +650,7 @@ export default function App() {
         1,
         Math.ceil((expiry.getTime() - Date.now()) / 86400000)
       );
-      trialService.applyPremium(planConfig.tier, remainingDays, planConfig.amount, auth.currentUser?.uid);
-      try {
-        localStorage.setItem('sanctuary_premium_expires_at', expiryIso);
-      } catch {}
+      trialService.applyPremium(planConfig.tier, remainingDays, planConfig.amount, activeUid || undefined);
 
       if (auth.currentUser) {
         const uid = auth.currentUser.uid;
@@ -697,11 +732,13 @@ export default function App() {
             tier: statusRes.tier,
             expiresAt: statusRes.expiresAt,
             activatedAt: statusRes.activatedAt,
+            expectedUid: statusRes.uid || undefined,
           });
           return;
         }
         if (statusRes?.status === 'cancelled' || statusRes?.status === 'failed') {
           localStorage.removeItem(PENDING_CHECKOUT_KEY);
+          removeUserScopedItem(PENDING_CHECKOUT_KEY, auth.currentUser?.uid || currentUserRef.current?.uid);
           setPendingCheckoutPrompt(null);
           notificationService.notify(
             'Checkout Not Completed',
@@ -714,10 +751,11 @@ export default function App() {
 
         if (opts?.showPendingPrompt) {
           try {
+            const activeUid = auth.currentUser?.uid || currentUserRef.current?.uid;
             const raw = localStorage.getItem(PENDING_CHECKOUT_KEY);
             if (raw) {
               const parsed = JSON.parse(raw) as PendingCheckoutMetadata;
-              if (parsed?.checkoutToken === token) {
+              if (parsed?.checkoutToken === token && (!parsed.uid || !activeUid || parsed.uid === activeUid)) {
                 setPendingCheckoutPrompt(parsed);
               }
             }
@@ -832,6 +870,11 @@ export default function App() {
         const resolvedToken = checkoutTokenParam || pendingObj?.checkoutToken || '';
 
         // Always verify with backend checkout session first so unpaid returns never unlock premium
+        const activeSessionUid = auth.currentUser?.uid || currentUserRef.current?.uid;
+        if (pendingObj?.uid && activeSessionUid && pendingObj.uid !== activeSessionUid) {
+          pendingObj = null;
+          localStorage.removeItem(PENDING_CHECKOUT_KEY);
+        }
         if (resolvedToken || auth.currentUser?.uid || auth.currentUser?.email) {
           const serverStatus = await checkServerCheckoutStatus(resolvedToken, {
             uid: auth.currentUser?.uid || pendingObj?.uid,
@@ -847,6 +890,7 @@ export default function App() {
               tier: serverStatus.tier ?? searchParams.get('tier') ?? pendingObj?.tier,
               expiresAt: serverStatus.expiresAt,
               activatedAt: serverStatus.activatedAt,
+              expectedUid: serverStatus.uid || pendingObj?.uid,
             });
             navigate(cleanDest, { replace: true });
             return;
@@ -877,6 +921,7 @@ export default function App() {
                 tier: confirmed.tier,
                 expiresAt: confirmed.expiresAt,
                 activatedAt: confirmed.activatedAt,
+                expectedUid: confirmed.uid || pendingObj?.uid,
               });
               navigate(cleanDest, { replace: true });
               return;
@@ -960,6 +1005,7 @@ export default function App() {
               tier: serverStatus.tier,
               expiresAt: serverStatus.expiresAt,
               activatedAt: serverStatus.activatedAt,
+              expectedUid: serverStatus.uid,
             });
             navigate('/home');
             return;
@@ -1007,6 +1053,12 @@ export default function App() {
         if (!raw) return;
         const pending = JSON.parse(raw) as PendingCheckoutMetadata;
         if (!pending?.checkoutToken) return;
+        const activeUid = auth.currentUser?.uid || currentUserRef.current?.uid;
+        if (pending.uid && activeUid && pending.uid !== activeUid) {
+          localStorage.removeItem(PENDING_CHECKOUT_KEY);
+          setPendingCheckoutPrompt(null);
+          return;
+        }
         // Ignore stale checkouts older than 60 minutes
         if (Date.now() - pending.initiatedAt > 60 * 60 * 1000) {
           localStorage.removeItem(PENDING_CHECKOUT_KEY);
@@ -1063,10 +1115,11 @@ export default function App() {
       const detail = e?.detail;
       const granted = Number(detail?.coinsGranted) || 0;
       if (granted <= 0) return;
-      if (!claimPlayCoinCredit(detail?.creditKey)) return;
+      const targetUser = auth.currentUser || currentUserRef.current;
+      if (!claimPlayCoinCredit(detail?.creditKey, targetUser)) return;
       void import('./components/CoinShopModal.tsx')
         .then(({ addStoredCoins }) => {
-          addStoredCoins(granted, auth.currentUser || undefined);
+          addStoredCoins(granted, targetUser || undefined);
           setPlayBillingNotice({
             tone: 'success',
             message: `+${granted.toLocaleString()} Noor Coins verified and added to your balance!`,
@@ -1074,10 +1127,12 @@ export default function App() {
         })
         .catch(() => {
           try {
-            const current = parseInt(localStorage.getItem('sanctuary_coins') || '500', 10) || 0;
+            const current = parseInt(getUserScopedItem('sanctuary_coins', targetUser) || '500', 10) || 0;
             const next = current + granted;
-            localStorage.setItem('sanctuary_coins', String(next));
-            window.dispatchEvent(new CustomEvent('sanctuary_coins_updated', { detail: { coins: next } }));
+            setUserScopedItem('sanctuary_coins', String(next), targetUser);
+            window.dispatchEvent(
+              new CustomEvent('sanctuary_coins_updated', { detail: { coins: next, uid: targetUser?.uid } })
+            );
           } catch {}
         });
     };
@@ -1119,6 +1174,11 @@ export default function App() {
       void import('./components/PremiumView.tsx');
       void import('./components/ProfileView.tsx');
       void import('./components/FeedView.tsx');
+      void import('./components/MarketView.tsx');
+      void import('./components/ChatView.tsx');
+      void import('./components/CompanionView.tsx');
+      void import('./components/KhatamJourneyView.tsx');
+      void import('./components/AdminView.tsx');
     };
     const w = window as any;
     if (typeof w.requestIdleCallback === 'function') {
@@ -1156,6 +1216,7 @@ export default function App() {
           tier: statusRes.tier,
           expiresAt: statusRes.expiresAt,
           activatedAt: statusRes.activatedAt,
+          expectedUid: statusRes.uid || pendingCheckoutPrompt?.uid,
         });
       } else if (statusRes.status === 'cancelled' || statusRes.status === 'failed') {
         window.clearInterval(timer);
@@ -1173,12 +1234,17 @@ export default function App() {
   useEffect(() => {
     if (!currentUser?.uid) return;
     try {
-      const rawSync = localStorage.getItem('sanctuary_confirmed_payment_sync');
+      const rawSync = getUserScopedItem('sanctuary_confirmed_payment_sync', currentUser.uid);
       if (!rawSync) return;
       const syncObj = JSON.parse(rawSync);
       const expMs = new Date(syncObj?.expiresAt).getTime();
-      if (!syncObj || !Number.isFinite(expMs) || expMs <= Date.now()) {
-        localStorage.removeItem('sanctuary_confirmed_payment_sync');
+      if (
+        !syncObj ||
+        (syncObj.uid && syncObj.uid !== currentUser.uid) ||
+        !Number.isFinite(expMs) ||
+        expMs <= Date.now()
+      ) {
+        removeUserScopedItem('sanctuary_confirmed_payment_sync', currentUser.uid);
         return;
       }
 
@@ -1190,7 +1256,7 @@ export default function App() {
         premiumExpiresAt: syncObj.expiresAt,
       })
         .then(() => {
-          localStorage.removeItem('sanctuary_confirmed_payment_sync');
+          removeUserScopedItem('sanctuary_confirmed_payment_sync', currentUser.uid);
         })
         .catch((err) => {
           console.warn('Confirmed payment Firestore sync retry pending:', err);
@@ -1205,6 +1271,7 @@ export default function App() {
   const [duaCount, setDuaCount] = useState(0);
   const [streak, setStreak] = useState(0);
   const [selectedSurah, setSelectedSurah] = useState<Surah | null>(null);
+  const [isResourcesInQuran, setIsResourcesInQuran] = useState(false);
   const [bookmarks, setBookmarks] = useState<Ayah[]>([]);
   const [initialResId, setInitialResId] = useState<any>(null);
   const [language, setLanguage] = useState(() => {
@@ -1228,8 +1295,8 @@ export default function App() {
       setInitialResId('adhkar');
       notificationService.notify('🤲 Sacred Supplications', 'Opening daily duas and sacred adhkar.', 'system');
     } else if (command.type === 'EXIT_RAMADAN') {
-      localStorage.setItem('force-ramadan-mode', 'false');
-      localStorage.setItem('sanctuary_user_exited_ramadan', 'true');
+      setUserScopedItem('force-ramadan-mode', 'false', currentUser);
+      setUserScopedItem('sanctuary_user_exited_ramadan', 'true', currentUser);
       window.dispatchEvent(new CustomEvent('ramadan_mode_updated'));
       notificationService.notify('🌙 Exited Ramadan Mode', 'Standard dashboard has been restored.', 'system');
     } else if (command.type === 'NAVIGATE_QURAN') {
@@ -1429,14 +1496,15 @@ export default function App() {
 
         // Trigger exact Adhan time (3-minute catch-up window resists background tab timer throttling)
         const athanDayKey = `${prayer}-${now.toDateString()}`;
+        const activeAlertUid = currentUserRef.current?.uid || auth.currentUser?.uid;
         if (
           currentTotalMinutes >= prayerMinutes &&
           currentTotalMinutes <= prayerMinutes + 3 &&
           lastPlayedRef.current !== `${prayer}-${cleanTime}` &&
-          !localStorage.getItem(`sanctuary_athan_fired_${athanDayKey}`)
+          !getUserScopedItem(`sanctuary_athan_fired_${athanDayKey}`, activeAlertUid)
         ) {
           lastPlayedRef.current = `${prayer}-${cleanTime}`;
-          localStorage.setItem(`sanctuary_athan_fired_${athanDayKey}`, '1');
+          setUserScopedItem(`sanctuary_athan_fired_${athanDayKey}`, '1', activeAlertUid);
           triggerAdhan(prayer, cleanTime);
           break;
         }
@@ -1445,9 +1513,12 @@ export default function App() {
         const minsUntil = prayerMinutes - currentTotalMinutes;
         if (minsUntil <= 15 && minsUntil >= 10) {
           const nextKey = `${prayer}-${now.toDateString()}`;
-          if (lastNextNotifiedRef.key !== nextKey && !localStorage.getItem(`sanctuary_next_15_${nextKey}`)) {
+          if (
+            lastNextNotifiedRef.key !== nextKey &&
+            !getUserScopedItem(`sanctuary_next_15_${nextKey}`, activeAlertUid)
+          ) {
             lastNextNotifiedRef.key = nextKey;
-            localStorage.setItem(`sanctuary_next_15_${nextKey}`, '1');
+            setUserScopedItem(`sanctuary_next_15_${nextKey}`, '1', activeAlertUid);
             notificationService.notify(
               `⏳ Next Prayer: ${prayer} in ${minsUntil} min (${cleanTime})`,
               `Prepare Wudu & serenity. ${prayer} enters at ${cleanTime}.`,
@@ -1529,8 +1600,9 @@ export default function App() {
           const settings = savedReminders ? JSON.parse(savedReminders) : { Global: true, Adhan: true };
           if (settings.Global === false || settings.Adhan === false) return;
           const athanDayKey = `${prayerName || 'Prayer'}-${new Date().toDateString()}`;
-          if (localStorage.getItem(`sanctuary_athan_fired_${athanDayKey}`)) return;
-          localStorage.setItem(`sanctuary_athan_fired_${athanDayKey}`, '1');
+          const activeAlertUid = currentUserRef.current?.uid || auth.currentUser?.uid;
+          if (getUserScopedItem(`sanctuary_athan_fired_${athanDayKey}`, activeAlertUid)) return;
+          setUserScopedItem(`sanctuary_athan_fired_${athanDayKey}`, '1', activeAlertUid);
         } catch {}
         const preferredId = adhanId || localStorage.getItem('preferred-adhan-id') || 'makkah';
         setActiveAdhanAlert({
@@ -1784,12 +1856,18 @@ export default function App() {
 
         const userRef = doc(db, 'users', fbUser.uid);
         unsubFirestore = onSnapshot(userRef, (snap) => {
+      if (currentUserRef.current?.uid && fbUser.uid !== currentUserRef.current.uid) return;
       if (snap.exists()) {
         const data = snap.data();
         const activeCur = currentUserRef.current;
         if (data.hasanat !== undefined) {
           const nextH = Number(data.hasanat) || 0;
           setHasanat((prev) => (prev === nextH ? prev : nextH));
+        }
+        if (data.coins !== undefined && Number.isFinite(Number(data.coins))) {
+          const nextCoins = Math.max(0, Number(data.coins));
+          setUserScopedItem('sanctuary_coins', String(nextCoins), fbUser.uid);
+          window.dispatchEvent(new CustomEvent('sanctuary_coins_updated', { detail: { coins: nextCoins, uid: fbUser.uid } }));
         }
         if (data.streak !== undefined) {
           const nextS = Number(data.streak) || 0;
@@ -1806,10 +1884,14 @@ export default function App() {
         if (data.isPremium !== undefined || data.premiumExpiresAt || data.premiumActivatedAt) {
           let pendingSync: any = null;
           try {
-            const rawSync = localStorage.getItem('sanctuary_confirmed_payment_sync');
+            const rawSync = getUserScopedItem('sanctuary_confirmed_payment_sync', fbUser.uid);
             if (rawSync) {
               const parsed = JSON.parse(rawSync);
-              if (parsed?.expiresAt && new Date(parsed.expiresAt).getTime() > Date.now()) {
+              if (
+                parsed?.expiresAt &&
+                new Date(parsed.expiresAt).getTime() > Date.now() &&
+                (!parsed.uid || parsed.uid === fbUser.uid)
+              ) {
                 pendingSync = parsed;
               }
             }
@@ -1870,6 +1952,30 @@ export default function App() {
             'system',
             '/home'
           );
+        }
+
+        const callerIsAdmin = AdminConfigService.isAdminUser(fbUser);
+        if (!callerIsAdmin) {
+          const rawUntil = data.suspendedUntil
+            ? (data.suspendedUntil.toDate ? data.suspendedUntil.toDate().toISOString() : String(data.suspendedUntil))
+            : null;
+          const untilMs = rawUntil ? Date.parse(rawUntil) : NaN;
+          const isTempExpired =
+            data.status === 'suspended' &&
+            Number.isFinite(untilMs) &&
+            Date.now() >= untilMs;
+
+          if (!isTempExpired && (data.isBanned === true || data.status === 'banned' || data.status === 'suspended')) {
+            setAccountRestriction({
+              status: data.status === 'suspended' ? 'suspended' : 'banned',
+              reason: data.banReason || 'Policy or community guideline violation.',
+              suspendedUntil: rawUntil,
+            });
+          } else {
+            setAccountRestriction(null);
+          }
+        } else {
+          setAccountRestriction(null);
         }
       }
     }, (e) => {
@@ -2354,6 +2460,7 @@ export default function App() {
   const [pointPopups, setPointPopups] = useState<{id: number, amount: number}[]>([]);
   const popupId = useRef(0);
   const pendingHasanatFirestoreRef = useRef<number>(0);
+  const pendingHasanatUidRef = useRef<string | null>(null);
   const hasanatFirestoreTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
 
   const flushHasanatFirestore = useCallback(() => {
@@ -2362,18 +2469,22 @@ export default function App() {
       hasanatFirestoreTimerRef.current = null;
     }
     const delta = pendingHasanatFirestoreRef.current;
-    if (delta <= 0) return;
+    const targetUid = pendingHasanatUidRef.current || currentUserRef.current?.uid || null;
     pendingHasanatFirestoreRef.current = 0;
+    pendingHasanatUidRef.current = null;
+    if (delta <= 0 || !targetUid) return;
 
-    const uid = currentUserRef.current?.uid;
-    if (!uid) return;
-    const userRef = doc(db, 'users', uid);
+    // Only write to Firestore while Firebase Auth is still signed in as that exact same account
+    if (auth.currentUser?.uid && auth.currentUser.uid !== targetUid) {
+      return;
+    }
+    const userRef = doc(db, 'users', targetUid);
     updateDoc(userRef, {
       hasanat: increment(delta)
     }).catch(e => {
       console.warn("Firestore hasanat integration offline. Storing in cache...", e);
       try {
-        const cacheKey = `sanctuary_cache_profile_${uid}`;
+        const cacheKey = `sanctuary_cache_profile_${targetUid}`;
         const existingRaw = localStorage.getItem(cacheKey);
         const existing = existingRaw ? JSON.parse(existingRaw) : {};
         existing.hasanat = (existing.hasanat || 0) + delta;
@@ -2391,7 +2502,12 @@ export default function App() {
   const addHasanat = useCallback((amount: number) => {
     setHasanat(prev => prev + amount);
 
-    if (currentUserRef.current?.uid) {
+    const activeUid = currentUserRef.current?.uid || null;
+    if (activeUid) {
+      if (pendingHasanatUidRef.current && pendingHasanatUidRef.current !== activeUid) {
+        flushHasanatFirestore();
+      }
+      pendingHasanatUidRef.current = activeUid;
       pendingHasanatFirestoreRef.current += amount;
       if (hasanatFirestoreTimerRef.current) {
         clearTimeout(hasanatFirestoreTimerRef.current);
@@ -2464,9 +2580,44 @@ export default function App() {
 
   // Persistent Auth Lifecycle — never trigger unsolicited sign-outs or profile resets
 
+  const previousAuthUidRef = useRef<string | null>(null);
+
   useEffect(() => {
     let unsubscribe: (() => void) | null = null;
     let isCancelled = false;
+
+    const resetPerUserUiState = (nextUser: any | null) => {
+      if (hasanatFirestoreTimerRef.current) {
+        clearTimeout(hasanatFirestoreTimerRef.current);
+        hasanatFirestoreTimerRef.current = null;
+      }
+      pendingHasanatFirestoreRef.current = 0;
+      pendingHasanatUidRef.current = null;
+      lastSeenDirectAlertRef.current = null;
+      prevLevel.current = 1;
+      setHasanat(0);
+      setStreak(0);
+      setVersesRead(0);
+      setDuaCount(0);
+      setRank('Seeker');
+      setBookmarks([]);
+      setSelectedSurah(null);
+      setTopUserId(null);
+      setIsPremium(false);
+      setSubscriptionTier('free');
+      setPremiumActivatedAt(null);
+      setPremiumExpiresAt(null);
+      setUserJoinedAt(null);
+      setNeedsOnboarding(false);
+      setShowTour(false);
+      setPendingCheckoutPrompt(null);
+      setCheckoutFeedback(null);
+      setPlayBillingNotice(null);
+      setAccountRestriction(null);
+      setAppealMessage('');
+      setAppealSubmitted(false);
+      setTrialState(trialService.getStatus(nextUser));
+    };
 
     const initializeAuth = async () => {
       setAuthLoading(true);
@@ -2480,6 +2631,12 @@ export default function App() {
 
         await authStatePersistence.waitForRedirect();
         if (isCancelled) return;
+
+        const nextUid = fbUser?.uid || null;
+        if (previousAuthUidRef.current !== nextUid) {
+          previousAuthUidRef.current = nextUid;
+          resetPerUserUiState(fbUser || null);
+        }
 
         if (fbUser) {
           setCurrentUser(fbUser);
@@ -2497,6 +2654,7 @@ export default function App() {
             } catch (dbErr) {
               console.warn("Firestore initial profile read notice:", dbErr);
             }
+            if (isCancelled || (auth.currentUser && auth.currentUser.uid !== fbUser.uid)) return;
 
             const wasJustProvisioned = !docSnap || !docSnap.exists();
             if (wasJustProvisioned) {
@@ -2507,6 +2665,7 @@ export default function App() {
                 console.warn("Firestore user provision notice:", provErr);
               }
             }
+            if (isCancelled || (auth.currentUser && auth.currentUser.uid !== fbUser.uid)) return;
 
             if (docSnap && docSnap.exists()) {
               const data = docSnap.data();
@@ -2581,17 +2740,24 @@ export default function App() {
 
               let pendingSyncObj: any = null;
               try {
-                const rawSync = localStorage.getItem('sanctuary_confirmed_payment_sync');
+                const rawSync = getUserScopedItem('sanctuary_confirmed_payment_sync', fbUser.uid);
                 if (rawSync) {
                   const parsed = JSON.parse(rawSync);
-                  if (parsed?.expiresAt && new Date(parsed.expiresAt).getTime() > Date.now()) {
+                  if (
+                    parsed?.expiresAt &&
+                    new Date(parsed.expiresAt).getTime() > Date.now() &&
+                    (!parsed.uid || parsed.uid === fbUser.uid)
+                  ) {
                     pendingSyncObj = parsed;
                   }
                 }
               } catch {}
 
               let finalPremium = rawPremium;
-              const tier = data.subscriptionTier || (localStorage.getItem('sanctuary_premium_tier') || 'standard_monthly');
+              const tier =
+                data.subscriptionTier ||
+                getUserScopedItem('sanctuary_premium_tier', fbUser.uid) ||
+                'standard_monthly';
               const resolvedExpiresRaw = data.premiumExpiresAt || null;
               const resolvedExpiresDate = resolvedExpiresRaw ? new Date(resolvedExpiresRaw) : null;
 
@@ -2647,6 +2813,12 @@ export default function App() {
               setUserJoinedAt(data.createdAt ? (data.createdAt.toDate ? data.createdAt.toDate() : new Date(data.createdAt)) : new Date());
               setHasanat(updatedHasanat);
 
+              if (data.coins !== undefined && Number.isFinite(Number(data.coins))) {
+                const nextCoins = Math.max(0, Number(data.coins));
+                setUserScopedItem('sanctuary_coins', String(nextCoins), fbUser.uid);
+                window.dispatchEvent(new CustomEvent('sanctuary_coins_updated', { detail: { coins: nextCoins, uid: fbUser.uid } }));
+              }
+
               const localOnboardingDone = localStorage.getItem(`sanctuary_onboarding_done_${fbUser.uid}`) === 'true';
               const hasRealName = !!updatedDisplayName && !updatedDisplayName.startsWith('Seeker_');
               if (data.onboardingCompleted === true || hasRealName || localOnboardingDone) {
@@ -2658,6 +2830,29 @@ export default function App() {
                 setNeedsOnboarding(true);
               } else {
                 setNeedsOnboarding(false);
+              }
+
+              const callerIsAdmin = AdminConfigService.isAdminUser(fbUser);
+              if (!callerIsAdmin) {
+                const rawUntil = data.suspendedUntil
+                  ? (data.suspendedUntil.toDate ? data.suspendedUntil.toDate().toISOString() : String(data.suspendedUntil))
+                  : null;
+                const untilMs = rawUntil ? Date.parse(rawUntil) : NaN;
+                const isTempExpired =
+                  data.status === 'suspended' &&
+                  Number.isFinite(untilMs) &&
+                  Date.now() >= untilMs;
+                if (!isTempExpired && (data.isBanned === true || data.status === 'banned' || data.status === 'suspended')) {
+                  setAccountRestriction({
+                    status: data.status === 'suspended' ? 'suspended' : 'banned',
+                    reason: data.banReason || 'Policy or community guideline violation.',
+                    suspendedUntil: rawUntil,
+                  });
+                } else {
+                  setAccountRestriction(null);
+                }
+              } else {
+                setAccountRestriction(null);
               }
             } else {
               setNeedsOnboarding(false);
@@ -2694,8 +2889,7 @@ export default function App() {
           }
         } else {
           setCurrentUser(null);
-          setHasanat(0);
-          setNeedsOnboarding(false);
+          resetPerUserUiState(null);
           if (!isCancelled) setAuthLoading(false);
         }
       });
@@ -2719,16 +2913,14 @@ export default function App() {
 
   const handleLogout = async () => {
     try {
-      const uid = currentUser?.uid;
+      flushHasanatFirestore();
+      clearCrossAccountSessionKeys();
       localStorage.removeItem('local-session-active');
       localStorage.removeItem('saved-auth-email');
       localStorage.removeItem('sanctuary_local_user');
       localStorage.removeItem('sanctuary_admin_logged_in');
       localStorage.removeItem('sanctuary_admin_verified_uid');
       localStorage.removeItem('sanctuary_admin_mode');
-      if (uid) {
-        localStorage.removeItem(`sanctuary_onboarding_done_${uid}`);
-      }
       authStatePersistence.clear();
       notificationService.stopUserNotificationsWatcher();
       notificationService.clearOneSignalUser();
@@ -2745,8 +2937,9 @@ export default function App() {
       notificationService.requestPermission();
     }
 
+    const activeUid = currentUser?.uid;
     // Initial welcome or daily hadith
-    const lastDaily = localStorage.getItem('last_daily_hadith_notification');
+    const lastDaily = getUserScopedItem('last_daily_hadith_notification', activeUid);
     const today = new Date().toDateString();
     
     if (lastDaily !== today) {
@@ -2757,12 +2950,12 @@ export default function App() {
           'hadith',
           '/resources?resId=hadith'
         );
-        localStorage.setItem('last_daily_hadith_notification', today);
+        setUserScopedItem('last_daily_hadith_notification', today, activeUid);
       }, 5000);
     }
     
     // System update check (mock)
-    const lastUpdate = localStorage.getItem('last_system_update_notification');
+    const lastUpdate = getUserScopedItem('last_system_update_notification', activeUid);
     if (lastUpdate !== '1.3.5') {
       setTimeout(() => {
         notificationService.notify(
@@ -2771,14 +2964,14 @@ export default function App() {
           'system',
           '/settings'
         );
-        localStorage.setItem('last_system_update_notification', '1.3.5');
+        setUserScopedItem('last_system_update_notification', '1.3.5', activeUid);
       }, 8000);
     }
 
     // Jummah Reminder
     const now = new Date();
     const isFriday = now.getDay() === 5;
-    const lastJummahReminder = localStorage.getItem('last_jummah_reminder_date');
+    const lastJummahReminder = getUserScopedItem('last_jummah_reminder_date', activeUid);
     const todayDateStr = now.toDateString();
 
     if (isFriday && lastJummahReminder !== todayDateStr) {
@@ -2792,15 +2985,15 @@ export default function App() {
           'community',
           '/resources?resId=quran&surah=18'
         );
-        localStorage.setItem('last_jummah_reminder_date', todayDateStr);
+        setUserScopedItem('last_jummah_reminder_date', todayDateStr, activeUid);
       }, 12000);
     }
-  }, []);
+  }, [currentUser?.uid]);
 
   const [selectedHadithCollection, setSelectedHadithCollection] = useState('all');
   const [selectedReciter, setSelectedReciter] = useState<number>(() => {
     try {
-      const saved = Number(localStorage.getItem('sanctuary_selected_reciter'));
+      const saved = Number(getUserScopedItem('sanctuary_selected_reciter'));
       return saved && !isNaN(saved) ? saved : 7;
     } catch {
       return 7;
@@ -2808,11 +3001,21 @@ export default function App() {
   });
 
   useEffect(() => {
+    try {
+      const saved = Number(getUserScopedItem('sanctuary_selected_reciter', currentUser?.uid));
+      if (saved && !isNaN(saved)) setSelectedReciter(saved);
+      else setSelectedReciter(7);
+    } catch {
+      setSelectedReciter(7);
+    }
+  }, [currentUser?.uid]);
+
+  useEffect(() => {
     QuranAudioService.setReciter(selectedReciter, true);
     try {
-      localStorage.setItem('sanctuary_selected_reciter', String(selectedReciter));
+      setUserScopedItem('sanctuary_selected_reciter', String(selectedReciter), currentUser?.uid);
     } catch {}
-  }, [selectedReciter]);
+  }, [selectedReciter, currentUser?.uid]);
 
   // Listen for tour readiness signals queued during signup/onboarding
   useEffect(() => {
@@ -3020,6 +3223,105 @@ export default function App() {
           }
           setAuthLoading(false);
         }} />
+      </div>
+    );
+  }
+
+  if (accountRestriction && !isAdmin) {
+    const expiryDate = accountRestriction.suspendedUntil
+      ? new Date(accountRestriction.suspendedUntil)
+      : null;
+    const hasValidExpiry = expiryDate && !Number.isNaN(expiryDate.getTime());
+
+    const handleSubmitAppeal = async (e: React.FormEvent) => {
+      e.preventDefault();
+      if (!appealMessage.trim() || appealSending) return;
+      setAppealSending(true);
+      try {
+        await addDoc(collection(db, 'creator_messages'), {
+          senderName: currentUser?.displayName || currentUser?.email || currentUser?.uid || 'Restricted User',
+          toEmail: 'hayatbevas3@gmail.com',
+          message: `[ACCOUNT APPEAL · UID: ${currentUser?.uid} · ${accountRestriction.status.toUpperCase()}]\nReason on file: ${accountRestriction.reason}\n\nAppeal note: ${appealMessage.trim()}`,
+          status: 'delivered',
+          timestamp: serverTimestamp(),
+        });
+        setAppealSubmitted(true);
+        setAppealMessage('');
+      } catch (err) {
+        console.warn('Appeal submission failed:', err);
+      } finally {
+        setAppealSending(false);
+      }
+    };
+
+    return (
+      <div className="min-h-screen w-full flex items-center justify-center p-4 bg-brand-depth text-app-text">
+        <div className="w-full max-w-lg rounded-3xl bg-brand-sidebar border border-rose-500/30 p-6 sm:p-8 shadow-2xl space-y-6">
+          <div className="flex items-start gap-4">
+            <div className="w-12 h-12 rounded-2xl bg-rose-500/15 border border-rose-500/30 text-rose-400 flex items-center justify-center shrink-0">
+              {accountRestriction.status === 'suspended' ? <AlertTriangle size={24} /> : <Ban size={24} />}
+            </div>
+            <div className="space-y-1">
+              <span className="text-[11px] font-bold uppercase tracking-wider text-rose-400">
+                {accountRestriction.status === 'suspended' ? 'Temporary Suspension' : 'Account Banned'}
+              </span>
+              <h1 className="text-xl font-black text-app-text">
+                Sanctuary Access Restricted
+              </h1>
+              <p className="text-xs text-app-text-muted">
+                Signed in as {currentUser?.email || currentUser?.displayName || currentUser?.uid}
+              </p>
+            </div>
+          </div>
+
+          <div className="p-4 rounded-2xl bg-black/25 border border-white/10 space-y-2 text-sm">
+            <p className="text-xs font-bold uppercase tracking-wider text-app-text-muted">Moderation Reason</p>
+            <p className="text-app-text font-medium leading-relaxed">{accountRestriction.reason}</p>
+            {hasValidExpiry && (
+              <p className="text-xs text-amber-300 pt-1">
+                Scheduled review / lift: {expiryDate!.toLocaleString()}
+              </p>
+            )}
+          </div>
+
+          {appealSubmitted ? (
+            <div className="p-4 rounded-2xl bg-emerald-500/15 border border-emerald-500/30 text-emerald-300 text-xs font-semibold flex items-center gap-2.5">
+              <CheckCircle2 size={16} className="shrink-0" />
+              <span>Your appeal has been delivered to Sanctuary moderators. You will be reviewed shortly.</span>
+            </div>
+          ) : (
+            <form onSubmit={handleSubmitAppeal} className="space-y-3">
+              <label className="text-xs font-bold uppercase tracking-wider text-app-text-muted block">
+                Submit Appeal to Moderators
+              </label>
+              <textarea
+                value={appealMessage}
+                onChange={(e) => setAppealMessage(e.target.value)}
+                rows={3}
+                maxLength={1500}
+                placeholder="Explain why you believe this restriction should be lifted..."
+                className="w-full rounded-xl bg-white/5 border border-white/10 p-3 text-xs text-app-text placeholder-slate-500 focus:outline-none focus:border-brand-primary resize-none"
+              />
+              <button
+                type="submit"
+                disabled={appealSending || !appealMessage.trim()}
+                className="w-full py-2.5 rounded-xl bg-brand-primary text-on-primary text-xs font-bold uppercase tracking-wider hover:opacity-95 transition-opacity cursor-pointer disabled:opacity-50"
+              >
+                {appealSending ? 'Sending Appeal...' : 'Send Appeal'}
+              </button>
+            </form>
+          )}
+
+          <div className="pt-2 border-t border-white/10 flex justify-end">
+            <button
+              type="button"
+              onClick={handleLogout}
+              className="px-4 py-2 rounded-xl bg-white/5 border border-white/10 text-xs font-bold text-rose-300 hover:bg-rose-500/10 transition-colors cursor-pointer"
+            >
+              Sign Out
+            </button>
+          </div>
+        </div>
       </div>
     );
   }
@@ -3426,8 +3728,9 @@ export default function App() {
               : `max-w-6xl mx-auto md:p-10 ${isChatKeyboardOpen && activeTab === 'chat' ? 'px-2 py-1 sm:px-6 sm:py-3' : 'px-3 py-3 sm:px-6 sm:py-6'}`
           }>
             {currentUser && (
-              <Suspense fallback={<div className="py-16 text-center text-sm font-bold text-app-text-muted">Loading...</div>}>
-                <Routes location={location}>
+              <Suspense fallback={<RouteSkeletonFallback />}>
+                <div key={location.pathname.split('/')[1] || 'home'} className="route-enter">
+                  <Routes location={location}>
                     <Route path="/" element={<Navigate to="/home" replace />} />
                     <Route path="/home" element={
                       <HomeView 
@@ -3468,6 +3771,7 @@ export default function App() {
                           isPremium={isPremium || !trialExpired}
                           onShowPremium={() => setShowPremiumGateway(true)}
                           currentUser={currentUser}
+                          onQuranViewChange={setIsResourcesInQuran}
                         />
                       </div>
                     } />
@@ -3580,10 +3884,10 @@ export default function App() {
                         prayerTimes={prayerTimes}
                         addHasanat={addHasanat}
                         onExitRamadanMode={() => {
-                          localStorage.setItem('force-ramadan-mode', 'false');
+                          setUserScopedItem('force-ramadan-mode', 'false', currentUser);
                           const s = getRamadanStatus();
                           if (s.isActualRamadan) {
-                            localStorage.setItem('sanctuary_ramadan_exited_year', String(s.currentHijriYear));
+                            setUserScopedItem('sanctuary_ramadan_exited_year', String(s.currentHijriYear), currentUser);
                           }
                           window.dispatchEvent(new CustomEvent('ramadan_mode_updated'));
                           navigate('/home');
@@ -4264,6 +4568,7 @@ export default function App() {
                     <Route path="/paytrust/success" element={<div className="py-20 text-center text-app-text text-sm font-bold">Confirming your Sanctuary Pass...</div>} />
                     <Route path="*" element={<Navigate to="/home" replace />} />
                   </Routes>
+                </div>
               </Suspense>
             )}
           </div>
@@ -4458,7 +4763,12 @@ export default function App() {
         onShowPremium={() => setShowPremiumGateway(true)}
       />
 
-      <GlobalNavigationControls />
+      <GlobalNavigationControls
+        isInQuran={
+          location.pathname.startsWith('/quran') ||
+          (activeTab === 'resources' && (Boolean(selectedSurah) || isResourcesInQuran))
+        }
+      />
 
       <UniversalShareModal />
 
@@ -4564,6 +4874,7 @@ export default function App() {
                       tier: res.tier ?? pendingCheckoutPrompt.tier,
                       expiresAt: res.expiresAt,
                       activatedAt: res.activatedAt,
+                      expectedUid: res.uid || pendingCheckoutPrompt?.uid,
                     });
                   } else if (res?.status === 'cancelled' || res?.status === 'failed') {
                     localStorage.removeItem(PENDING_CHECKOUT_KEY);
@@ -4601,6 +4912,7 @@ export default function App() {
                         tier: confirmRes.tier ?? pendingCheckoutPrompt.tier,
                         expiresAt: confirmRes.expiresAt,
                         activatedAt: confirmRes.activatedAt,
+                        expectedUid: confirmRes.uid || pendingCheckoutPrompt?.uid,
                       });
                     } else {
                       triggerReceiptShake();

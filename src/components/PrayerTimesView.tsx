@@ -503,6 +503,41 @@ export default function PrayerTimesView() {
     }
   }, [selectedAdhanId, customUrl]);
 
+  const usingNativeAdhanRef = useRef<boolean>(false);
+
+  useEffect(() => {
+    const unsub = NativeAudioBridge.onAndroidMediaState((state) => {
+      if (!usingNativeAdhanRef.current) return;
+      if (
+        state.event === 'stopped' ||
+        state.event === 'ended' ||
+        !state.active ||
+        !state.sessionId?.startsWith('adhan_preview_')
+      ) {
+        usingNativeAdhanRef.current = false;
+        setPlayingAdhan(null);
+        return;
+      }
+      const adhanId = state.sessionId.replace('adhan_preview_', '');
+      setPlayingAdhan(state.isPlaying || state.isLoading ? adhanId : null);
+    });
+    return () => {
+      unsub();
+      if (audioRef.current) {
+        try {
+          audioRef.current.pause();
+          audioRef.current.src = '';
+        } catch {}
+        audioRef.current = null;
+        NativeAudioBridge.clearBrowserMediaSession();
+      }
+      if (usingNativeAdhanRef.current) {
+        usingNativeAdhanRef.current = false;
+        NativeAudioBridge.mediaStop();
+      }
+    };
+  }, []);
+
   const toggleAdhan = (id: string, url: string) => {
     if (playingAdhan === id) {
       if (audioRef.current) {
@@ -510,6 +545,12 @@ export default function PrayerTimesView() {
           audioRef.current.pause();
           audioRef.current.src = "";
         } catch (e) {}
+        audioRef.current = null;
+        NativeAudioBridge.clearBrowserMediaSession();
+      }
+      if (usingNativeAdhanRef.current) {
+        usingNativeAdhanRef.current = false;
+        NativeAudioBridge.mediaStop();
       }
       setPlayingAdhan(null);
     } else {
@@ -518,13 +559,76 @@ export default function PrayerTimesView() {
           audioRef.current.pause();
           audioRef.current.src = "";
         } catch (e) {}
+        audioRef.current = null;
+        NativeAudioBridge.clearBrowserMediaSession();
       }
-      
+      if (usingNativeAdhanRef.current) {
+        usingNativeAdhanRef.current = false;
+        NativeAudioBridge.mediaStop();
+      }
+
       const streamUrl = getAudioStreamUrl(url);
+      const matched = ADHAN_SOUNDS.find((a) => a.id === id);
+      const title = matched ? `${matched.title} Adhan` : 'Sacred Adhan';
+      const subtitle = matched?.location || 'Habibi Sanctuary Muezzin';
+
+      if (NativeAudioBridge.hasBackgroundMediaService()) {
+        const started = NativeAudioBridge.playMediaSingleNative({
+          url: streamUrl,
+          title,
+          subtitle,
+          volume: 1.0,
+          loop: false,
+          sessionId: `adhan_preview_${id}`,
+          route: '/#/prayer-times',
+        });
+        if (started) {
+          usingNativeAdhanRef.current = true;
+          setPlayingAdhan(id);
+          return;
+        }
+      }
+
       const audio = new Audio(streamUrl);
+      audio.setAttribute('playsinline', 'true');
       audio.preload = 'auto';
       audioRef.current = audio;
-      
+
+      audio.onplay = () => {
+        setPlayingAdhan(id);
+        NativeAudioBridge.updateBrowserMediaPlaybackState('playing');
+      };
+      audio.onpause = () => {
+        NativeAudioBridge.updateBrowserMediaPlaybackState('paused');
+      };
+      audio.onended = () => {
+        setPlayingAdhan(null);
+        NativeAudioBridge.clearBrowserMediaSession();
+      };
+
+      NativeAudioBridge.setBrowserMediaSession({
+        title,
+        artist: subtitle,
+        album: 'Muslim Habibi • Adhan Voices',
+        playbackState: 'playing',
+        onPlay: () => {
+          audio.play().catch(() => {});
+        },
+        onPause: () => {
+          audio.pause();
+          setPlayingAdhan(null);
+        },
+        onStop: () => {
+          try {
+            audio.pause();
+            audio.src = '';
+          } catch {}
+          audioRef.current = null;
+          setPlayingAdhan(null);
+          NativeAudioBridge.clearBrowserMediaSession();
+        },
+      });
+
       const playPromise = audio.play();
       if (playPromise !== undefined) {
         playPromise.catch((e) => {
@@ -532,10 +636,10 @@ export default function PrayerTimesView() {
           console.warn("Playback interrupted or blocked:", e);
           setErrorStatus("Playback waiting for user interaction. Tap anywhere to play.");
           setPlayingAdhan(null);
+          NativeAudioBridge.clearBrowserMediaSession();
         });
       }
       setPlayingAdhan(id);
-      audio.onended = () => setPlayingAdhan(null);
     }
   };
 

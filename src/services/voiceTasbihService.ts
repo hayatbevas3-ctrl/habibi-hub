@@ -1,4 +1,5 @@
 import { NativeAudioBridge } from './nativeAudioService';
+import { getUserScopedItem, setUserScopedItem } from '../lib/userStorage.ts';
 
 export interface RecognizedSupplication {
   id: string;
@@ -362,7 +363,7 @@ export class VoiceTasbihService {
 
   static getCustomSupplications(): Omit<RecognizedSupplication, 'count'>[] {
     try {
-      const saved = localStorage.getItem('sanctuary_custom_supplications');
+      const saved = getUserScopedItem('sanctuary_custom_supplications');
       if (saved) {
         return JSON.parse(saved);
       }
@@ -391,13 +392,13 @@ export class VoiceTasbihService {
       keywords: supp.keywords && supp.keywords.length > 0 ? supp.keywords : [supp.name.toLowerCase().trim()]
     };
     list.unshift(newSupp);
-    localStorage.setItem('sanctuary_custom_supplications', JSON.stringify(list));
+    setUserScopedItem('sanctuary_custom_supplications', JSON.stringify(list));
     return newSupp;
   }
 
   static deleteCustomSupplication(id: string) {
     const list = this.getCustomSupplications().filter(s => s.id !== id);
-    localStorage.setItem('sanctuary_custom_supplications', JSON.stringify(list));
+    setUserScopedItem('sanctuary_custom_supplications', JSON.stringify(list));
   }
 
   static getAllSupplications(): Omit<RecognizedSupplication, 'count'>[] {

@@ -43,6 +43,7 @@ import {
 import { auth, onAuthStateChanged } from '../lib/sanctuaryAuth.ts';
 import { handleFirestoreError, OperationType } from '../lib/utils.ts';
 import { apiFetch } from '../lib/api.ts';
+import ConfirmDialog from './ConfirmDialog.tsx';
 import { VoiceService } from '../services/voiceService.ts';
 import { notificationService } from '../services/notificationService.ts';
 import { GratitudeEntry } from '../types.ts';
@@ -354,11 +355,19 @@ Provide a concise 1-2 sentence heartfelt, spiritually comforting reflection or b
     }
   };
 
-  // Delete an entry
-  const handleDeleteEntry = async (id: string, e: React.MouseEvent) => {
-    e.stopPropagation();
-    if (!currentUser?.uid || !confirm("Are you sure you want to delete this gratitude entry?")) return;
+  const [pendingDeleteId, setPendingDeleteId] = useState<string | null>(null);
 
+  // Delete an entry
+  const handleDeleteEntry = (id: string, e: React.MouseEvent) => {
+    e.stopPropagation();
+    if (!currentUser?.uid) return;
+    setPendingDeleteId(id);
+  };
+
+  const confirmDeleteEntry = async () => {
+    if (!pendingDeleteId || !currentUser?.uid) return;
+    const id = pendingDeleteId;
+    setPendingDeleteId(null);
     try {
       if (auth.currentUser && !currentUser.uid.startsWith('local_') && !currentUser.uid.startsWith('rest_')) {
         await deleteDoc(doc(db, `users/${auth.currentUser.uid}/gratitude_entries`, id));
@@ -791,6 +800,15 @@ Provide a concise 1-2 sentence heartfelt, spiritually comforting reflection or b
         )}
       </div>
 
+      <ConfirmDialog
+        isOpen={Boolean(pendingDeleteId)}
+        title="Delete Gratitude Entry"
+        message="Are you sure you want to delete this gratitude entry?"
+        confirmLabel="Delete"
+        variant="danger"
+        onConfirm={confirmDeleteEntry}
+        onCancel={() => setPendingDeleteId(null)}
+      />
     </div>
   );
 }

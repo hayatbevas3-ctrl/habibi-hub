@@ -25,6 +25,7 @@ import { HADITH_DATABASE, HadithEntry } from '../data/hadiths.ts';
 import { VoiceService, VoicePlaybackState } from '../services/voiceService.ts';
 import { shareService } from '../services/shareService.ts';
 import { readLaterService } from '../services/readLaterService.ts';
+import { getUserScopedItem, setUserScopedItem } from '../lib/userStorage.ts';
 
 const KNOWN_COLLECTION_KEYS = [
   { id: 'all', name: 'All Collections' },
@@ -73,7 +74,7 @@ export default function HadithLibraryView({
   const [audioSpeed, setAudioSpeed] = useState<number>(1.0);
   const [bookmarkedIds, setBookmarkedIds] = useState<number[]>(() => {
     try {
-      return JSON.parse(localStorage.getItem('bookmarked-hadiths') || '[]');
+      return JSON.parse(getUserScopedItem('bookmarked-hadiths') || '[]');
     } catch {
       return [];
     }
@@ -81,6 +82,18 @@ export default function HadithLibraryView({
   const [readLaterIds, setReadLaterIds] = useState<string[]>(() => {
     return readLaterService.getItems().map(i => i.id);
   });
+
+  useEffect(() => {
+    const reloadBookmarks = () => {
+      try {
+        setBookmarkedIds(JSON.parse(getUserScopedItem('bookmarked-hadiths') || '[]'));
+      } catch {
+        setBookmarkedIds([]);
+      }
+    };
+    window.addEventListener('sanctuary_account_switched', reloadBookmarks);
+    return () => window.removeEventListener('sanctuary_account_switched', reloadBookmarks);
+  }, []);
 
   useEffect(() => {
     return readLaterService.subscribe((items) => {
@@ -163,9 +176,9 @@ export default function HadithLibraryView({
   const handleSelectHadith = (h: HadithEntry) => {
     setSelectedHadith(h);
     const viewedKey = `viewed-hadith-${h.id}`;
-    if (!localStorage.getItem(viewedKey)) {
+    if (!getUserScopedItem(viewedKey)) {
       addHasanat(1);
-      localStorage.setItem(viewedKey, 'true');
+      setUserScopedItem(viewedKey, 'true');
     }
   };
 
@@ -217,7 +230,7 @@ export default function HadithLibraryView({
     setBookmarkedIds(prev => {
       const exists = prev.includes(h.id);
       const updated = exists ? prev.filter(id => id !== h.id) : [...prev, h.id];
-      localStorage.setItem('bookmarked-hadiths', JSON.stringify(updated));
+      setUserScopedItem('bookmarked-hadiths', JSON.stringify(updated));
       return updated;
     });
   };

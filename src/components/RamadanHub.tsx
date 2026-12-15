@@ -39,6 +39,7 @@ import {
 } from '../services/islamicScheduleService.ts';
 import { VoiceService } from '../services/voiceService.ts';
 import { notificationService } from '../services/notificationService.ts';
+import { getUserScopedItem, setUserScopedItem } from '../lib/userStorage.ts';
 import ramadanHeroBg from '../assets/images/ramadan_sanctuary_hero_1795876194189.jpg';
 import laylatulQadrBg from '../assets/images/laylatul_qadr_night_1795876194944.jpg';
 import RamadanGoldenParticles from './RamadanGoldenParticles.tsx';
@@ -346,7 +347,7 @@ export default function RamadanHub({
   const [ramadanDay, setRamadanDay] = useState<number>(() => {
     const status = getRamadanStatus(effectiveTime);
     if (status.isActualRamadan) return status.ramadanDay;
-    const saved = Number(localStorage.getItem('ramadan-current-day') || '1');
+    const saved = Number(getUserScopedItem('ramadan-current-day') || '1');
     return saved >= 1 && saved <= 30 ? saved : 1;
   });
 
@@ -354,7 +355,7 @@ export default function RamadanHub({
   useEffect(() => {
     if (liveRamadanStatus.isActualRamadan) {
       setRamadanDay(liveRamadanStatus.ramadanDay);
-      localStorage.setItem('ramadan-current-day', String(liveRamadanStatus.ramadanDay));
+      setUserScopedItem('ramadan-current-day', String(liveRamadanStatus.ramadanDay));
     }
   }, [liveRamadanStatus.isActualRamadan, liveRamadanStatus.ramadanDay]);
 
@@ -363,7 +364,7 @@ export default function RamadanHub({
   // 30-day Fast & Qada calendar matrix
   const [fastCalendar, setFastCalendar] = useState<Record<number, FastDayStatus>>(() => {
     try {
-      const saved = localStorage.getItem('ramadan_30day_fast_status');
+      const saved = getUserScopedItem('ramadan_30day_fast_status');
       return saved ? JSON.parse(saved) : {};
     } catch {
       return {};
@@ -384,16 +385,16 @@ export default function RamadanHub({
   // Interactive Tasbih Counter
   const [tasbihPresetIdx, setTasbihPresetIdx] = useState<number>(0);
   const [tasbihCount, setTasbihCount] = useState<number>(() => {
-    return Number(localStorage.getItem('ramadan_tasbih_count') || '0');
+    return Number(getUserScopedItem('ramadan_tasbih_count') || '0');
   });
 
   // Khatam Al-Quran State
   const [khatamSpeed, setKhatamSpeed] = useState<1 | 2 | 3>(() => {
-    return Number(localStorage.getItem('ramadan_khatam_speed') || '1') as 1 | 2 | 3;
+    return Number(getUserScopedItem('ramadan_khatam_speed') || '1') as 1 | 2 | 3;
   });
   const [completedJuzMap, setCompletedJuzMap] = useState<Record<number, boolean>>(() => {
     try {
-      const saved = localStorage.getItem('ramadan_completed_juz');
+      const saved = getUserScopedItem('ramadan_completed_juz');
       return saved ? JSON.parse(saved) : {};
     } catch {
       return {};
@@ -401,7 +402,7 @@ export default function RamadanHub({
   });
   const [dailyPrayerPagesDone, setDailyPrayerPagesDone] = useState<Record<string, boolean>>(() => {
     try {
-      const saved = localStorage.getItem(`ramadan_prayer_pages_day_${ramadanDay}`);
+      const saved = getUserScopedItem(`ramadan_prayer_pages_day_${ramadanDay}`);
       return saved ? JSON.parse(saved) : {};
     } catch {
       return {};
@@ -411,7 +412,7 @@ export default function RamadanHub({
   // Laylatul Qadr checklist state
   const [laylatulChecks, setLaylatulChecks] = useState<Record<string, boolean>>(() => {
     try {
-      const saved = localStorage.getItem(`ramadan_laylatul_checks_day_${ramadanDay}`);
+      const saved = getUserScopedItem(`ramadan_laylatul_checks_day_${ramadanDay}`);
       return saved ? JSON.parse(saved) : {};
     } catch {
       return {};
@@ -420,111 +421,158 @@ export default function RamadanHub({
 
   // Hydration 8-Glass Tracker State
   const [hydrationGlasses, setHydrationGlasses] = useState<number>(() => {
-    const saved = localStorage.getItem(`ramadan_hydration_day_${ramadanDay}`);
+    const saved = getUserScopedItem(`ramadan_hydration_day_${ramadanDay}`);
     return saved ? Number(saved) : 0;
   });
 
   // Sunnah Dates Count eaten at Iftar
   const [datesCount, setDatesCount] = useState<number>(() => {
-    const saved = localStorage.getItem(`ramadan_dates_day_${ramadanDay}`);
+    const saved = getUserScopedItem(`ramadan_dates_day_${ramadanDay}`);
     return saved ? Number(saved) : 3;
   });
 
   // Continuous Dhikr & Ramadan Background Alarms State
   const [enableContinuousReminders, setEnableContinuousReminders] = useState<boolean>(() => {
-    return localStorage.getItem('ramadan_continuous_reminders') === 'true';
+    return getUserScopedItem('ramadan_continuous_reminders') === 'true';
   });
   const [reminderIntervalMinutes, setReminderIntervalMinutes] = useState<number>(() => {
-    return Number(localStorage.getItem('ramadan_reminder_interval') || '30');
+    return Number(getUserScopedItem('ramadan_reminder_interval') || '30');
   });
   const [chimeSoundEnabled, setChimeSoundEnabled] = useState<boolean>(() => {
-    return localStorage.getItem('ramadan_chime_sound') !== 'false';
+    return getUserScopedItem('ramadan_chime_sound') !== 'false';
   });
   const [ramadanAlarmsEnabled, setRamadanAlarmsEnabled] = useState<boolean>(() => {
-    return localStorage.getItem('ramadan_alarms_enabled') !== 'false';
+    return getUserScopedItem('ramadan_alarms_enabled') !== 'false';
   });
   const [suhoorAlertEnabled, setSuhoorAlertEnabled] = useState<boolean>(() => {
-    return localStorage.getItem('ramadan_suhoor_alert') !== 'false';
+    return getUserScopedItem('ramadan_suhoor_alert') !== 'false';
   });
   const [iftarDuaAlertEnabled, setIftarDuaAlertEnabled] = useState<boolean>(() => {
-    return localStorage.getItem('ramadan_iftar_dua_alert') !== 'false';
+    return getUserScopedItem('ramadan_iftar_dua_alert') !== 'false';
   });
   const [taraweehAlertEnabled, setTaraweehAlertEnabled] = useState<boolean>(() => {
-    return localStorage.getItem('ramadan_taraweeh_alert') !== 'false';
+    return getUserScopedItem('ramadan_taraweeh_alert') !== 'false';
   });
   const [selfCareAlertEnabled, setSelfCareAlertEnabled] = useState<boolean>(() => {
-    return localStorage.getItem('ramadan_selfcare_alert') !== 'false';
+    return getUserScopedItem('ramadan_selfcare_alert') !== 'false';
   });
   const [reminderToast, setReminderToast] = useState<string | null>(null);
 
   // Taraweeh Rakat Counter (8 or 20 mode)
   const [taraweehMaxRakats, setTaraweehMaxRakats] = useState<number>(() => {
-    return Number(localStorage.getItem('ramadan_taraweeh_target') || '20');
+    return Number(getUserScopedItem('ramadan_taraweeh_target') || '20');
   });
   const [currentTaraweehRakats, setCurrentTaraweehRakats] = useState<number>(() => {
-    const saved = localStorage.getItem(`ramadan_taraweeh_rakats_day_${ramadanDay}`);
+    const saved = getUserScopedItem(`ramadan_taraweeh_rakats_day_${ramadanDay}`);
     return saved ? Number(saved) : 0;
   });
   const [witrPrayed, setWitrPrayed] = useState<boolean>(() => {
-    return localStorage.getItem(`ramadan_witr_day_${ramadanDay}`) === 'true';
+    return getUserScopedItem(`ramadan_witr_day_${ramadanDay}`) === 'true';
   });
 
   // Zakat al-Fitr, Fidyah & Zakat al-Mal Calculator
   const [familyMembersCount, setFamilyMembersCount] = useState<number>(() => {
-    return Number(localStorage.getItem('ramadan_family_members') || '4');
+    return Number(getUserScopedItem('ramadan_family_members') || '4');
   });
   const [costPerPerson, setCostPerPerson] = useState<number>(() => {
-    return Number(localStorage.getItem('ramadan_fitr_rate') || '12');
+    return Number(getUserScopedItem('ramadan_fitr_rate') || '12');
   });
   const [zakatFitrPaid, setZakatFitrPaid] = useState<boolean>(() => {
-    return localStorage.getItem('ramadan_zakat_fitr_paid') === 'true';
+    return getUserScopedItem('ramadan_zakat_fitr_paid') === 'true';
   });
   const [fidyahDaysMissed, setFidyahDaysMissed] = useState<number>(0);
   const [eligibleWealth, setEligibleWealth] = useState<number>(5000);
 
   const [logs, setLogs] = useState<DailyLog>(() => {
     try {
-      const saved = localStorage.getItem(`sanctuary_ramadan_log_day_${ramadanDay}`);
+      const saved = getUserScopedItem(`sanctuary_ramadan_log_day_${ramadanDay}`);
       return saved ? { ...EMPTY_LOG, ...JSON.parse(saved) } : EMPTY_LOG;
     } catch {
       return EMPTY_LOG;
     }
   });
 
-  // Sync per-day states when ramadanDay changes
-  useEffect(() => {
+  const loadDayScopedStates = useCallback((dayNum: number) => {
     try {
-      const saved = localStorage.getItem(`sanctuary_ramadan_log_day_${ramadanDay}`);
+      const saved = getUserScopedItem(`sanctuary_ramadan_log_day_${dayNum}`);
       setLogs(saved ? { ...EMPTY_LOG, ...JSON.parse(saved) } : EMPTY_LOG);
     } catch {
       setLogs(EMPTY_LOG);
     }
 
     try {
-      const savedPages = localStorage.getItem(`ramadan_prayer_pages_day_${ramadanDay}`);
+      const savedPages = getUserScopedItem(`ramadan_prayer_pages_day_${dayNum}`);
       setDailyPrayerPagesDone(savedPages ? JSON.parse(savedPages) : {});
     } catch {
       setDailyPrayerPagesDone({});
     }
 
-    const savedRakats = localStorage.getItem(`ramadan_taraweeh_rakats_day_${ramadanDay}`);
+    const savedRakats = getUserScopedItem(`ramadan_taraweeh_rakats_day_${dayNum}`);
     setCurrentTaraweehRakats(savedRakats ? Number(savedRakats) : 0);
 
-    setWitrPrayed(localStorage.getItem(`ramadan_witr_day_${ramadanDay}`) === 'true');
+    setWitrPrayed(getUserScopedItem(`ramadan_witr_day_${dayNum}`) === 'true');
 
-    const savedHydration = localStorage.getItem(`ramadan_hydration_day_${ramadanDay}`);
+    const savedHydration = getUserScopedItem(`ramadan_hydration_day_${dayNum}`);
     setHydrationGlasses(savedHydration ? Number(savedHydration) : 0);
 
-    const savedDates = localStorage.getItem(`ramadan_dates_day_${ramadanDay}`);
+    const savedDates = getUserScopedItem(`ramadan_dates_day_${dayNum}`);
     setDatesCount(savedDates ? Number(savedDates) : 3);
 
     try {
-      const savedLaylatul = localStorage.getItem(`ramadan_laylatul_checks_day_${ramadanDay}`);
+      const savedLaylatul = getUserScopedItem(`ramadan_laylatul_checks_day_${dayNum}`);
       setLaylatulChecks(savedLaylatul ? JSON.parse(savedLaylatul) : {});
     } catch {
       setLaylatulChecks({});
     }
-  }, [ramadanDay]);
+  }, []);
+
+  // Sync per-day states when ramadanDay changes
+  useEffect(() => {
+    loadDayScopedStates(ramadanDay);
+  }, [ramadanDay, loadDayScopedStates]);
+
+  // Reload all Ramadan tracker data when the active account switches
+  useEffect(() => {
+    const reloadForAccount = () => {
+      const status = getRamadanStatus(new Date());
+      const savedDay = Number(getUserScopedItem('ramadan-current-day') || '1');
+      const nextDay = status.isActualRamadan
+        ? status.ramadanDay
+        : savedDay >= 1 && savedDay <= 30
+        ? savedDay
+        : 1;
+      setRamadanDay(nextDay);
+      try {
+        const savedFast = getUserScopedItem('ramadan_30day_fast_status');
+        setFastCalendar(savedFast ? JSON.parse(savedFast) : {});
+      } catch {
+        setFastCalendar({});
+      }
+      setTasbihCount(Number(getUserScopedItem('ramadan_tasbih_count') || '0'));
+      setKhatamSpeed(Number(getUserScopedItem('ramadan_khatam_speed') || '1') as 1 | 2 | 3);
+      try {
+        const savedJuz = getUserScopedItem('ramadan_completed_juz');
+        setCompletedJuzMap(savedJuz ? JSON.parse(savedJuz) : {});
+      } catch {
+        setCompletedJuzMap({});
+      }
+      setEnableContinuousReminders(getUserScopedItem('ramadan_continuous_reminders') === 'true');
+      setReminderIntervalMinutes(Number(getUserScopedItem('ramadan_reminder_interval') || '30'));
+      setChimeSoundEnabled(getUserScopedItem('ramadan_chime_sound') !== 'false');
+      setRamadanAlarmsEnabled(getUserScopedItem('ramadan_alarms_enabled') !== 'false');
+      setSuhoorAlertEnabled(getUserScopedItem('ramadan_suhoor_alert') !== 'false');
+      setIftarDuaAlertEnabled(getUserScopedItem('ramadan_iftar_dua_alert') !== 'false');
+      setTaraweehAlertEnabled(getUserScopedItem('ramadan_taraweeh_alert') !== 'false');
+      setSelfCareAlertEnabled(getUserScopedItem('ramadan_selfcare_alert') !== 'false');
+      setTaraweehMaxRakats(Number(getUserScopedItem('ramadan_taraweeh_target') || '20'));
+      setFamilyMembersCount(Number(getUserScopedItem('ramadan_family_members') || '4'));
+      setCostPerPerson(Number(getUserScopedItem('ramadan_fitr_rate') || '12'));
+      setZakatFitrPaid(getUserScopedItem('ramadan_zakat_fitr_paid') === 'true');
+      loadDayScopedStates(nextDay);
+    };
+    window.addEventListener('sanctuary_account_switched', reloadForAccount);
+    return () => window.removeEventListener('sanctuary_account_switched', reloadForAccount);
+  }, [loadDayScopedStates]);
 
   const playLocalChime = useCallback(
     (chimeType: 'bell' | 'suhoor' | 'iftar' | 'deed' | 'water' = 'deed') => {
@@ -595,9 +643,9 @@ export default function RamadanHub({
   }, [prayerData]);
 
   const handleExitRamadan = () => {
-    localStorage.setItem('force-ramadan-mode', 'false');
+    setUserScopedItem('force-ramadan-mode', 'false');
     if (liveRamadanStatus.isActualRamadan) {
-      localStorage.setItem('sanctuary_ramadan_exited_year', String(liveRamadanStatus.currentHijriYear));
+      setUserScopedItem('sanctuary_ramadan_exited_year', String(liveRamadanStatus.currentHijriYear));
     }
     window.dispatchEvent(new CustomEvent('ramadan_mode_updated'));
     if (onExitRamadanMode) {
@@ -610,7 +658,7 @@ export default function RamadanHub({
     if (dir === 'prev' && ramadanDay > 1) nextDay = ramadanDay - 1;
     if (dir === 'next' && ramadanDay < 30) nextDay = ramadanDay + 1;
     setRamadanDay(nextDay);
-    localStorage.setItem('ramadan-current-day', String(nextDay));
+    setUserScopedItem('ramadan-current-day', String(nextDay));
     window.dispatchEvent(new CustomEvent('ramadan_mode_updated'));
   };
 
@@ -648,7 +696,7 @@ export default function RamadanHub({
   const toggleLog = (key: keyof DailyLog) => {
     const newLogs = { ...logs, [key]: !logs[key] };
     setLogs(newLogs);
-    localStorage.setItem(`sanctuary_ramadan_log_day_${ramadanDay}`, JSON.stringify(newLogs));
+    setUserScopedItem(`sanctuary_ramadan_log_day_${ramadanDay}`, JSON.stringify(newLogs));
 
     if (newLogs[key]) {
       playLocalChime('deed');
@@ -656,7 +704,7 @@ export default function RamadanHub({
       if (key === 'fasting') {
         const nextCal = { ...fastCalendar, [ramadanDay]: 'fasted' as FastDayStatus };
         setFastCalendar(nextCal);
-        localStorage.setItem('ramadan_30day_fast_status', JSON.stringify(nextCal));
+        setUserScopedItem('ramadan_30day_fast_status', JSON.stringify(nextCal));
       }
     }
   };
@@ -667,7 +715,7 @@ export default function RamadanHub({
       current === 'unmarked' ? 'fasted' : current === 'fasted' ? 'qada' : 'unmarked';
     const updated = { ...fastCalendar, [day]: next };
     setFastCalendar(updated);
-    localStorage.setItem('ramadan_30day_fast_status', JSON.stringify(updated));
+    setUserScopedItem('ramadan_30day_fast_status', JSON.stringify(updated));
     if (next === 'fasted') {
       playLocalChime('deed');
       if (addHasanat) addHasanat(3);
@@ -680,7 +728,7 @@ export default function RamadanHub({
   const toggleJuzComplete = (juzNum: number) => {
     const nextMap = { ...completedJuzMap, [juzNum]: !completedJuzMap[juzNum] };
     setCompletedJuzMap(nextMap);
-    localStorage.setItem('ramadan_completed_juz', JSON.stringify(nextMap));
+    setUserScopedItem('ramadan_completed_juz', JSON.stringify(nextMap));
     playLocalChime('deed');
     if (!completedJuzMap[juzNum] && addHasanat) {
       addHasanat(5);
@@ -690,7 +738,7 @@ export default function RamadanHub({
   const toggleDailyPrayerPage = (prayer: string) => {
     const next = { ...dailyPrayerPagesDone, [prayer]: !dailyPrayerPagesDone[prayer] };
     setDailyPrayerPagesDone(next);
-    localStorage.setItem(`ramadan_prayer_pages_day_${ramadanDay}`, JSON.stringify(next));
+    setUserScopedItem(`ramadan_prayer_pages_day_${ramadanDay}`, JSON.stringify(next));
     if (next[prayer]) {
       playLocalChime('deed');
       if (addHasanat) addHasanat(2);
@@ -702,7 +750,7 @@ export default function RamadanHub({
   const toggleLaylatulCheck = (key: string) => {
     const next = { ...laylatulChecks, [key]: !laylatulChecks[key] };
     setLaylatulChecks(next);
-    localStorage.setItem(`ramadan_laylatul_checks_day_${ramadanDay}`, JSON.stringify(next));
+    setUserScopedItem(`ramadan_laylatul_checks_day_${ramadanDay}`, JSON.stringify(next));
     if (next[key]) {
       playLocalChime('deed');
       if (addHasanat) addHasanat(4);
@@ -712,20 +760,20 @@ export default function RamadanHub({
   const addHydrationGlass = () => {
     const next = Math.min(8, hydrationGlasses + 1);
     setHydrationGlasses(next);
-    localStorage.setItem(`ramadan_hydration_day_${ramadanDay}`, String(next));
+    setUserScopedItem(`ramadan_hydration_day_${ramadanDay}`, String(next));
     playLocalChime('water');
     if (addHasanat) addHasanat(1);
   };
 
   const resetHydration = () => {
     setHydrationGlasses(0);
-    localStorage.setItem(`ramadan_hydration_day_${ramadanDay}`, '0');
+    setUserScopedItem(`ramadan_hydration_day_${ramadanDay}`, '0');
   };
 
   const incrementTaraweeh = (step: number = 2) => {
     const next = Math.min(taraweehMaxRakats, Math.max(0, currentTaraweehRakats + step));
     setCurrentTaraweehRakats(next);
-    localStorage.setItem(`ramadan_taraweeh_rakats_day_${ramadanDay}`, String(next));
+    setUserScopedItem(`ramadan_taraweeh_rakats_day_${ramadanDay}`, String(next));
     playLocalChime('deed');
     if (addHasanat && next > currentTaraweehRakats) {
       addHasanat(2);
@@ -738,7 +786,7 @@ export default function RamadanHub({
   const toggleWitr = () => {
     const next = !witrPrayed;
     setWitrPrayed(next);
-    localStorage.setItem(`ramadan_witr_day_${ramadanDay}`, String(next));
+    setUserScopedItem(`ramadan_witr_day_${ramadanDay}`, String(next));
     if (next) {
       playLocalChime('deed');
       if (addHasanat) addHasanat(3);
@@ -748,7 +796,7 @@ export default function RamadanHub({
   const toggleZakatPaid = () => {
     const next = !zakatFitrPaid;
     setZakatFitrPaid(next);
-    localStorage.setItem('ramadan_zakat_fitr_paid', String(next));
+    setUserScopedItem('ramadan_zakat_fitr_paid', String(next));
     if (next) {
       playLocalChime('iftar');
       if (addHasanat) addHasanat(10);
@@ -758,7 +806,7 @@ export default function RamadanHub({
   const toggleContinuousReminders = () => {
     const next = !enableContinuousReminders;
     setEnableContinuousReminders(next);
-    localStorage.setItem('ramadan_continuous_reminders', String(next));
+    setUserScopedItem('ramadan_continuous_reminders', String(next));
     if (next) {
       void notificationService.requestPermission();
       playLocalChime('bell');
@@ -770,7 +818,7 @@ export default function RamadanHub({
   const incrementTasbih = () => {
     const next = tasbihCount + 1;
     setTasbihCount(next);
-    localStorage.setItem('ramadan_tasbih_count', String(next));
+    setUserScopedItem('ramadan_tasbih_count', String(next));
     if ('vibrate' in navigator) {
       try {
         navigator.vibrate(next % 33 === 0 ? [35, 30, 35] : 15);
@@ -1272,7 +1320,7 @@ export default function RamadanHub({
                     key={s.speed}
                     onClick={() => {
                       setKhatamSpeed(s.speed);
-                      localStorage.setItem('ramadan_khatam_speed', String(s.speed));
+                      setUserScopedItem('ramadan_khatam_speed', String(s.speed));
                     }}
                     className={`min-h-[40px] px-3.5 py-2 rounded-lg text-xs font-bold transition-colors cursor-pointer ${
                       khatamSpeed === s.speed
@@ -1649,7 +1697,7 @@ export default function RamadanHub({
                   onClick={() => {
                     const next = Math.max(1, datesCount - 2);
                     setDatesCount(next);
-                    localStorage.setItem(`ramadan_dates_day_${ramadanDay}`, String(next));
+                    setUserScopedItem(`ramadan_dates_day_${ramadanDay}`, String(next));
                   }}
                   className="min-w-[44px] min-h-[44px] rounded-xl border border-white/15 flex items-center justify-center text-white hover:bg-white/10 cursor-pointer"
                 >
@@ -1663,7 +1711,7 @@ export default function RamadanHub({
                   onClick={() => {
                     const next = Math.min(9, datesCount + 2);
                     setDatesCount(next);
-                    localStorage.setItem(`ramadan_dates_day_${ramadanDay}`, String(next));
+                    setUserScopedItem(`ramadan_dates_day_${ramadanDay}`, String(next));
                     playLocalChime('deed');
                   }}
                   className="min-w-[44px] min-h-[44px] rounded-xl bg-amber-400 text-slate-950 flex items-center justify-center hover:bg-amber-300 cursor-pointer font-bold"
@@ -1822,7 +1870,7 @@ export default function RamadanHub({
                   key={t}
                   onClick={() => {
                     setTaraweehMaxRakats(t);
-                    localStorage.setItem('ramadan_taraweeh_target', String(t));
+                    setUserScopedItem('ramadan_taraweeh_target', String(t));
                   }}
                   className={`min-h-[40px] px-3.5 py-1.5 rounded-lg text-xs font-bold transition-colors cursor-pointer ${
                     taraweehMaxRakats === t
@@ -1957,7 +2005,7 @@ export default function RamadanHub({
                   type="button"
                   onClick={() => {
                     setTasbihCount(0);
-                    localStorage.setItem('ramadan_tasbih_count', '0');
+                    setUserScopedItem('ramadan_tasbih_count', '0');
                   }}
                   className="min-h-[44px] px-3.5 py-2 rounded-xl border border-white/15 text-slate-300 hover:text-white text-xs font-bold cursor-pointer"
                 >
@@ -2071,7 +2119,7 @@ export default function RamadanHub({
                     onClick={() => {
                       const next = Math.max(1, familyMembersCount - 1);
                       setFamilyMembersCount(next);
-                      localStorage.setItem('ramadan_family_members', String(next));
+                      setUserScopedItem('ramadan_family_members', String(next));
                     }}
                     className="min-w-[40px] min-h-[40px] rounded-lg border border-white/15 flex items-center justify-center text-white cursor-pointer"
                   >
@@ -2083,7 +2131,7 @@ export default function RamadanHub({
                     onClick={() => {
                       const next = familyMembersCount + 1;
                       setFamilyMembersCount(next);
-                      localStorage.setItem('ramadan_family_members', String(next));
+                      setUserScopedItem('ramadan_family_members', String(next));
                     }}
                     className="min-w-[40px] min-h-[40px] rounded-lg bg-amber-400 text-slate-950 flex items-center justify-center cursor-pointer font-bold"
                   >
@@ -2101,7 +2149,7 @@ export default function RamadanHub({
                       key={rate}
                       onClick={() => {
                         setCostPerPerson(rate);
-                        localStorage.setItem('ramadan_fitr_rate', String(rate));
+                        setUserScopedItem('ramadan_fitr_rate', String(rate));
                       }}
                       className={`min-h-[38px] px-3 rounded-lg text-xs font-mono font-bold cursor-pointer ${
                         costPerPerson === rate
@@ -2309,7 +2357,7 @@ export default function RamadanHub({
                 toggle: () => {
                   const next = !ramadanAlarmsEnabled;
                   setRamadanAlarmsEnabled(next);
-                  localStorage.setItem('ramadan_alarms_enabled', String(next));
+                  setUserScopedItem('ramadan_alarms_enabled', String(next));
                   syncRamadanAlarmSchedule();
                 }
               },
@@ -2320,7 +2368,7 @@ export default function RamadanHub({
                 toggle: () => {
                   const next = !suhoorAlertEnabled;
                   setSuhoorAlertEnabled(next);
-                  localStorage.setItem('ramadan_suhoor_alert', String(next));
+                  setUserScopedItem('ramadan_suhoor_alert', String(next));
                   syncRamadanAlarmSchedule();
                 }
               },
@@ -2331,7 +2379,7 @@ export default function RamadanHub({
                 toggle: () => {
                   const next = !iftarDuaAlertEnabled;
                   setIftarDuaAlertEnabled(next);
-                  localStorage.setItem('ramadan_iftar_dua_alert', String(next));
+                  setUserScopedItem('ramadan_iftar_dua_alert', String(next));
                   syncRamadanAlarmSchedule();
                 }
               },
@@ -2342,7 +2390,7 @@ export default function RamadanHub({
                 toggle: () => {
                   const next = !taraweehAlertEnabled;
                   setTaraweehAlertEnabled(next);
-                  localStorage.setItem('ramadan_taraweeh_alert', String(next));
+                  setUserScopedItem('ramadan_taraweeh_alert', String(next));
                   syncRamadanAlarmSchedule();
                 }
               },
@@ -2353,7 +2401,7 @@ export default function RamadanHub({
                 toggle: () => {
                   const next = !selfCareAlertEnabled;
                   setSelfCareAlertEnabled(next);
-                  localStorage.setItem('ramadan_selfcare_alert', String(next));
+                  setUserScopedItem('ramadan_selfcare_alert', String(next));
                   syncRamadanAlarmSchedule();
                 }
               },
@@ -2370,7 +2418,7 @@ export default function RamadanHub({
                 toggle: () => {
                   const next = !chimeSoundEnabled;
                   setChimeSoundEnabled(next);
-                  localStorage.setItem('ramadan_chime_sound', String(next));
+                  setUserScopedItem('ramadan_chime_sound', String(next));
                 }
               }
             ].map((row, idx) => (
@@ -2403,7 +2451,7 @@ export default function RamadanHub({
                   key={mins}
                   onClick={() => {
                     setReminderIntervalMinutes(mins);
-                    localStorage.setItem('ramadan_reminder_interval', String(mins));
+                    setUserScopedItem('ramadan_reminder_interval', String(mins));
                   }}
                   className={`min-h-[40px] px-4 py-2 rounded-lg text-xs font-bold transition-colors cursor-pointer tabular-nums ${
                     reminderIntervalMinutes === mins

@@ -150,7 +150,7 @@ export default function FirdausCharityView({
   const [currency, setCurrency] = useState<DonationCurrency>('USD');
   const [amountInput, setAmountInput] = useState<string>('25');
   const [coinsInput, setCoinsInput] = useState<string>('500');
-  const [coinBalance, setCoinBalance] = useState<number>(() => getStoredCoins());
+  const [coinBalance, setCoinBalance] = useState<number>(() => getStoredCoins(currentUser));
   const [donorName, setDonorName] = useState<string>(() => currentUser?.displayName || '');
   const [donorEmail, setDonorEmail] = useState<string>(() => currentUser?.email || '');
   const [donorPhone, setDonorPhone] = useState<string>('');
@@ -162,11 +162,19 @@ export default function FirdausCharityView({
   const [receipt, setReceipt] = useState<{ donation: FirdausCharityDonation; checkoutUrl?: string } | null>(null);
 
   useEffect(() => {
+    setCoinBalance(getStoredCoins(currentUser));
+    setDonorName(currentUser?.displayName || '');
+    setDonorEmail(currentUser?.email || '');
+    setReceipt(null);
+    setFormError('');
+  }, [currentUser?.uid]);
+
+  useEffect(() => {
     const unsubCfg = firdausCharityService.subscribeConfig(setConfig);
     const unsubCamp = firdausCharityService.subscribeCampaigns(setCampaigns);
     const unsubDon = firdausCharityService.subscribeDonations(currentUser?.uid, false, setFirestoreDonations);
     const refreshExtras = () => {
-      setCoinBalance(getStoredCoins());
+      setCoinBalance(getStoredCoins(currentUser));
       setUpdates(firdausCharityService.getCachedUpdates());
     };
     void firdausCharityService.fetchPublicFromServer().then((snap) => {
@@ -178,11 +186,13 @@ export default function FirdausCharityView({
       setCanManagePortal(Boolean(localAdmin || status.canAccessDirectly));
     });
     window.addEventListener('sanctuary_firdaus_updated', refreshExtras);
+    window.addEventListener('sanctuary_coins_updated', refreshExtras);
     return () => {
       unsubCfg();
       unsubCamp();
       unsubDon();
       window.removeEventListener('sanctuary_firdaus_updated', refreshExtras);
+      window.removeEventListener('sanctuary_coins_updated', refreshExtras);
     };
   }, [currentUser]);
 
@@ -338,7 +348,7 @@ export default function FirdausCharityView({
           setFormError(res.message);
           return;
         }
-        setCoinBalance(getStoredCoins());
+        setCoinBalance(getStoredCoins(currentUser));
         addHasanat?.(100);
         setReceipt({ donation: res.donation });
         setNote('');

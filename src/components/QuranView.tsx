@@ -105,10 +105,10 @@ export default function QuranView({
   const handleVoiceTranscript = (rawTranscript: string) => {
     const text = rawTranscript.toLowerCase().trim();
     
-    // Check if user spoke Ibn Bashiir or reciter
-    if (text.includes('ibn bashiir') || text.includes('ibn bashir') || text.includes('bashiir') || text.includes('bashir')) {
+    // Check if user spoke Noreen Mohammad Siddiq
+    if (text.includes('noreen') || text.includes('norin') || text.includes('siddiq')) {
       handleReciterSelect(34);
-      setVoiceFeedback("🎙️ Voice detected: Switched active reciter to Sheikh Ibn Bashiir!");
+      setVoiceFeedback("Voice detected: Switched active reciter to Sheikh Noreen Mohammad Siddiq!");
       setTimeout(() => setVoiceFeedback(null), 4000);
       return;
     }
@@ -162,7 +162,7 @@ export default function QuranView({
         return;
       }
       try {
-        setVoiceFeedback("🎙️ Listening... Say 'Ibn Bashiir' or Surah name (e.g. 'Kahf', 'Yasin')");
+        setVoiceFeedback("Listening... Say 'Islam Sobhi', 'Noreen', or Surah name (e.g. 'Kahf', 'Yasin')");
         recognitionRef.current.start();
         setIsListening(true);
       } catch (err) {
@@ -353,7 +353,7 @@ export default function QuranView({
                     type="text"
                     value={reciterSearchTerm}
                     onChange={(e) => setReciterSearchTerm(e.target.value)}
-                    placeholder="Search reciters (e.g. Ibn Bashiir)..."
+                    placeholder="Search reciters (e.g. Islam Sobhi, Noreen)..."
                     className="w-full bg-transparent text-xs text-white placeholder:text-slate-500 outline-none"
                     autoFocus
                   />
@@ -376,8 +376,8 @@ export default function QuranView({
                           <p className={`text-xs font-bold truncate ${selectedReciter === r.id ? 'text-brand-depth' : 'text-slate-200'}`}>
                             {r.name} {r.id > 2 && !isPremium && <Crown size={12} className="inline ml-1 text-amber-500" />}
                           </p>
-                          {r.id === 34 && (
-                            <span className="px-1.5 py-0.5 rounded text-[8px] font-black bg-amber-400/20 text-amber-400 border border-amber-400/30 uppercase tracking-wider">New</span>
+                          {r.fullSurahServer && !r.everyAyahFolder && (
+                            <span className="px-1.5 py-0.5 rounded text-[8px] font-black bg-amber-400/20 text-amber-400 border border-amber-400/30 uppercase tracking-wider shrink-0">Full Surah</span>
                           )}
                         </div>
                         <p className={`text-[9px] uppercase font-bold tracking-tighter opacity-60 ${selectedReciter === r.id ? 'text-brand-depth/70' : 'text-slate-500'}`}>{r.sub}</p>
@@ -412,7 +412,7 @@ export default function QuranView({
                   type="text"
                   value={searchTerm}
                   onChange={(e) => setSearchTerm(e.target.value)}
-                  placeholder="Search Surah, Arabic (الكهف), # number (18), or speak 'Ibn Bashiir'..."
+                  placeholder="Search Surah, Arabic (الكهف), # number (18), or speak 'Islam Sobhi'..."
                   className="w-full bg-transparent border-b border-white/15 focus:border-amber-400 py-2.5 pl-9 pr-28 text-xs sm:text-sm text-white placeholder:text-slate-400 outline-none transition-colors"
                 />
                 <div className="absolute inset-y-0 right-1.5 flex items-center gap-1.5">
@@ -429,7 +429,7 @@ export default function QuranView({
                   <button
                     onClick={toggleVoiceSearch}
                     type="button"
-                    title={isListening ? 'Listening... click to stop' : "Voice Search: Speak Surah name or reciter (e.g. 'Ibn Bashiir', 'Al-Kahf')"}
+                    title={isListening ? 'Listening... click to stop' : "Voice Search: Speak Surah name or reciter (e.g. 'Islam Sobhi', 'Al-Kahf')"}
                     className={`px-2.5 py-1.5 rounded-lg transition-colors cursor-pointer flex items-center gap-1.5 text-xs font-semibold ${
                       isListening
                         ? 'bg-red-500 text-white'

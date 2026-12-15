@@ -207,6 +207,8 @@ class SanctuaryDatabase {
         CREATE INDEX IF NOT EXISTS idx_users_hasanat_desc ON users (hasanat DESC);
         CREATE INDEX IF NOT EXISTS idx_users_created_at ON users (created_at DESC);
         CREATE INDEX IF NOT EXISTS idx_users_display_name ON users (display_name);
+        ALTER TABLE users DROP CONSTRAINT IF EXISTS users_email_key;
+        CREATE INDEX IF NOT EXISTS idx_users_email ON users (email);
 
         CREATE TABLE IF NOT EXISTS user_sessions (
           token TEXT PRIMARY KEY,
@@ -655,23 +657,28 @@ class SanctuaryDatabase {
     }
 
     const cleanEmail = (params.email || `${params.uid}@sanctuary.local`).trim().toLowerCase();
-    const existingByEmail = await this.getUserByEmail(cleanEmail);
-    if (existingByEmail) {
-      await this.execute(
-        'UPDATE users SET last_seen = $1 WHERE uid = $2',
-        'UPDATE users SET last_seen = ? WHERE uid = ?',
-        [now, existingByEmail.uid]
-      );
-      return existingByEmail;
+    try {
+      return await this.createUser({
+        uid: params.uid,
+        email: cleanEmail,
+        displayName: params.displayName,
+        photoURL: params.photoURL,
+        role: params.role || 'user',
+      });
+    } catch (err: any) {
+      const msg = String(err?.message || '').toLowerCase();
+      if (msg.includes('unique') || msg.includes('constraint')) {
+        // Legacy SQLite table may still enforce UNIQUE(email); keep distinct UIDs strictly isolated.
+        return this.createUser({
+          uid: params.uid,
+          email: `${params.uid}+${cleanEmail}`,
+          displayName: params.displayName,
+          photoURL: params.photoURL,
+          role: params.role || 'user',
+        });
+      }
+      throw err;
     }
-
-    return this.createUser({
-      uid: params.uid,
-      email: cleanEmail,
-      displayName: params.displayName,
-      photoURL: params.photoURL,
-      role: params.role || 'user',
-    });
   }
 
   async syncUserByUid(

@@ -201,15 +201,29 @@ export default function ChatView({
     window.dispatchEvent(new CustomEvent('sanctuary_chat_keyboard', { detail: { open } }));
   };
 
+  const requestedRoomIdRef = useRef<string | null>(
+    new URLSearchParams(location.search).get('room') ||
+      (location.state as { roomId?: string } | null)?.roomId ||
+      null
+  );
+
   useEffect(() => {
     const tabParam = new URLSearchParams(location.search).get('tab');
-    const stateTab = (location.state as { chatTab?: string } | null)?.chatTab;
-    const requested = tabParam || stateTab;
+    const roomParam = new URLSearchParams(location.search).get('room');
+    const stateObj = location.state as { chatTab?: string; roomId?: string } | null;
+    const requested = tabParam || stateObj?.chatTab;
+    const requestedRoomId = roomParam || stateObj?.roomId;
+
     if (requested === 'requests' || requested === 'ummah' || requested === 'messages') {
       setActiveTab(requested);
       if (requested === 'requests' || requested === 'ummah') {
         setMobileViewState('list');
       }
+    }
+
+    if (requestedRoomId) {
+      requestedRoomIdRef.current = requestedRoomId;
+      setActiveTab('messages');
     }
   }, [location.search, location.state]);
 
@@ -468,6 +482,17 @@ export default function ChatView({
     activeRoomRef.current = room;
     setActiveRoom(room);
   };
+
+  useEffect(() => {
+    const pendingRoomId = requestedRoomIdRef.current;
+    if (!pendingRoomId) return;
+    const matched = rooms.find((r) => r.id === pendingRoomId);
+    if (matched) {
+      selectActiveRoom(matched);
+      setMobileViewState('chat');
+      requestedRoomIdRef.current = null;
+    }
+  }, [rooms, location.search, location.state]);
 
   useEffect(() => {
     activeRoomRef.current = activeRoom;
@@ -1195,7 +1220,15 @@ export default function ChatView({
 
       setRooms(finalRooms);
 
-      if (!activeRoomRef.current && finalRooms.length > 0) {
+      const requestedRoomId = requestedRoomIdRef.current;
+      if (requestedRoomId) {
+        const requestedMatch = finalRooms.find(r => r.id === requestedRoomId);
+        if (requestedMatch) {
+          selectActiveRoom(requestedMatch);
+          setMobileViewState('chat');
+          requestedRoomIdRef.current = null;
+        }
+      } else if (!activeRoomRef.current && finalRooms.length > 0) {
         selectActiveRoom(finalRooms[0]);
       } else if (activeRoomRef.current) {
         const currentActiveId = activeRoomRef.current.id;
@@ -1306,12 +1339,8 @@ export default function ChatView({
       return;
     }
 
-    // Live real-time Firestore room messages (including global Firdaus Charity & 1-on-1 chats)
-    const msgsQuery = query(
-      collection(db, `rooms/${activeRoom.id}/messages`),
-      orderBy('timestamp', 'asc'),
-      limit(200)
-    );
+    let cancelled = false;
+    let unsubscribe: (() => void) | null = null;
 
     const scrollIfAppropriate = () => {
       setTimeout(() => {
@@ -1325,34 +1354,72 @@ export default function ChatView({
       }, 60);
     };
 
-    const unsubscribe = onSnapshot(msgsQuery, (snapshot) => {
-      if (snapshot.empty && (activeRoom.id === 'group_firdaws_charity' || activeRoom.isPartner)) {
-        const welcomeStarter: Message = {
-          id: 'starter_firdaus_official',
-          senderId: 'partner_firdaus',
-          senderName: 'Firdaus Charity Organisation',
-          text: '🌟 Assalamu Alaikum wa Rahmatullahi wa Barakatuh!\n\nWelcome to the official Firdaus Charity Organisation global group hub.\n\n"Empowering Lives, Shaping Futures"\n\nIn partnership with Muslim Habibi and student founders Kizza Hamza & Lubowa Sudais, this is our global community space for humanitarian relief updates, water well projects, orphan sponsorship, and community du’as. All members are welcome to share messages and support each other!',
-          timestamp: new Date().toISOString(),
-          isBusiness: false
-        };
-        setMessages([welcomeStarter]);
-      } else {
-        const fetched: Message[] = snapshot.docs.map(d => ({
-          id: d.id,
-          ...d.data()
-        })) as Message[];
-
-        // Filter out messages older than 48 hours for non-business chats
-        const filtered = fetched.filter(m => !isMessageExpired(m, activeRoom));
-        setMessages(filtered);
+    const ensureParentRoomForStarter = async () => {
+      if (!isStarterSharedGroup(activeRoom)) return;
+      try {
+        const roomRef = doc(db, 'rooms', activeRoom.id);
+        const roomSnap = await getDoc(roomRef);
+        if (!roomSnap.exists() && auth.currentUser) {
+          const safeType = activeRoom.id === 'group_firdaws_charity' ? 'group' : (activeRoom.type || 'group');
+          await setDoc(roomRef, {
+            id: activeRoom.id,
+            name: (activeRoom.name || 'Sanctuary Circle').slice(0, 160),
+            type: safeType,
+            isBusiness: Boolean(activeRoom.isBusiness || safeType === 'business' || activeRoom.id === 'group_firdaws_charity'),
+            ...(activeRoom.id === 'group_firdaws_charity' ? { isPartner: true, verified: true } : {}),
+            lastMessage: (activeRoom.lastMessage || 'Welcome to the circle').slice(0, 500),
+            updatedAt: serverTimestamp(),
+          }, { merge: true });
+        }
+      } catch (err) {
+        console.warn("Could not ensure starter room doc in Firestore:", err);
       }
+    };
 
-      scrollIfAppropriate();
-    }, (err) => {
-      console.warn("Firestore messages fetch error:", err);
+    const attachMessagesListener = () => {
+      if (cancelled) return;
+      const msgsQuery = query(
+        collection(db, `rooms/${activeRoom.id}/messages`),
+        orderBy('timestamp', 'asc'),
+        limit(200)
+      );
+
+      unsubscribe = onSnapshot(msgsQuery, (snapshot) => {
+        if (snapshot.empty && (activeRoom.id === 'group_firdaws_charity' || activeRoom.isPartner)) {
+          const welcomeStarter: Message = {
+            id: 'starter_firdaus_official',
+            senderId: 'partner_firdaus',
+            senderName: 'Firdaus Charity Organisation',
+            text: '🌟 Assalamu Alaikum wa Rahmatullahi wa Barakatuh!\n\nWelcome to the official Firdaus Charity Organisation global group hub.\n\n"Empowering Lives, Shaping Futures"\n\nIn partnership with Muslim Habibi and student founders Kizza Hamza & Lubowa Sudais, this is our global community space for humanitarian relief updates, water well projects, orphan sponsorship, and community du’as. All members are welcome to share messages and support each other!',
+            timestamp: new Date().toISOString(),
+            isBusiness: false
+          };
+          setMessages([welcomeStarter]);
+        } else {
+          const fetched: Message[] = snapshot.docs.map(d => ({
+            id: d.id,
+            ...d.data()
+          })) as Message[];
+
+          // Filter out messages older than 48 hours for non-business chats
+          const filtered = fetched.filter(m => !isMessageExpired(m, activeRoom));
+          setMessages(filtered);
+        }
+
+        scrollIfAppropriate();
+      }, (err) => {
+        console.warn("Firestore messages fetch error:", err);
+      });
+    };
+
+    void ensureParentRoomForStarter().then(() => {
+      attachMessagesListener();
     });
 
-    return () => unsubscribe();
+    return () => {
+      cancelled = true;
+      if (unsubscribe) unsubscribe();
+    };
   }, [activeRoom?.id, activeRoom?.isBusiness, activeRoom?.type, myUser?.uid]);
 
   // Send text, image, or audio message
@@ -1436,7 +1503,12 @@ export default function ChatView({
     setReplyingTo(null);
     setShowAttachmentMenu(false);
 
-    const isGuestOrLocal = !myUser?.uid || activeRoom.id.startsWith('seeker_');
+    const isGuestOrLocal =
+      !myUser?.uid ||
+      myUser.uid.startsWith('local_') ||
+      myUser.uid.startsWith('rest_') ||
+      !auth.currentUser ||
+      activeRoom.id.startsWith('seeker_');
 
     if (isGuestOrLocal) {
       const msgsKey = `sanctuary_msgs_${activeRoom.id}`;
@@ -1451,7 +1523,7 @@ export default function ChatView({
       const prevRooms = prevRoomsRaw ? JSON.parse(prevRoomsRaw) : [];
       const existingIndex = prevRooms.findIndex((r: any) => r.id === activeRoom.id);
 
-      const previewText = audioToSend ? '🎙️ Voice Note' : (imageToSend ? '📷 Photo' : textToSend);
+      const previewText = (audioToSend ? '🎙️ Voice Note' : (imageToSend ? '📷 Photo' : textToSend)).slice(0, 500);
       const updatedRoom = {
         ...activeRoom,
         lastMessage: previewText,
@@ -1495,20 +1567,41 @@ export default function ChatView({
     }
 
     // Real-time Firestore send (with immediate optimistic render & scroll)
+    const activeAuthUid = auth.currentUser.uid;
     shouldScrollToBottomRef.current = true;
-    setMessages(prev => [...prev, msgData]);
+    setMessages(prev => [...prev, { ...msgData, senderId: activeAuthUid }]);
     setTimeout(() => {
       if (scrollRef.current) scrollRef.current.scrollTop = scrollRef.current.scrollHeight;
     }, 30);
 
     try {
+      const previewText = (audioToSend ? '🎙️ Voice Note' : (imageToSend ? '📷 Photo' : textToSend)).slice(0, 500);
+      const safeType = activeRoom.id === 'group_firdaws_charity' ? 'group' : (activeRoom.type || 'group');
+      const roomRef = doc(db, 'rooms', activeRoom.id);
+
+      // Ensure parent room document exists in Firestore BEFORE writing to /rooms/{roomId}/messages
+      // (Firestore rules require exists(/rooms/{roomId}) on message create)
+      const roomSnap = await getDoc(roomRef).catch(() => null);
+      if (!roomSnap || !roomSnap.exists()) {
+        await setDoc(roomRef, {
+          id: activeRoom.id,
+          name: (activeRoom.name || 'Sanctuary Room').slice(0, 160),
+          type: safeType,
+          isBusiness: Boolean(activeRoom.isBusiness || safeType === 'business' || activeRoom.id === 'group_firdaws_charity'),
+          ...(activeRoom.id === 'group_firdaws_charity' ? { isPartner: true, verified: true } : {}),
+          lastMessage: previewText,
+          lastSenderId: activeAuthUid,
+          updatedAt: serverTimestamp()
+        }, { merge: true });
+      }
+
       const payload: any = {
-        senderId: msgData.senderId,
-        senderName: msgData.senderName,
-        senderPhoto: msgData.senderPhoto,
-        text: msgData.text,
+        senderId: activeAuthUid,
+        senderName: String(msgData.senderName || 'Anonymous Seeker').slice(0, 120),
+        senderPhoto: String(msgData.senderPhoto || '').slice(0, 290000),
+        text: String(msgData.text || '').slice(0, 4000),
         timestamp: serverTimestamp(),
-        isBusiness: msgData.isBusiness || false
+        isBusiness: Boolean(msgData.isBusiness)
       };
       if (msgData.imageUrl) payload.imageUrl = msgData.imageUrl;
       if (msgData.audioUrl) {
@@ -1520,23 +1613,23 @@ export default function ChatView({
       await addDoc(collection(db, `rooms/${activeRoom.id}/messages`), payload);
       if (addHasanat) addHasanat(1);
 
-      const previewText = audioToSend ? '🎙️ Voice Note' : (imageToSend ? '📷 Photo' : textToSend);
-      await setDoc(doc(db, 'rooms', activeRoom.id), {
-        id: activeRoom.id,
-        name: activeRoom.name || 'Sanctuary Room',
-        type: activeRoom.type || 'group',
-        lastMessage: previewText,
-        lastSenderId: myUser.uid,
-        updatedAt: serverTimestamp()
-      }, { merge: true });
+      if (roomSnap && roomSnap.exists()) {
+        await setDoc(roomRef, {
+          name: (activeRoom.name || 'Sanctuary Room').slice(0, 160),
+          type: safeType,
+          lastMessage: previewText,
+          lastSenderId: activeAuthUid,
+          updatedAt: serverTimestamp()
+        }, { merge: true }).catch(() => {});
+      }
 
       const recipientIds = Array.isArray((activeRoom as any).participants)
-        ? (activeRoom as any).participants.filter((pid: any) => typeof pid === 'string' && pid && pid !== myUser.uid)
+        ? (activeRoom as any).participants.filter((pid: any) => typeof pid === 'string' && pid && pid !== activeAuthUid)
         : [];
       if (recipientIds.length > 0 && recipientIds.length <= 100) {
         void notificationService.dispatchChatMessageNotification({
           recipientIds,
-          senderId: myUser.uid,
+          senderId: activeAuthUid,
           senderName: msgData.senderName || myUser.displayName || 'Sanctuary Member',
           text: previewText,
           roomId: activeRoom.id,
@@ -1544,8 +1637,22 @@ export default function ChatView({
           isGroup: activeRoom.type !== 'private',
         });
       }
-    } catch (err) {
-      console.warn("Firestore message write fallback:", err);
+    } catch (err: any) {
+      setMessages(prev => prev.filter(m => m.id !== msgData.id));
+      if (customPayload?.text === undefined && textToSend) {
+        setNewMessage(textToSend);
+      }
+      const errMsg = String(err?.message || '').toLowerCase();
+      if (errMsg.includes('permission') || err?.code === 'permission-denied') {
+        showChatNotice('Could not send message: please make sure you are signed in and have permission to post.', 'error');
+      } else {
+        showChatNotice('Failed to send message. Please check your connection and try again.', 'error');
+      }
+      try {
+        handleFirestoreError(err, OperationType.CREATE, `rooms/${activeRoom.id}/messages`);
+      } catch {
+        // Structured FirestoreErrorInfo logged to console for diagnostics
+      }
     }
   };
 
@@ -1758,12 +1865,13 @@ export default function ChatView({
   const handleForwardMessage = async (targetRoomId: string, msgToForward: Message) => {
     if (!myUser) return;
     
+    const authUid = auth.currentUser?.uid || myUser.uid;
     const forwardPayload: any = {
-      text: msgToForward.text || '',
-      senderId: myUser.uid,
-      senderName: myUser.displayName || 'Believer',
-      senderPhoto: myUser.photoURL || null,
-      forwardedFrom: msgToForward.senderName || 'Believer',
+      text: String(msgToForward.text || '').slice(0, 4000),
+      senderId: authUid,
+      senderName: String(myUser.displayName || 'Believer').slice(0, 120),
+      senderPhoto: String(myUser.photoURL || '').slice(0, 290000),
+      forwardedFrom: String(msgToForward.senderName || 'Believer').slice(0, 120),
       timestamp: serverTimestamp(),
       reactions: {}
     };
@@ -1775,13 +1883,29 @@ export default function ChatView({
     }
 
     // Save to Firestore if connected
-    if (myUser?.uid && !targetRoomId.startsWith('group_')) {
+    if (auth.currentUser && !targetRoomId.startsWith('seeker_')) {
       try {
+        const targetRoomRef = doc(db, 'rooms', targetRoomId);
+        const targetRoomSnap = await getDoc(targetRoomRef).catch(() => null);
+        if (!targetRoomSnap || !targetRoomSnap.exists()) {
+          const targetRoomObj = rooms.find(r => r.id === targetRoomId);
+          const safeTargetType = targetRoomId === 'group_firdaws_charity' ? 'group' : (targetRoomObj?.type || 'group');
+          await setDoc(targetRoomRef, {
+            id: targetRoomId,
+            name: (targetRoomObj?.name || 'Sanctuary Room').slice(0, 160),
+            type: safeTargetType,
+            ...(targetRoomId === 'group_firdaws_charity' ? { isPartner: true, verified: true, isBusiness: true } : {}),
+            lastMessage: `Forwarded: ${(msgToForward.text || 'Media').slice(0, 30)}`,
+            lastSenderId: authUid,
+            updatedAt: serverTimestamp(),
+          }, { merge: true });
+        }
         await addDoc(collection(db, `rooms/${targetRoomId}/messages`), forwardPayload);
-        await updateDoc(doc(db, 'rooms', targetRoomId), {
+        await updateDoc(targetRoomRef, {
           lastMessage: `Forwarded: ${(msgToForward.text || 'Media').slice(0, 30)}`,
+          lastSenderId: authUid,
           updatedAt: serverTimestamp()
-        });
+        }).catch(() => {});
       } catch (err) {
         console.warn("Firestore forward fallback:", err);
       }

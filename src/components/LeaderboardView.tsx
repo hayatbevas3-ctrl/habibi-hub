@@ -65,17 +65,31 @@ export default function LeaderboardView({
   const [isLoading, setIsLoading] = useState(true);
   const [activeTab, setActiveTab] = useState<'all' | 'kings'>('all');
   const [isCoinShopOpen, setIsCoinShopOpen] = useState(false);
-  const [userCoins, setUserCoins] = useState<number>(getStoredCoins());
+  const [userCoins, setUserCoins] = useState<number>(() => getStoredCoins(currentUser));
+
+  useEffect(() => {
+    setUserCoins(getStoredCoins(currentUser));
+  }, [currentUser?.uid]);
 
   useEffect(() => {
     const handleSync = (e: any) => {
+      if (e.detail?.uid && currentUser?.uid && e.detail.uid !== currentUser.uid) return;
       if (e.detail?.coins !== undefined) {
         setUserCoins(e.detail.coins);
+      } else {
+        setUserCoins(getStoredCoins(currentUser));
       }
     };
+    const handleAccountSwitch = (e: any) => {
+      setUserCoins(getStoredCoins(e?.detail?.uid));
+    };
     window.addEventListener('sanctuary_coins_updated', handleSync);
-    return () => window.removeEventListener('sanctuary_coins_updated', handleSync);
-  }, []);
+    window.addEventListener('sanctuary_account_switched', handleAccountSwitch);
+    return () => {
+      window.removeEventListener('sanctuary_coins_updated', handleSync);
+      window.removeEventListener('sanctuary_account_switched', handleAccountSwitch);
+    };
+  }, [currentUser?.uid]);
   
   // Find current user's rank in the fetched list
   const currentUserRank = users.findIndex(u => u.uid === currentUser?.uid) + 1;
@@ -176,7 +190,7 @@ export default function LeaderboardView({
         currentHasanat={currentHasanat}
         onHasanatDeducted={onHasanatDeducted}
         onCoinsPurchased={() => {
-          setUserCoins(getStoredCoins());
+          setUserCoins(getStoredCoins(currentUser));
         }}
       />
 

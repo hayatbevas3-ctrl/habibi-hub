@@ -28,6 +28,11 @@ import {
 import { NativeAudioBridge } from './nativeAudioService.ts';
 import { apiFetch, getApiBaseUrl } from '../lib/api.ts';
 import { GLOBAL_ADHAN_LIST } from '../constants.ts';
+import {
+  getUserScopedItem,
+  resolveStorageUid,
+  setUserScopedItem,
+} from '../lib/userStorage.ts';
 
 export interface AppNotification {
   id: string;
@@ -84,8 +89,12 @@ class NotificationService {
   private pushSubscriptionPromise: Promise<PushSubscription | null> | null = null;
   private lastSyncedPushUserId: string | undefined = undefined;
   private lastResyncMs = 0;
+  private activeNotifUid: string = '';
+  private watchdogTimer: any = null;
+  private lastWatchdogDay: string = '';
 
   private constructor() {
+    this.activeNotifUid = resolveStorageUid(auth.currentUser?.uid);
     this.loadFromStorage();
     this.setupCapacitorListeners();
     this.initChannels();
@@ -95,7 +104,46 @@ class NotificationService {
     this.initGlobalBroadcastStream();
     this.setupWakeCatchupListeners();
     if (typeof window !== 'undefined') {
-      setTimeout(() => void this.checkMissedKhatamVideos(), 1800);
+      this.lastWatchdogDay = new Date().toDateString();
+      window.addEventListener('sanctuary_account_switched', (ev: any) => {
+        const nextUid = typeof ev?.detail?.uid === 'string' ? ev.detail.uid : '';
+        this.reloadForUser(nextUid);
+      });
+      setTimeout(() => {
+        void this.checkMissedKhatamVideos();
+        void this.checkMissedOrDueNotifications();
+        void this.resyncNativeSchedules();
+      }, 1800);
+      // 3-minute daily background watchdog: catches due Prayer/Athan/Adhkar/Tahajjud/WhiteDays/Khatam/NoorTalk alerts & rolls 7-day schedules forward at midnight
+      this.watchdogTimer = setInterval(() => {
+        const todayStr = new Date().toDateString();
+        void this.checkMissedOrDueNotifications();
+        if (todayStr !== this.lastWatchdogDay) {
+          this.lastWatchdogDay = todayStr;
+          void this.resyncNativeSchedules();
+        }
+      }, 3 * 60 * 1000);
+    }
+  }
+
+  public reloadForUser(uid?: string | null) {
+    const nextUid = resolveStorageUid(uid || auth.currentUser?.uid);
+    if (nextUid === this.activeNotifUid) return;
+
+    this.activeNotifUid = nextUid;
+    this.lastSyncedPushUserId = undefined;
+    this.currentUserWatcherId = null;
+    this.lastAndroidPushSync = null;
+    if (this.userNotificationUnsubscribe) {
+      try {
+        this.userNotificationUnsubscribe();
+      } catch {}
+      this.userNotificationUnsubscribe = null;
+    }
+
+    this.loadFromStorage();
+    if (typeof window !== 'undefined') {
+      window.dispatchEvent(new CustomEvent('notification_updated'));
     }
   }
 
@@ -538,7 +586,8 @@ class NotificationService {
     if (!videoId) return true;
     try {
       const STORAGE_KEY = 'sanctuary_notified_khatam_videos';
-      const raw = localStorage.getItem(STORAGE_KEY);
+      const scopedUid = this.activeNotifUid || auth.currentUser?.uid;
+      const raw = getUserScopedItem(STORAGE_KEY, scopedUid);
       const map: Record<string, number> = raw ? JSON.parse(raw) : {};
       const now = Date.now();
       const lastForVideo = Number(map[`vid:${videoId}`] || 0);
@@ -555,7 +604,7 @@ class NotificationService {
       const entries = Object.entries(map)
         .sort((a, b) => Number(b[1]) - Number(a[1]))
         .slice(0, 140);
-      localStorage.setItem(STORAGE_KEY, JSON.stringify(Object.fromEntries(entries)));
+      setUserScopedItem(STORAGE_KEY, JSON.stringify(Object.fromEntries(entries)), scopedUid);
       return true;
     } catch {
       return true;
@@ -654,7 +703,8 @@ class NotificationService {
       const list = await res.json();
       if (!Array.isArray(list) || list.length === 0) return;
 
-      const baselineReady = localStorage.getItem('sanctuary_khatam_baseline_ready') === '1';
+      const scopedUid = this.activeNotifUid || auth.currentUser?.uid;
+      const baselineReady = getUserScopedItem('sanctuary_khatam_baseline_ready', scopedUid) === '1';
       const RECENT_WINDOW_MS = baselineReady ? 72 * 60 * 60 * 1000 : 12 * 60 * 60 * 1000;
       const customBroadcasts = list
         .filter((v: any) => v && v.id && !String(v.id).startsWith('default_') && v.isBroadcast !== false)
@@ -675,12 +725,12 @@ class NotificationService {
         if (!isRecent || notifiedCount >= maxNotify) {
           // Mark older/excess videos as seen so they don't alert unexpectedly later
           try {
-            const raw = localStorage.getItem('sanctuary_notified_khatam_videos');
+            const raw = getUserScopedItem('sanctuary_notified_khatam_videos', scopedUid);
             const map: Record<string, number> = raw ? JSON.parse(raw) : {};
             if (!map[`key:${broadcastKey}`]) {
               map[`key:${broadcastKey}`] = now;
               map[`vid:${v.id}`] = map[`vid:${v.id}`] || now;
-              localStorage.setItem('sanctuary_notified_khatam_videos', JSON.stringify(map));
+              setUserScopedItem('sanctuary_notified_khatam_videos', JSON.stringify(map), scopedUid);
             }
           } catch {}
           continue;
@@ -703,7 +753,7 @@ class NotificationService {
       }
 
       if (!baselineReady) {
-        localStorage.setItem('sanctuary_khatam_baseline_ready', '1');
+        setUserScopedItem('sanctuary_khatam_baseline_ready', '1', scopedUid);
       }
     } catch {}
   }
@@ -728,7 +778,7 @@ class NotificationService {
           const PROCESSED_KEY = 'sanctuary_notified_announcements';
           const getProcessed = (): Set<string> => {
             try {
-              const raw = localStorage.getItem(PROCESSED_KEY);
+              const raw = getUserScopedItem(PROCESSED_KEY, this.activeNotifUid || auth.currentUser?.uid);
               return raw ? new Set(JSON.parse(raw)) : new Set();
             } catch (e) {
               return new Set();
@@ -739,7 +789,7 @@ class NotificationService {
               const current = getProcessed();
               current.add(id);
               const arr = Array.from(current).slice(-100);
-              localStorage.setItem(PROCESSED_KEY, JSON.stringify(arr));
+              setUserScopedItem(PROCESSED_KEY, JSON.stringify(arr), this.activeNotifUid || auth.currentUser?.uid);
             } catch (e) {}
           };
 
@@ -1046,16 +1096,21 @@ class NotificationService {
     try {
       const stored = this.getStoredPrayerTimes();
       const hasPrayerTimes = stored && Object.keys(stored).length > 0;
+      const effectivePrayerTimes = hasPrayerTimes
+        ? stored
+        : {
+            Fajr: '05:15',
+            Dhuhr: '12:30',
+            Asr: '15:45',
+            Maghrib: '18:30',
+            Isha: '19:45',
+          };
       const ramadanActive = getRamadanStatus().isRamadanActive;
 
-      if (hasPrayerTimes) {
-        await Promise.allSettled([
-          this.schedulePrayerNotifications(stored),
-          this.scheduleRamadanNotifications(stored, ramadanActive),
-        ]);
-      }
       await Promise.allSettled([
-        this.scheduleTahajjudNotifications(stored || {}),
+        this.schedulePrayerNotifications(effectivePrayerTimes, !hasPrayerTimes),
+        this.scheduleRamadanNotifications(effectivePrayerTimes, ramadanActive),
+        this.scheduleTahajjudNotifications(effectivePrayerTimes),
         this.scheduleDailyAdhkarAndDuaReminders(),
         this.scheduleWhiteDaysNotifications(),
         this.scheduleSpecialIslamicDaysNotifications(),
@@ -1940,7 +1995,11 @@ class NotificationService {
     isLifetime?: boolean;
   }) {
     try {
-      localStorage.setItem('sanctuary_premium_status', JSON.stringify(status));
+      setUserScopedItem(
+        'sanctuary_premium_status',
+        JSON.stringify(status),
+        this.activeNotifUid || auth.currentUser?.uid
+      );
     } catch {}
     await this.schedulePremiumPaymentNotifications(status);
   }
@@ -2063,7 +2122,10 @@ class NotificationService {
     let status = overrideStatus;
     if (!status) {
       try {
-        const raw = localStorage.getItem('sanctuary_premium_status');
+        const raw = getUserScopedItem(
+          'sanctuary_premium_status',
+          this.activeNotifUid || auth.currentUser?.uid
+        );
         status = raw ? JSON.parse(raw) : {};
       } catch {
         status = {};
@@ -2217,7 +2279,10 @@ class NotificationService {
     let followersCount = 0;
     let followingCount = 0;
     try {
-      const raw = localStorage.getItem('sanctuary_follow_summary');
+      const raw = getUserScopedItem(
+        'sanctuary_follow_summary',
+        this.activeNotifUid || auth.currentUser?.uid
+      );
       if (raw) {
         const parsed = JSON.parse(raw);
         followersCount = Number(parsed?.followersCount || 0);
@@ -2304,10 +2369,11 @@ class NotificationService {
 
   async triggerRamadanWelcomeIfDue(status: RamadanStatus, immediatePreviewNotice = false) {
     try {
+      const scopedUid = this.activeNotifUid || auth.currentUser?.uid;
       if (status.isActualRamadan) {
         const key = `sanctuary_ramadan_welcome_${status.currentHijriYear}`;
-        if (!localStorage.getItem(key)) {
-          localStorage.setItem(key, 'shown');
+        if (!getUserScopedItem(key, scopedUid)) {
+          setUserScopedItem(key, 'shown', scopedUid);
           await this.notify(
             `🌙 Ramadan Mubarak ${status.currentHijriYear} AH`,
             `Day ${status.ramadanDay} of 30 · Whole-app Ramadan Mode is active from your Sanctuary Clock to Suhoor, Iftar, Self-Care, and Night reminders.`,
@@ -2324,8 +2390,8 @@ class NotificationService {
         );
       } else if (status.isEidAlFitr) {
         const key = `sanctuary_eid_fitr_welcome_${status.currentHijriYear}`;
-        if (!localStorage.getItem(key)) {
-          localStorage.setItem(key, 'shown');
+        if (!getUserScopedItem(key, scopedUid)) {
+          setUserScopedItem(key, 'shown', scopedUid);
           await this.notify(
             '✨ Eid al-Fitr Mubarak · Taqabbal Allahu Minna Wa Minkum',
             'May Allah accept your fasting, prayers, and charity. Don\'t forget Zakat al-Fitr before Eid prayer and the 6 Sunnah fasts of Shawwal.',
@@ -2557,10 +2623,62 @@ class NotificationService {
       return;
     }
 
+    const morningPool = [
+      { title: '🌅 Morning Adhkar & Protection Duas', body: 'Begin your morning with the remembrance of Allah. Recite Ayat al-Kursi & the 3 Quls for full protection.' },
+      { title: '☀️ Morning Armor: Bismillahilladhi La Yadurru', body: 'Recite 3x: In the Name of Allah with whose Name nothing on earth or heaven can harm, and step forward in peace.' },
+      { title: '🤲 Sayyidul Istighfar Before Work', body: 'Greet your morning with the Master Supplication of Forgiveness and entrust today’s provision to Allah.' },
+      { title: '✨ Light on the Tongue: SubhanAllahi wa Bihamdihi', body: 'Take 60 peaceful seconds for 33 Tasbih & morning gratitude — “If you are grateful, I will surely increase you.”' },
+      { title: '📖 Morning Quran & Ayah al-Kursi', body: 'Keep your connection to the Book of Allah alive early today; even five verses illuminate the entire day.' },
+      { title: '🌿 Salawat & Blessings Upon the Prophet ﷺ', body: 'Send abundant peace and blessings upon Prophet Muhammad ﷺ and open your morning with mercy and calm.' },
+      { title: '💛 Gratitude & Intention Check', body: 'Renew your intention for Allah alone in every task, smile kindly, and speak only goodness today.' }
+    ];
+
+    const duhaPool = [
+      { title: '🌤️ Sunnah Reminder: Two Rak’ahs of Duha', body: 'Two quiet Rak’ahs of Salat ad-Duha fulfill the charity due upon every joint of your body this morning.' },
+      { title: '💧 100x Istighfar Refreshment', body: 'Pause mid-morning for Astaghfirullah al-Azim — seeking forgiveness opens unforeseen doors of relief and barakah.' },
+      { title: '🕌 Friday Light: Surah Al-Kahf & Salawat', body: 'Illuminate your week from Friday to Friday with Surah Al-Kahf and abundant Salawat upon the Prophet ﷺ.' },
+      { title: '📞 Check On Your Parents & Loved Ones', body: 'A brief warm message, call, or heartfelt Dua for your mother and father is one of the closest gates to Paradise.' },
+      { title: '🤝 Effortless Daily Sadaqah', body: 'Give a quiet kindness today — a warm smile, patience in traffic, or secret charity that never diminishes wealth.' },
+      { title: '💎 Guarding the Tongue & Heart', body: 'Recall the Prophetic counsel: speak goodness or choose serene silence so your scale grows heavy with peace.' },
+      { title: '🤍 Secret Dua for a Fellow Believer', body: 'Make a sincere Dua for someone in secret today — an appointed angel replies: “Ameen, and for you the same.”' }
+    ];
+
+    const afternoonPool = [
+      { title: '🕰️ Afternoon Dhikr & Asr Preparation', body: '“Whoever guards Fajr and Asr enters Paradise.” Slow down gently and recite SubhanAllahi wa bihamdihi.' },
+      { title: '📖 Evening Khatam & Dhikr Warm-Up', body: 'Check your daily Quran reading goal and remember Allah quietly amidst the afternoon rush.' },
+      { title: '🤲 Dua of Prophet Yunus in Hardship', body: 'La ilaha illa Anta subhanaka inni kuntu minaz-zalimin — Allah answers the sincere heart that turns to Him.' },
+      { title: '🌿 Shield Against Anxiety & Burden', body: 'Seek refuge in Allah from worry, grief, and weakness, and ask Him for ease and steady strength.' },
+      { title: '🕊️ Pre-Maghrib Friday Hour of Response', body: 'Use the calm final hour before sunset to pour your heartfelt Duas before your Lord without haste.' },
+      { title: '✨ Ayah al-Kursi After Obligatory Prayer', body: 'Never rush off after Fard Salah without Ayah al-Kursi — nothing stands between you and Paradise except death.' },
+      { title: '📿 Mid-Afternoon Tasbih Check-In', body: 'Two minutes of La hawla wa la quwwata illa billah restores clarity, energy, and reliance upon Allah.' }
+    ];
+
+    const eveningPool = [
+      { title: '🌇 Evening Adhkar & Prophetic Duas', body: 'The sun is setting. Safeguard your soul and family with the evening remembrance and forgiveness prayers.' },
+      { title: '🏠 Enter Home With Bismillah & Salam', body: 'Greet your household with As-Salamu Alaykum and mention Allah at your threshold so serenity fills the home.' },
+      { title: '🛡️ Evening Armor: 3 Quls & Protection', body: 'Recite Surah Al-Ikhlas, Al-Falaq, and An-Nas three times as evening settles for complete spiritual refuge.' },
+      { title: '✨ Forgive Before Sunset Settles', body: 'Let go of the day’s small frustrations, pardon others for Allah’s sake, and rest your heart with peace.' },
+      { title: '🤲 Supplication for Continual Well-Being', body: 'Ask Allah for safety in faith, health, family, and provision through the approaching night.' },
+      { title: '🌙 Evening Gratitude & Reflection', body: 'Count three quiet mercies Allah gifted you today and thank Him with Alhamdulillah from the heart.' },
+      { title: '📿 Sunset Remembrance & Peace', body: 'Amsayna wa amsal-mulku lillah — the evening belongs to Allah, Lord of all creation.' }
+    ];
+
+    const bedtimePool = [
+      { title: '🌌 Bedtime Adhkar & Surah Al-Mulk', body: 'Prepare for peaceful rest with Surah Al-Mulk and bedtime remembrance. Sleep in purity and Wudu.' },
+      { title: '📿 Gift of Tasbih Fatimah Before Sleep', body: 'Say 33 SubhanAllah, 33 Alhamdulillah, and 34 Allahu Akbar tonight for strength when you wake tomorrow.' },
+      { title: '🕊️ Sleep With a Clean & Forgiving Heart', body: 'Forgive anyone who wronged you today, recite Ayah al-Kursi, and place your trust in Allah.' },
+      { title: '🌟 Night Shield: Last Two Verses of Al-Baqarah', body: 'Recite Amanar-Rasulu (2:285-286) tonight — the Prophet ﷺ promised they will suffice you through the night.' },
+      { title: '💧 Bedtime Wudu & Night Prayer Intention', body: 'Perform Wudu before bed and intend to wake for Fajr or a quiet moment of Tahajjud in the last third.' },
+      { title: '📖 30 Verses That Intercede', body: 'Keep Surah Al-Mulk as your nightly companion so its light protects and intercedes for you.' },
+      { title: '🌙 Bismika Allahumma Amutu wa Ahya', body: 'Entrust your soul to Allah as you rest, and ask Him for peaceful dreams and a blessed dawn.' }
+    ];
+
     const allSlots = [
-      { key: 'morning', id: 3001, hour: 7, minute: 0, category: 'morning', title: '🌅 Morning Adhkar & Protection Duas', body: 'Begin your morning with the remembrance of Allah. Recite Ayat al-Kursi & the 3 Quls for full protection.' },
-      { key: 'evening', id: 3002, hour: 17, minute: 30, category: 'evening', title: '🌇 Evening Adhkar & Prophetic Duas', body: 'The sun is setting. Safeguard your soul and family with the evening remembrance and forgiveness prayers.' },
-      { key: 'bedtime', id: 3003, hour: 22, minute: 0, category: 'sleep', title: '🌌 Bedtime Adhkar & Surat Al-Mulk', body: 'Prepare for peaceful rest with Surah Al-Mulk and bedtime remembrance. Sleep in the state of purity and Wudu.' }
+      { key: 'morning', id: 3001, hour: 7, minute: 0, category: 'morning', pool: morningPool },
+      { key: 'duha', id: 3004, hour: 10, minute: 15, category: 'daily', pool: duhaPool },
+      { key: 'afternoon', id: 3005, hour: 15, minute: 15, category: 'daily', pool: afternoonPool },
+      { key: 'evening', id: 3002, hour: 17, minute: 30, category: 'evening', pool: eveningPool },
+      { key: 'bedtime', id: 3003, hour: 22, minute: 0, category: 'sleep', pool: bedtimePool }
     ];
     const reminders = allSlots.filter(s => settings[s.key] !== false);
 
@@ -2575,20 +2693,28 @@ class NotificationService {
         schedDate.setHours(rem.hour, rem.minute, 0, 0);
 
         if (schedDate.getTime() > Date.now()) {
+          const dayIdx = schedDate.getDay();
+          let prompt = rem.pool[dayIdx % rem.pool.length];
+          if (dayIdx === 5 && rem.key === 'duha') {
+            prompt = {
+              title: '🕌 Jumu’ah Mubarak: Surah Al-Kahf & Salawat',
+              body: 'Illuminated Friday reminder: recite Surah Al-Kahf, send abundant Salawat upon the Prophet ﷺ, and cherish the hour of answered Dua.'
+            };
+          }
           const actionUrl = `/#/resources?resId=adhkar&category=${encodeURIComponent(rem.category)}&autoplay=true`;
           webAdhkarList.push({
             id: `adhkar-${rem.id}-${dayOffset}-${schedDate.getTime()}`,
             time: schedDate.toISOString(),
-            title: rem.title,
-            body: rem.body,
+            title: prompt.title,
+            body: prompt.body,
             type: 'adhkar',
             category: rem.category,
             actionUrl
           });
           nativeAdhkarList.push({
             id: rem.id + (dayOffset * 10),
-            title: rem.title,
-            body: rem.body,
+            title: prompt.title,
+            body: prompt.body,
             channelId: 'adhkar_v2',
             smallIcon: 'ic_stat_sanctuary',
             iconColor: '#10b981',
@@ -2698,9 +2824,9 @@ class NotificationService {
     return true;
   }
 
-  async schedulePrayerNotifications(prayerTimes: Record<string, string>) {
+  async schedulePrayerNotifications(prayerTimes: Record<string, string>, isFallbackTimes = false) {
     try {
-      if (prayerTimes && Object.keys(prayerTimes).length > 0) {
+      if (!isFallbackTimes && prayerTimes && Object.keys(prayerTimes).length > 0) {
         localStorage.setItem('sanctuary_last_prayer_times', JSON.stringify(prayerTimes));
       }
     } catch {}
@@ -2978,13 +3104,14 @@ class NotificationService {
               const savedReminders = localStorage.getItem('prayer-reminders');
               const reminderSettings = savedReminders ? JSON.parse(savedReminders) : {};
               const athanDayKey = `${item.prayer}-${new Date().toDateString()}`;
+              const scopedUid = this.activeNotifUid || auth.currentUser?.uid;
               if (
                 reminderSettings.Global !== false &&
                 reminderSettings.Adhan !== false &&
                 typeof window !== 'undefined' &&
-                !localStorage.getItem(`sanctuary_athan_fired_${athanDayKey}`)
+                !getUserScopedItem(`sanctuary_athan_fired_${athanDayKey}`, scopedUid)
               ) {
-                localStorage.setItem(`sanctuary_athan_fired_${athanDayKey}`, '1');
+                setUserScopedItem(`sanctuary_athan_fired_${athanDayKey}`, '1', scopedUid);
                 const selectedAdhan = this.resolveSelectedAdhan();
                 window.dispatchEvent(new CustomEvent('trigger_test_adhan', {
                   detail: {
@@ -3179,7 +3306,8 @@ class NotificationService {
   }
 
   private loadFromStorage() {
-    const saved = localStorage.getItem('app_notifications');
+    const scopedUid = this.activeNotifUid || auth.currentUser?.uid;
+    const saved = getUserScopedItem('app_notifications', scopedUid);
     if (saved !== null) {
       try {
         this.notifications = JSON.parse(saved).map((n: any) => ({
@@ -3253,7 +3381,11 @@ class NotificationService {
   }
 
   private saveToStorage() {
-    localStorage.setItem('app_notifications', JSON.stringify(this.notifications));
+    setUserScopedItem(
+      'app_notifications',
+      JSON.stringify(this.notifications),
+      this.activeNotifUid || auth.currentUser?.uid
+    );
   }
 
   private setupCapacitorListeners() {
@@ -3592,6 +3724,8 @@ class NotificationService {
           type === 'prayer' ||
           type === 'prayers' ||
           type === 'tahajjud' ||
+          type === 'whitedays' ||
+          type === 'islamicdays' ||
           type === 'adhkar' ||
           type === 'ramadan' ||
           type === 'khatam' ||

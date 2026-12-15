@@ -1,4 +1,5 @@
 import React, { useState, useEffect } from 'react';
+import { getUserScopedItem, setUserScopedItem } from '../lib/userStorage.ts';
 import { motion, AnimatePresence } from 'motion/react';
 import { 
   Sunrise, 
@@ -373,24 +374,36 @@ export default function FiveDailyPrayersView({
   const [missedIsha, setMissedIsha] = useState<number>(0);
   const [repaidCount, setRepaidCount] = useState<number>(0);
 
-  // Load saved Qadha count from storage
+  // Load saved Qadha count from storage & reload on account switch
   useEffect(() => {
-    try {
-      const saved = localStorage.getItem('sanctuary_qadha_state');
-      if (saved) {
-        const parsed = JSON.parse(saved);
-        setMissedFajr(parsed.fajr || 0);
-        setMissedDhuhr(parsed.dhuhr || 0);
-        setMissedAsr(parsed.asr || 0);
-        setMissedMaghrib(parsed.maghrib || 0);
-        setMissedIsha(parsed.isha || 0);
-        setRepaidCount(parsed.repaid || 0);
-      }
-    } catch (e) {}
+    const loadQadha = () => {
+      try {
+        const saved = getUserScopedItem('sanctuary_qadha_state');
+        if (saved) {
+          const parsed = JSON.parse(saved);
+          setMissedFajr(parsed.fajr || 0);
+          setMissedDhuhr(parsed.dhuhr || 0);
+          setMissedAsr(parsed.asr || 0);
+          setMissedMaghrib(parsed.maghrib || 0);
+          setMissedIsha(parsed.isha || 0);
+          setRepaidCount(parsed.repaid || 0);
+        } else {
+          setMissedFajr(0);
+          setMissedDhuhr(0);
+          setMissedAsr(0);
+          setMissedMaghrib(0);
+          setMissedIsha(0);
+          setRepaidCount(0);
+        }
+      } catch (e) {}
+    };
+    loadQadha();
+    window.addEventListener('sanctuary_account_switched', loadQadha);
+    return () => window.removeEventListener('sanctuary_account_switched', loadQadha);
   }, []);
 
   const saveQadha = (f: number, d: number, a: number, m: number, i: number, r: number) => {
-    localStorage.setItem('sanctuary_qadha_state', JSON.stringify({
+    setUserScopedItem('sanctuary_qadha_state', JSON.stringify({
       fajr: f, dhuhr: d, asr: a, maghrib: m, isha: i, repaid: r
     }));
   };

@@ -30,6 +30,7 @@ import { NAMES_OF_ALLAH_AUDIO_MAP, getNameOfAllahAudioUrl } from '../data/namesO
 import { YoutubeNamesService, YoutubeNamesState, YOUTUBE_NAMES_VIDEO_ID } from '../services/youtubeNamesService';
 import { VoiceService } from '../services/voiceService';
 import { NativeAudioBridge } from '../services/nativeAudioService';
+import { getUserScopedItem, setUserScopedItem } from '../lib/userStorage.ts';
 
 export default function NamesOfAllahView({ searchQuery = '' }: { searchQuery: string }) {
   const [searchTerm, setSearchTerm] = useState(searchQuery);
@@ -50,11 +51,23 @@ export default function NamesOfAllahView({ searchQuery = '' }: { searchQuery: st
 
   const [learnedMap, setLearnedMap] = useState<Record<number, boolean>>(() => {
     try {
-      return JSON.parse(localStorage.getItem('sanctuary_learned_names') || '{}');
+      return JSON.parse(getUserScopedItem('sanctuary_learned_names') || '{}');
     } catch {
       return {};
     }
   });
+
+  useEffect(() => {
+    const reload = () => {
+      try {
+        setLearnedMap(JSON.parse(getUserScopedItem('sanctuary_learned_names') || '{}'));
+      } catch {
+        setLearnedMap({});
+      }
+    };
+    window.addEventListener('sanctuary_account_switched', reload);
+    return () => window.removeEventListener('sanctuary_account_switched', reload);
+  }, []);
 
   // Subscribe to YouTube Continuous 99 Names Recitation
   useEffect(() => {
@@ -83,7 +96,7 @@ export default function NamesOfAllahView({ searchQuery = '' }: { searchQuery: st
   const toggleLearned = (id: number) => {
     setLearnedMap(prev => {
       const next = { ...prev, [id]: !prev[id] };
-      localStorage.setItem('sanctuary_learned_names', JSON.stringify(next));
+      setUserScopedItem('sanctuary_learned_names', JSON.stringify(next));
       return next;
     });
   };

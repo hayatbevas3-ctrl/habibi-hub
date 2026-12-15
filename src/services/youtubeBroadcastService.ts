@@ -20,6 +20,7 @@ import { AdminConfigService } from './adminConfigService.ts';
 import { notificationService } from './notificationService.ts';
 import { shareService, ShareablePayload } from './shareService.ts';
 import { apiFetch } from '../lib/api.ts';
+import { resolveStorageUid } from '../lib/userStorage.ts';
 
 export type VideoReactionType = 'heart' | 'like' | 'sparkle' | 'dua';
 
@@ -1681,7 +1682,7 @@ export class YoutubeBroadcastService {
     const cleanText = payload.text?.trim();
     if (!videoId || !cleanText) return null;
 
-    const uid = payload.user?.uid || auth.currentUser?.uid || localStorage.getItem('guest_user_id') || `guest_${Date.now()}`;
+    const uid = resolveStorageUid(payload.user || auth.currentUser) || (!auth.currentUser ? localStorage.getItem('guest_user_id') : null) || `guest_${Date.now()}`;
     const userName = payload.user?.displayName || auth.currentUser?.displayName || 'Sanctuary Seeker';
     const userAvatar = payload.user?.photoURL || auth.currentUser?.photoURL || undefined;
     const isAdmin = AdminConfigService.isAdminUser(payload.user || auth.currentUser);
@@ -1745,7 +1746,7 @@ export class YoutubeBroadcastService {
     type: 'like' | 'ameen',
     userId?: string
   ): Promise<void> {
-    const uid = userId || auth.currentUser?.uid || localStorage.getItem('guest_user_id') || 'guest';
+    const uid = resolveStorageUid(userId || auth.currentUser) || (!auth.currentUser ? localStorage.getItem('guest_user_id') : null) || 'guest';
     let added = false;
 
     const updated = this.getLocalComments(videoId).map(c => {

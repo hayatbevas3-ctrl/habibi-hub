@@ -3,7 +3,7 @@ import { useLocation, useNavigate } from 'react-router-dom';
 import { motion, AnimatePresence } from 'motion/react';
 import { ArrowLeft, ChevronUp, Compass, Home, BookOpen, Layers } from 'lucide-react';
 
-export default function GlobalNavigationControls() {
+export default function GlobalNavigationControls({ isInQuran = false }: { isInQuran?: boolean }) {
   const location = useLocation();
   const navigate = useNavigate();
   const [isScrolled, setIsScrolled] = useState(false);
@@ -50,6 +50,7 @@ export default function GlobalNavigationControls() {
   }, [location.pathname]);
 
   const isHome = location.pathname === '/home' || location.pathname === '/';
+  const inQuran = Boolean(isInQuran) || location.pathname.startsWith('/quran');
   const hideFloatingDock =
     location.pathname.startsWith('/chat') ||
     location.pathname === '/seller-onboarding' ||
@@ -105,7 +106,7 @@ export default function GlobalNavigationControls() {
     <>
       {/* 1. FLOATING QUICK RETURN DOCK (Bottom-Left on desktop & mobile, elevated above tab bar) */}
       <AnimatePresence>
-        {!hideFloatingDock && (!isHome || isScrolled) && (
+        {!hideFloatingDock && (inQuran ? isScrolled : (!isHome || isScrolled)) && (
           <motion.aside
             aria-label="Quick Page Navigation"
             initial={{ opacity: 0, y: 16 }}
@@ -114,8 +115,8 @@ export default function GlobalNavigationControls() {
             transition={{ duration: 0.2, ease: 'easeOut' }}
             className="fixed bottom-[86px] md:bottom-24 left-3 sm:left-6 z-40 flex items-center gap-2 pointer-events-auto"
           >
-            {/* Primary Back Button */}
-            {!isHome && (
+            {/* Primary Back Button (Hidden in Quran so only the Scroll-to-Top button appears) */}
+            {!isHome && !inQuran && (
               <button
                 onClick={handleGoBack}
                 className="group flex items-center gap-2 min-h-[44px] px-3.5 sm:px-4 py-2 rounded-2xl bg-white/95 hover:bg-white dark:bg-slate-950/92 dark:hover:bg-slate-950 text-[#0f172a] dark:text-sky-300 border border-[#0f172a]/20 dark:border-amber-500/30 shadow-xl transition-transform duration-150 cursor-pointer active:scale-95 text-xs sm:text-sm font-bold"
@@ -128,8 +129,8 @@ export default function GlobalNavigationControls() {
               </button>
             )}
 
-            {/* Quick Return to Home (if on deeper sub-pages) */}
-            {!isHome && location.pathname !== '/home' && (
+            {/* Quick Return to Home (if on deeper sub-pages, hidden in Quran) */}
+            {!isHome && !inQuran && location.pathname !== '/home' && (
               <button
                 onClick={() => navigate('/home')}
                 className="p-2.5 rounded-2xl bg-white/95 hover:bg-white dark:bg-slate-950/90 text-[#0f172a] dark:text-sky-300 border border-[#0f172a]/20 dark:border-white/15 shadow-xl transition-transform cursor-pointer active:scale-95 hidden md:flex items-center justify-center"
@@ -153,9 +154,9 @@ export default function GlobalNavigationControls() {
         )}
       </AnimatePresence>
 
-      {/* 2. STICKY TOP MINI-BREADCRUMB BAR (When scrolled deeply into articles, verses, or long admin lists) */}
+      {/* 2. STICKY TOP MINI-BREADCRUMB BAR (When scrolled deeply into articles or long admin lists; hidden in Quran) */}
       <AnimatePresence>
-        {!hideFloatingDock && isScrolled && !isHome && (
+        {!hideFloatingDock && isScrolled && !isHome && !inQuran && (
           <motion.nav
             aria-label="Scrolled Navigation Bar"
             initial={{ opacity: 0, y: -16 }}

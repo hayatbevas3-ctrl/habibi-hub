@@ -23,6 +23,7 @@ import { RECITERS } from '../constants.ts';
 import { offlineService, SyncProgress } from '../services/offlineService';
 import { notificationService } from '../services/notificationService';
 import { db, doc, setDoc, deleteDoc, getDocs, collection } from '../lib/sanctuaryStore.ts';
+import ConfirmDialog from './ConfirmDialog.tsx';
 
 interface OfflineManagerViewProps {
   selectedReciter: number;
@@ -51,6 +52,13 @@ export default function OfflineManagerView({ selectedReciter, currentUser }: Off
 
   const [cloudSyncedCount, setCloudSyncedCount] = useState<number | null>(null);
   const [isCloudSyncing, setIsCloudSyncing] = useState(false);
+  const [pendingConfirm, setPendingConfirm] = useState<{
+    title: string;
+    message: string;
+    confirmLabel: string;
+    variant: 'danger' | 'warning' | 'primary';
+    onConfirm: () => Promise<void> | void;
+  } | null>(null);
 
   const loadCloudStatus = async () => {
     if (!currentUser || currentUser.uid.startsWith('local_')) {
@@ -79,7 +87,7 @@ export default function OfflineManagerView({ selectedReciter, currentUser }: Off
 
   const backupToCloud = async () => {
     if (!currentUser || currentUser.uid.startsWith('local_')) {
-      alert('Please log in to back up your downloads to the cloud!');
+      notificationService.notify('Sign In Required', 'Please log in to back up your downloads to the cloud.', 'system');
       return;
     }
     setIsCloudSyncing(true);
@@ -104,12 +112,12 @@ export default function OfflineManagerView({ selectedReciter, currentUser }: Off
       await loadStatus();
       notificationService.notify(
         'Cloud Sync Successful',
-        `Masha'Allah! ${count} downloads have been safely backed up to your Sanctuary SQL Cloud.`,
+        `Masha'Allah! ${count} downloads have been safely backed up to your Sanctuary Cloud.`,
         'system'
       );
     } catch (e) {
       console.error('Cloud backup failed:', e);
-      alert('Cloud backup failed. Please try again.');
+      notificationService.notify('Cloud Backup Failed', 'Please try again when your connection is steady.', 'system');
     } finally {
       setIsCloudSyncing(false);
     }
@@ -144,31 +152,44 @@ export default function OfflineManagerView({ selectedReciter, currentUser }: Off
     });
   };
 
-  const handleAudioSync = async () => {
+  const handleAudioSync = () => {
     if (isSyncing) return;
-    if (!confirm(`Warning: This will download audio for all 114 Surahs for ${activeReciter?.name}. Estimated size: 1.2GB. Continue?`)) return;
-    
-    setIsSyncing(true);
-    setSyncType('audio');
-    
-    await offlineService.syncFullReciter(selectedReciter, (progress) => {
-      setSyncProgress(progress);
-      if (progress.status === 'completed') {
-        setIsSyncing(false);
-        loadStatus();
-        notificationService.notify('Audio cached', `${activeReciter?.name}'s recitation is now fully offline.`, 'system');
-      } else if (progress.status === 'error') {
-        setIsSyncing(false);
+    setPendingConfirm({
+      title: 'Download Full Reciter Audio',
+      message: `This will download audio for all 114 Surahs for ${activeReciter?.name}. Estimated size: 1.2GB. Continue?`,
+      confirmLabel: 'Start Download',
+      variant: 'primary',
+      onConfirm: async () => {
+        setPendingConfirm(null);
+        setIsSyncing(true);
+        setSyncType('audio');
+        await offlineService.syncFullReciter(selectedReciter, (progress) => {
+          setSyncProgress(progress);
+          if (progress.status === 'completed') {
+            setIsSyncing(false);
+            loadStatus();
+            notificationService.notify('Audio Cached', `${activeReciter?.name}'s recitation is now fully offline.`, 'system');
+          } else if (progress.status === 'error') {
+            setIsSyncing(false);
+          }
+        });
       }
     });
   };
 
-  const clearCache = async () => {
-    if (confirm('Are you sure you want to delete all offline Quran data and audio?')) {
-      await offlineService.clearCache();
-      loadStatus();
-      notificationService.notify('Cache Cleared', 'All offline data has been removed.', 'system');
-    }
+  const clearCache = () => {
+    setPendingConfirm({
+      title: 'Clear Offline Cache',
+      message: 'Are you sure you want to delete all offline Quran data and audio?',
+      confirmLabel: 'Clear Cache',
+      variant: 'danger',
+      onConfirm: async () => {
+        setPendingConfirm(null);
+        await offlineService.clearCache();
+        loadStatus();
+        notificationService.notify('Cache Cleared', 'All offline data has been removed.', 'system');
+      }
+    });
   };
 
   return (
@@ -405,11 +426,18 @@ export default function OfflineManagerView({ selectedReciter, currentUser }: Off
                          />
                       </div>
                       <button 
-                        onClick={async () => {
-                          if (confirm(`Remove offline data for Surah ${surahNum}?`)) {
-                            await offlineService.removeDownloadedSurah(Number(surahNum), recId === 'default' ? undefined : Number(recId));
-                            loadStatus();
-                          }
+                        onClick={() => {
+                          setPendingConfirm({
+                            title: `Remove Surah ${surahNum}`,
+                            message: `Remove offline data for Surah ${surahNum}?`,
+                            confirmLabel: 'Remove',
+                            variant: 'danger',
+                            onConfirm: async () => {
+                              setPendingConfirm(null);
+                              await offlineService.removeDownloadedSurah(Number(surahNum), recId === 'default' ? undefined : Number(recId));
+                              loadStatus();
+                            }
+                          });
                         }}
                         className="min-h-[40px] min-w-[40px] flex items-center justify-center text-slate-400 hover:text-rose-400 transition-colors cursor-pointer"
                         title="Remove offline data"
@@ -423,6 +451,16 @@ export default function OfflineManagerView({ selectedReciter, currentUser }: Off
           </div>
         )}
       </section>
+
+      <ConfirmDialog
+        isOpen={Boolean(pendingConfirm)}
+        title={pendingConfirm?.title || ''}
+        message={pendingConfirm?.message || ''}
+        confirmLabel={pendingConfirm?.confirmLabel || 'Confirm'}
+        variant={pendingConfirm?.variant || 'warning'}
+        onConfirm={() => pendingConfirm?.onConfirm()}
+        onCancel={() => setPendingConfirm(null)}
+      />
     </div>
   );
 }

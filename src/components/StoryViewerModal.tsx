@@ -23,6 +23,7 @@ import { UserStory, StoryComment } from '../types.ts';
 import { AdminConfigService } from '../services/adminConfigService.ts';
 import { auth, onAuthStateChanged } from '../lib/sanctuaryAuth.ts';
 import { formatStoryTimeRemaining, isStoryExpired } from '../lib/storyExpiry.ts';
+import { getUserScopedItem, resolveStorageUid, setUserScopedItem } from '../lib/userStorage.ts';
 
 const playHapticAudio = (type: 'like' | 'publish' | 'swipe' | 'send') => {
   try {
@@ -284,28 +285,28 @@ export const StoryViewerModal: React.FC<StoryViewerModalProps> = ({
   useEffect(() => {
     if (!currentStory || !isOpen) return;
 
-    const viewerId = currentUser?.uid || localStorage.getItem('guest_user_id') || 'sanctuary_guest';
+    const viewerId = resolveStorageUid(currentUser) || (!currentUser ? localStorage.getItem('guest_user_id') : null) || 'sanctuary_guest';
     const storyId = currentStory.id;
 
     try {
-      const raw = localStorage.getItem('sanctuary_seen_stories') || '[]';
+      const raw = getUserScopedItem('sanctuary_seen_stories', currentUser) || '[]';
       const seenList: string[] = JSON.parse(raw);
       if (!seenList.includes(storyId)) {
         seenList.push(storyId);
-        localStorage.setItem('sanctuary_seen_stories', JSON.stringify(seenList));
+        setUserScopedItem('sanctuary_seen_stories', JSON.stringify(seenList), currentUser);
       }
     } catch {}
 
     const viewKey = `${storyId}:${viewerId}`;
     let alreadyCountedLocally = recordedStoryViewRef.current.has(viewKey);
     try {
-      const viewedRaw = localStorage.getItem('sanctuary_viewed_story_keys') || '[]';
+      const viewedRaw = getUserScopedItem('sanctuary_viewed_story_keys', currentUser) || '[]';
       const viewedKeys: string[] = JSON.parse(viewedRaw);
       if (viewedKeys.includes(viewKey) || (Array.isArray(currentStory.viewedBy) && currentStory.viewedBy.includes(viewerId))) {
         alreadyCountedLocally = true;
       } else {
         viewedKeys.push(viewKey);
-        localStorage.setItem('sanctuary_viewed_story_keys', JSON.stringify(viewedKeys.slice(-500)));
+        setUserScopedItem('sanctuary_viewed_story_keys', JSON.stringify(viewedKeys.slice(-500)), currentUser);
       }
     } catch {}
 
@@ -481,23 +482,27 @@ export const StoryViewerModal: React.FC<StoryViewerModalProps> = ({
   const handleSendComment = async (e?: React.FormEvent, customText?: string) => {
     if (e) e.preventDefault();
     const textToSend = (customText !== undefined ? customText : replyText).trim();
-    if (!textToSend || !currentStory) return;
+    if (!textToSend || !currentStory || !auth.currentUser) return;
 
     playHapticAudio('send');
     setIsSubmittingComment(true);
 
     const unifiedCommentId = `sc_${Date.now()}_${Math.random().toString(36).slice(2, 7)}`;
+    const avatarUrl = currentUser?.photoURL || currentUser?.avatar;
+    const roleStr = currentUser?.role;
     const newCommentObj: StoryComment = {
       id: unifiedCommentId,
       storyId: currentStory.id,
-      userId: currentUser?.uid || 'guest_' + Date.now(),
-      userName: currentUser?.displayName || currentUser?.name || 'Muslim Seeker',
-      userAvatar: currentUser?.photoURL || currentUser?.avatar || undefined,
-      userRole: currentUser?.role || 'Seeker',
+      userId: auth.currentUser.uid,
+      userName: currentUser?.displayName || currentUser?.name || auth.currentUser.displayName || 'Muslim Seeker',
+      ...(avatarUrl ? { userAvatar: avatarUrl } : {}),
+      ...(roleStr ? { userRole: roleStr } : {}),
       text: textToSend,
       createdAt: new Date().toISOString(),
       likesCount: 0
     };
+
+    const prevCount = comments.length;
 
     // Optimistic local state update
     setComments(prev => [...prev.filter(c => c.id !== unifiedCommentId), newCommentObj]);
@@ -505,10 +510,8 @@ export const StoryViewerModal: React.FC<StoryViewerModalProps> = ({
     setHasSentReply(true);
 
     if (onStoryCommented) {
-      onStoryCommented(currentStory.id, comments.length + 1);
+      onStoryCommented(currentStory.id, prevCount + 1);
     }
-
-    if (addHasanat) addHasanat(2);
 
     setTimeout(() => {
       setHasSentReply(false);
@@ -521,30 +524,40 @@ export const StoryViewerModal: React.FC<StoryViewerModalProps> = ({
       }
     }, 100);
 
-    // Persist to local cache
     const cacheKey = `sanctuary_story_comments_${currentStory.id}`;
-    try {
-      const cached = localStorage.getItem(cacheKey);
-      const list = cached ? JSON.parse(cached) : [];
-      list.push(newCommentObj);
-      localStorage.setItem(cacheKey, JSON.stringify(list));
-    } catch {}
 
-    // Save to Firestore sub-collection when authenticated
+    // Save to Firestore sub-collection and update story commentsCount
     try {
-      if (auth.currentUser) {
-        const commentDocRef = doc(db, 'stories', currentStory.id, 'comments', unifiedCommentId);
-        await setDoc(commentDocRef, {
-          userId: auth.currentUser.uid,
-          userName: newCommentObj.userName,
-          userPhoto: newCommentObj.userAvatar || '',
-          text: textToSend,
-          createdAt: serverTimestamp(),
-          likes: 0,
-          likedBy: []
-        });
-      }
+      const commentDocRef = doc(db, 'stories', currentStory.id, 'comments', unifiedCommentId);
+      await setDoc(commentDocRef, {
+        userId: auth.currentUser.uid,
+        userName: newCommentObj.userName,
+        userPhoto: avatarUrl || '',
+        text: textToSend,
+        createdAt: serverTimestamp(),
+        likes: 0,
+        likedBy: []
+      });
+
+      await updateDoc(doc(db, 'stories', currentStory.id), {
+        commentsCount: increment(1)
+      }).catch(() => {});
+
+      if (addHasanat) addHasanat(2);
+
+      try {
+        const cached = localStorage.getItem(cacheKey);
+        const list = cached ? JSON.parse(cached) : [];
+        list.push(newCommentObj);
+        localStorage.setItem(cacheKey, JSON.stringify(list));
+      } catch {}
     } catch (err) {
+      setComments(prev => prev.filter(c => c.id !== unifiedCommentId));
+      if (onStoryCommented) {
+        onStoryCommented(currentStory.id, prevCount);
+      }
+      setReplyText(textToSend);
+      setHasSentReply(false);
       console.warn("Firestore story comment write notice:", err);
     } finally {
       setIsSubmittingComment(false);

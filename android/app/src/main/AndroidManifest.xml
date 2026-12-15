@@ -70,6 +70,12 @@
             android:foregroundServiceType="mediaPlayback" />
 
         <service
+            android:name=".SanctuaryMediaPlaybackService"
+            android:enabled="true"
+            android:exported="false"
+            android:foregroundServiceType="mediaPlayback" />
+
+        <service
             android:name=".SanctuaryTaskWatchdogService"
             android:enabled="true"
             android:exported="false"
@@ -121,6 +127,9 @@
         <intent>
             <action android:name="android.intent.action.VIEW" />
             <data android:scheme="http" />
+        </intent>
+        <intent>
+            <action android:name="android.speech.RecognitionService" />
         </intent>
         <package android:name="com.google.android.apps.maps" />
         <package android:name="net.osmand" />

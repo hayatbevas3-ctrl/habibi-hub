@@ -76,6 +76,7 @@ import SanctuaryOSCore from './SanctuaryOSCore.tsx';
 import ReadLaterQueueView from './ReadLaterQueueView.tsx';
 import CoinShopView from './CoinShopView.tsx';
 import FirdausCharityView from './FirdausCharityView.tsx';
+import ImmersionFocusView from './ImmersionFocusView.tsx';
 import { SanctuaryMedallionButton } from './SanctuaryMedallionIcons.tsx';
 import sanctuaryClockBg from '../assets/images/sanctuary_clock_bg_1795771954680.jpg';
 import quranMushafBg from '../assets/images/resource_quran_mushaf_1795771954829.jpg';
@@ -106,6 +107,7 @@ interface ResourcesViewProps {
   isPremium: boolean;
   onShowPremium: () => void;
   currentUser: any;
+  onQuranViewChange?: (inQuran: boolean) => void;
 }
 
 type TabType = 'quran' | 'hadith' | 'feed' | 'noortalk' | 'tools' | 'dua' | 'names' | 'halal' | 'calendar' | 'adhkar' | 'zakat' | 'guides' | 'wisdom' | 'islamic_wisdom' | 'babynames' | 'names_old' | 'games' | 'prayer_times' | 'tasbih' | 'qibla' | 'khatam' | 'khatam_journey' | 'mosques' | 'madina_landmarks' | 'madinah_landmarks' | 'learn' | 'immerse' | 'memorise' | 'coin_shop' | 'firdaus_charity' | 'mirror' | 'finance' | 'library' | 'calendar_view' | 'market' | 'chat' | 'companion' | 'mobile' | 'offline' | 'readlater' | 'read_later' | 'hajj_umrah' | 'hajj_game' | 'anatomy' | 'system' | 'marriage_duas' | 'dua_categories' | 'five_prayers' | 'prayers_guide' | 'prayers' | 'five_pillars' | 'pillars' | 'arkan';
@@ -128,7 +130,8 @@ export default function ResourcesView({
   setSearchQuery,
   isPremium,
   onShowPremium,
-  currentUser
+  currentUser,
+  onQuranViewChange
 }: ResourcesViewProps) {
   const [activeRes, setActiveRes] = useState<TabType | null>(initialResId || null);
   const [isListening, setIsListening] = useState(false);
@@ -256,6 +259,14 @@ export default function ResourcesView({
       onSelectSurah(null);
     }
   }, [isPremium, activeRes]);
+
+  useEffect(() => {
+    const inQuran = activeRes === 'quran' || Boolean(selectedSurah);
+    onQuranViewChange?.(inQuran);
+    return () => {
+      onQuranViewChange?.(false);
+    };
+  }, [activeRes, selectedSurah, onQuranViewChange]);
 
   const categories = [
     {
@@ -512,7 +523,7 @@ export default function ResourcesView({
                           onClick={() => handleCardClick(heroCard.id, heroCard.title)}
                           className={`group relative ${
                             secondaryCards.length > 0 ? 'w-full lg:w-[58%]' : 'w-full'
-                          } min-h-[240px] sm:min-h-[290px] rounded-[28px] bg-black/75 border border-white/15 hover:border-brand-primary/60 p-7 sm:p-9 text-left transition-all duration-300 shadow-2xl cursor-pointer flex flex-col justify-between overflow-hidden`}
+                          } min-h-[240px] sm:min-h-[290px] rounded-[28px] bg-black/75 border border-white/15 hover:border-brand-primary/60 p-7 sm:p-9 text-left transition-[transform,border-color] duration-100 active:scale-[0.985] shadow-2xl cursor-pointer flex flex-col justify-between overflow-hidden`}
                         >
                           <img
                             src={heroCard.image}
@@ -565,7 +576,7 @@ export default function ResourcesView({
                                   type="button"
                                   data-keep-dark="true"
                                   onClick={() => handleCardClick(card.id, card.title)}
-                                  className="group relative aspect-square rounded-[22px] overflow-hidden border border-white/15 hover:border-emerald-300/60 bg-black/60 text-center transition-all duration-300 shadow-lg hover:shadow-2xl cursor-pointer flex flex-col items-center justify-center p-3.5 sm:p-4"
+                                  className="group relative aspect-square rounded-[22px] overflow-hidden border border-white/15 hover:border-emerald-300/60 bg-black/60 text-center transition-[transform,border-color] duration-100 active:scale-[0.975] shadow-lg hover:shadow-2xl cursor-pointer flex flex-col items-center justify-center p-3.5 sm:p-4"
                                 >
                                   <img
                                     src={card.image}
@@ -1026,21 +1037,11 @@ export default function ResourcesView({
                    />
                  )}
                  {['mirror', 'immerse', 'learn', 'names_old'].includes(activeRes as string) && (
-                   <div className="rounded-3xl bg-gradient-to-br from-brand-sidebar/90 via-[#081b28]/85 to-brand-depth/95 border border-white/10 shadow-xl flex flex-col items-center justify-center py-20 md:py-24 text-center space-y-6 mx-auto max-w-2xl px-6">
-                      <Sparkles size={32} className="text-brand-primary" />
-                      <div className="space-y-3">
-                        <h3 className="text-2xl font-black text-white uppercase tracking-tighter italic">
-                          <span className="text-brand-primary">Module</span> Under Craft
-                        </h3>
-                        <p className="text-slate-400 max-w-sm mx-auto font-medium text-sm leading-relaxed">We are carefully polishing this sacred interface. Each instrument in the Sanctuary is built with intention. Check back shortly for the update.</p>
-                      </div>
-                      <button 
-                        onClick={() => setActiveRes(null)}
-                        className="bg-brand-primary text-on-primary px-10 py-3.5 rounded-xl font-black text-[10px] uppercase tracking-[0.2em] hover:opacity-90 active:scale-95 transition-all cursor-pointer shadow-md"
-                      >
-                         Return to Library
-                      </button>
-                   </div>
+                   <ImmersionFocusView
+                     onBack={() => setActiveRes(null)}
+                     addHasanat={addHasanat}
+                     title={activeRes === 'mirror' ? 'Spiritual Reflection Mirror' : 'Sanctuary Immersion & Breathwork'}
+                   />
                  )}
               </motion.div>
             )}

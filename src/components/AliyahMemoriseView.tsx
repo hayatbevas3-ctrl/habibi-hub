@@ -32,6 +32,9 @@ import { apiFetch } from '../lib/api.ts';
 import {
   normalizeArabicText,
   isWordMatch,
+  isPreparedWordMatch,
+  prepareWordMatcher,
+  PreparedWord,
   isOpeningDevotionalWord,
   diagnoseTajweedDiscrepancy,
   toArabicDigits
@@ -39,6 +42,7 @@ import {
 import { tarteelAudio, RECITER_PROFILES, getReciterProfileAudioUrls } from '../services/tarteelAudioEngine.ts';
 import { FALLBACK_PAGES } from '../data/quranFallbackData.ts';
 import { NativeAudioBridge } from '../services/nativeAudioService.ts';
+import { getUserScopedItem, setUserScopedItem } from '../lib/userStorage.ts';
 
 export interface AyahWord {
   id: string;
@@ -46,6 +50,7 @@ export interface AyahWord {
   arabic: string;
   normalized: string;
   firstLetter: string;
+  prepared?: PreparedWord;
   status: 'unrecited' | 'active' | 'correct' | 'mistake';
   detectedSpoken?: string;
   problemReason?: string;
@@ -166,8 +171,8 @@ const FAMOUS_PASSAGES = [
   { name: 'The 3 Quls', surah: 112, page: 604, desc: 'Al-Ikhlas, Al-Falaq, An-Nas' }
 ];
 
-// D3 Circular Accuracy Visualizer
-const D3AccuracyGauge: React.FC<{ percentage: number; size?: number; isLight?: boolean }> = ({
+// D3 Circular Accuracy Visualizer (Memoized to skip DOM churn unless percentage/theme changes)
+const D3AccuracyGauge: React.FC<{ percentage: number; size?: number; isLight?: boolean }> = React.memo(({
   percentage,
   size = 44,
   isLight = false
@@ -220,7 +225,128 @@ const D3AccuracyGauge: React.FC<{ percentage: number; size?: number; isLight?: b
   }, [percentage, size, isLight]);
 
   return <svg ref={svgRef} width={size} height={size} className="shrink-0" />;
-};
+});
+
+interface MushafAyahBlockProps {
+  ayah: PageAyah;
+  ayahIndex: number;
+  isCurrentAyah: boolean;
+  activeWordIdx: number;
+  tarteelMode: TarteelHifzMode;
+  activeAyahTint: string;
+  mutedText: string;
+  onSelectAyah: (ayahIdx: number) => void;
+  onSelectWord: (ayahIdx: number, wordIdx: number, word: AyahWord) => void;
+}
+
+const MushafAyahBlock: React.FC<MushafAyahBlockProps> = React.memo(({
+  ayah,
+  ayahIndex,
+  isCurrentAyah,
+  activeWordIdx,
+  tarteelMode,
+  activeAyahTint,
+  mutedText,
+  onSelectAyah,
+  onSelectWord
+}) => {
+  return (
+    <span
+      onClick={() => onSelectAyah(ayahIndex)}
+      className={`inline transition-colors duration-150 cursor-pointer rounded-md px-0.5 ${
+        isCurrentAyah ? activeAyahTint : ''
+      }`}
+    >
+      {ayah.words.map((word, wIdx) => {
+        const isWordActive = isCurrentAyah && activeWordIdx === wIdx;
+        const isWordCorrect = word.status === 'correct';
+        const isWordMistake = word.status === 'mistake';
+
+        let displayText = word.arabic;
+        let wordClass = '';
+
+        if (tarteelMode === 'first_letters') {
+          if (isWordCorrect) {
+            displayText = word.arabic;
+            wordClass = 'text-emerald-600 dark:text-emerald-400 font-bold';
+          } else if (isWordMistake) {
+            displayText = word.arabic;
+            wordClass =
+              'text-rose-700 dark:text-rose-300 bg-rose-500/20 border-b-2 border-rose-500 rounded px-1 font-bold';
+          } else if (isWordActive) {
+            displayText = `${word.firstLetter}ـ…`;
+            wordClass =
+              'text-amber-700 dark:text-amber-300 bg-amber-500/20 border-b-2 border-amber-500 rounded px-1 font-bold';
+          } else {
+            displayText = `${word.firstLetter}ـ`;
+            wordClass = 'opacity-70 hover:opacity-100';
+          }
+        } else {
+          if (isWordCorrect) {
+            displayText = word.arabic;
+            wordClass = 'text-emerald-600 dark:text-emerald-400 font-bold';
+          } else if (isWordMistake) {
+            displayText = word.arabic;
+            wordClass =
+              'text-rose-700 dark:text-rose-300 bg-rose-500/20 border-b-2 border-rose-500 rounded px-1 font-bold' +
+              (isWordActive ? ' ring-2 ring-amber-400/70' : '');
+          } else if (isWordActive) {
+            displayText = word.arabic;
+            wordClass =
+              'text-amber-700 dark:text-amber-300 bg-amber-500/15 border-b-2 border-amber-500 rounded px-1 font-bold';
+          }
+        }
+
+        return (
+          <span
+            key={word.id}
+            onClick={(e) => {
+              e.stopPropagation();
+              onSelectWord(ayahIndex, wIdx, word);
+            }}
+            className={`inline-block mx-[3px] transition-colors duration-100 cursor-pointer hover:opacity-80 ${wordClass}`}
+            title={
+              isWordMistake
+                ? `Incorrect (${word.problemReason || 'Mismatch'}) — Re-read "${word.arabic}" to correct`
+                : `Ayah ${ayah.numberInSurah}, Word ${wIdx + 1}`
+            }
+          >
+            {displayText}
+            {isWordMistake && (
+              <span
+                aria-label="Incorrect word"
+                className="inline-block text-[10px] font-sans font-black text-rose-500 mr-0.5 align-super"
+              >
+                !
+              </span>
+            )}
+          </span>
+        );
+      })}
+
+      {/* Ayah End Marker */}
+      <span className="inline-flex items-center justify-center mx-1.5 align-middle select-none">
+        <span
+          className={`inline-flex items-center justify-center w-6 h-6 rounded-full border text-[11px] font-bold transition-colors ${
+            isCurrentAyah
+              ? 'border-amber-500 bg-amber-500 text-slate-950 font-black'
+              : `border-amber-600/50 ${mutedText}`
+          }`}
+        >
+          {toArabicDigits(ayah.numberInSurah)}
+        </span>
+      </span>
+    </span>
+  );
+}, (prev, next) => {
+  if (prev.ayah !== next.ayah) return false;
+  if (prev.isCurrentAyah !== next.isCurrentAyah) return false;
+  if (next.isCurrentAyah && prev.activeWordIdx !== next.activeWordIdx) return false;
+  if (prev.tarteelMode !== next.tarteelMode) return false;
+  if (prev.activeAyahTint !== next.activeAyahTint) return false;
+  if (prev.mutedText !== next.mutedText) return false;
+  return true;
+});
 
 interface TokenCandidate {
   token: string;
@@ -237,7 +363,7 @@ export default function AliyahMemoriseView({
   const navigate = useNavigate();
 
   // Saved Preferences
-  const savedPage = Number(localStorage.getItem('aliyah_memorise_last_page')) || 1;
+  const savedPage = Number(getUserScopedItem('aliyah_memorise_last_page')) || 1;
   const savedTheme = (localStorage.getItem('aliyah_memorise_theme') as MushafTheme) || 'parchment';
 
   // Navigation & UI States
@@ -310,10 +436,16 @@ export default function AliyahMemoriseView({
   // Speech Recognition Engine References
   const recognitionRef = useRef<any>(null);
   const isListeningRef = useRef<boolean>(false);
+  const usingNativeSpeechRef = useRef<boolean>(false);
   const activeAyahRef = useRef<number>(0);
   const activeWordRef = useRef<number>(0);
   const pageAyahsRef = useRef<PageAyah[]>([]);
+  const pageCompletedRef = useRef<boolean>(false);
   const consumedTokensPerResultRef = useRef<Record<number, number>>({});
+  const tailFlushTimerRef = useRef<any>(null);
+  const nativeUtteranceSeqRef = useRef<number>(0);
+  const restartTimerRef = useRef<any>(null);
+  const lastTranscriptRef = useRef<string>('');
   const toastTimerRef = useRef<any>(null);
   const correctionBadgeTimerRef = useRef<any>(null);
 
@@ -321,6 +453,7 @@ export default function AliyahMemoriseView({
   activeAyahRef.current = activeAyahPageIdx;
   activeWordRef.current = activeWordIdx;
   pageAyahsRef.current = pageAyahs;
+  pageCompletedRef.current = pageCompleted;
 
   const isLightTheme = mushafTheme === 'parchment';
 
@@ -382,13 +515,14 @@ export default function AliyahMemoriseView({
     return rawAyahs.map((a: any, idx: number) => {
       const rawWords = a.text.trim().split(/\s+/).filter(Boolean);
       const words: AyahWord[] = rawWords.map((w: string, wIdx: number) => {
-        const norm = normalizeArabicText(w);
+        const prepared = prepareWordMatcher(w);
         return {
           id: `w_${a.number}_${wIdx}`,
           index: wIdx,
           arabic: w,
-          normalized: norm,
-          firstLetter: norm[0] || w[0] || 'ب',
+          normalized: prepared.normalized,
+          firstLetter: prepared.normalized[0] || w[0] || 'ب',
+          prepared,
           status: 'unrecited'
         };
       });
@@ -419,6 +553,11 @@ export default function AliyahMemoriseView({
   const loadPage = useCallback(async (pageNum: number, targetAyahInSurah?: number) => {
     setLoadingPage(true);
     consumedTokensPerResultRef.current = {};
+    if (tailFlushTimerRef.current) {
+      clearTimeout(tailFlushTimerRef.current);
+      tailFlushTimerRef.current = null;
+    }
+    lastTranscriptRef.current = '';
     pageMistakeHitsRef.current = 0;
     setPageMistakeHits(0);
     setPageHasanatEarned(0);
@@ -428,21 +567,27 @@ export default function AliyahMemoriseView({
     setSpokenTranscript('');
 
     try {
-      let resArabic = await fetch(`/api/proxy/alquran/page/${pageNum}/quran-uthmani`).catch(() => null);
-      let resTrans = await fetch(`/api/proxy/alquran/page/${pageNum}/en.sahih`).catch(() => null);
+      const [proxyArabic, proxyTrans] = await Promise.all([
+        fetch(`/api/proxy/alquran/page/${pageNum}/quran-uthmani`).catch(() => null),
+        fetch(`/api/proxy/alquran/page/${pageNum}/en.sahih`).catch(() => null)
+      ]);
 
-      if (!resArabic || !resArabic.ok) {
-        resArabic = await fetch(`https://api.alquran.cloud/v1/page/${pageNum}/quran-uthmani`).catch(() => null);
-      }
-      if (!resTrans || !resTrans.ok) {
-        resTrans = await fetch(`https://api.alquran.cloud/v1/page/${pageNum}/en.sahih`).catch(() => null);
-      }
+      const [resArabic, resTrans] = await Promise.all([
+        proxyArabic && proxyArabic.ok
+          ? Promise.resolve(proxyArabic)
+          : fetch(`https://api.alquran.cloud/v1/page/${pageNum}/quran-uthmani`).catch(() => null),
+        proxyTrans && proxyTrans.ok
+          ? Promise.resolve(proxyTrans)
+          : fetch(`https://api.alquran.cloud/v1/page/${pageNum}/en.sahih`).catch(() => null)
+      ]);
 
       let parsed: PageAyah[] = [];
 
       if (resArabic && resArabic.ok) {
-        const dataArabic = await resArabic.json();
-        const dataTrans = resTrans && resTrans.ok ? await resTrans.json() : { data: { ayahs: [] } };
+        const [dataArabic, dataTrans] = await Promise.all([
+          resArabic.json(),
+          resTrans && resTrans.ok ? resTrans.json() : Promise.resolve({ data: { ayahs: [] } })
+        ]);
 
         if (dataArabic?.data?.ayahs && dataArabic.data.ayahs.length > 0) {
           parsed = parseAyahData(dataArabic.data.ayahs, dataTrans.data?.ayahs || [], pageNum);
@@ -470,7 +615,7 @@ export default function AliyahMemoriseView({
         setActiveWordIdx(0);
         setPageInputVal(String(pageNum));
         setMistakesLog([]);
-        localStorage.setItem('aliyah_memorise_last_page', String(pageNum));
+        setUserScopedItem('aliyah_memorise_last_page', String(pageNum));
       } else {
         showToast('Unable to load Quran page. Check connection and try again.');
       }
@@ -489,6 +634,24 @@ export default function AliyahMemoriseView({
   useEffect(() => {
     loadPage(currentPageNumber);
   }, [currentPageNumber, loadPage]);
+
+  useEffect(() => {
+    const handleAccountSwitch = () => {
+      const nextSavedPage = Number(getUserScopedItem('aliyah_memorise_last_page')) || 1;
+      setMistakesLog([]);
+      setPageMistakeHits(0);
+      pageMistakeHitsRef.current = 0;
+      setPageHasanatEarned(0);
+      setPageCompleted(false);
+      setShowFinalVerdictModal(false);
+      setActiveTajweedAlert(null);
+      setIsSurahDirectoryOpen(false);
+      setCurrentPageNumber(nextSavedPage);
+      setPageInputVal(String(nextSavedPage));
+    };
+    window.addEventListener('sanctuary_account_switched', handleAccountSwitch);
+    return () => window.removeEventListener('sanctuary_account_switched', handleAccountSwitch);
+  }, []);
 
   // Derived Metadata
   const activeAyah = pageAyahs[activeAyahPageIdx];
@@ -548,34 +711,51 @@ export default function AliyahMemoriseView({
     return Math.round((totalCorrect / (totalCorrect + totalMistakes)) * 100);
   }, [pageAyahs]);
 
-  // Helper: checks if any candidate token (primary or ASR alternative or merged pair) matches an expected Arabic word
-  const matchesAnyCandidate = useCallback((expectedArabic: string, candidate: TokenCandidate, strict = false): string | null => {
-    if (isWordMatch(expectedArabic, candidate.token, { strict })) return candidate.token;
-    for (const alt of candidate.alts) {
-      if (alt && isWordMatch(expectedArabic, alt, { strict })) return alt;
+  // Fast pre-indexed word check (supports primary, ASR alternatives, and 2-token ASR splits)
+  const matchesAnyWordCandidate = useCallback((wordObj: AyahWord, candidate: TokenCandidate, strict = false): string | null => {
+    const matchFn = (spokenNorm: string) =>
+      wordObj.prepared
+        ? isPreparedWordMatch(wordObj.prepared, spokenNorm, strict)
+        : isWordMatch(wordObj.arabic, spokenNorm, { strict });
+
+    if (matchFn(candidate.token)) return candidate.token;
+    for (let i = 0; i < candidate.alts.length; i++) {
+      const alt = candidate.alts[i];
+      if (alt && matchFn(alt)) return alt;
     }
     if (candidate.nextToken) {
       const merged = `${candidate.token}${candidate.nextToken}`;
-      if (isWordMatch(expectedArabic, merged, { strict })) return `${candidate.token} ${candidate.nextToken}`;
+      if (matchFn(merged)) return `${candidate.token} ${candidate.nextToken}`;
     }
     return null;
   }, []);
 
-  // 3. IMPROVED LIVE WORD RECOGNISER WITH PERSISTENT RED MISTAKES + SELF-CORRECTION
+  // 3. ULTRA-FAST COPY-ON-WRITE LIVE WORD RECOGNISER WITH PERSISTENT RED MISTAKES + SELF-CORRECTION
   const processTokenCandidates = useCallback((candidates: TokenCandidate[]) => {
     const currAyahs = pageAyahsRef.current;
     if (!currAyahs || currAyahs.length === 0 || candidates.length === 0) return;
 
-    // Deep-clone ayahs & words for clean atomic state update across multiple tokens/ayahs
-    const workingAyahs: PageAyah[] = currAyahs.map(a => ({
-      ...a,
-      words: a.words.map(w => ({ ...w }))
-    }));
+    // Copy-On-Write: only clone ayahs/words that actually mutate in this batch!
+    const workingAyahs: PageAyah[] = currAyahs.slice();
+    const clonedAyahSet = new Set<number>();
+    const ensureMutableAyah = (idx: number): PageAyah | undefined => {
+      const base = workingAyahs[idx];
+      if (!base) return undefined;
+      if (!clonedAyahSet.has(idx)) {
+        clonedAyahSet.add(idx);
+        workingAyahs[idx] = {
+          ...base,
+          words: base.words.map(w => ({ ...w }))
+        };
+      }
+      return workingAyahs[idx];
+    };
 
     let aIdx = Math.min(activeAyahRef.current, workingAyahs.length - 1);
     let wIdx = activeWordRef.current;
     let completedPageCleanly = false;
     let completedAyahDelta = 0;
+    let anyWordStateChanged = false;
 
     // Ensure pointer points inside current ayah bounds
     if (workingAyahs[aIdx] && wIdx >= workingAyahs[aIdx].words.length) {
@@ -636,9 +816,9 @@ export default function AliyahMemoriseView({
       if (wIdx + 1 < curAyah.words.length) {
         wIdx++;
       } else {
-        // Finished this ayah — preserve all 'mistake' words as red!
-        if (!curAyah.isRecited) {
-          curAyah.isRecited = true;
+        const mutAyah = ensureMutableAyah(aIdx)!;
+        if (!mutAyah.isRecited) {
+          mutAyah.isRecited = true;
           completedAyahDelta++;
         }
         if (aIdx + 1 < workingAyahs.length) {
@@ -646,7 +826,7 @@ export default function AliyahMemoriseView({
           wIdx = 0;
           tarteelAudio.playTone('advance');
         } else {
-          wIdx = curAyah.words.length;
+          wIdx = mutAyah.words.length;
           completedPageCleanly = true;
         }
       }
@@ -667,7 +847,7 @@ export default function AliyahMemoriseView({
         curAyah.surahNumber !== 1 &&
         curAyah.words[0] &&
         isOpeningDevotionalWord(token) &&
-        !matchesAnyCandidate(curAyah.words[0].arabic, cand)
+        !matchesAnyWordCandidate(curAyah.words[0], cand)
       ) {
         continue;
       }
@@ -676,22 +856,24 @@ export default function AliyahMemoriseView({
 
       // A. Primary check: Does spoken word match current active expected word?
       if (activeWord) {
-        const matchedStr = matchesAnyCandidate(activeWord.arabic, cand, false);
+        const matchedStr = matchesAnyWordCandidate(activeWord, cand, false);
         if (matchedStr) {
-          const wasMistake = activeWord.status === 'mistake';
-          activeWord.status = 'correct';
-          activeWord.detectedSpoken = matchedStr;
-          activeWord.problemReason = undefined;
-          activeWord.tajweedTip = undefined;
+          const mutAyah = ensureMutableAyah(aIdx)!;
+          const mutWord = mutAyah.words[wIdx];
+          const wasMistake = mutWord.status === 'mistake';
+          mutWord.status = 'correct';
+          mutWord.detectedSpoken = matchedStr;
+          mutWord.problemReason = undefined;
+          mutWord.tajweedTip = undefined;
+          anyWordStateChanged = true;
 
           tarteelAudio.playTone('correct');
           if (wasMistake) {
-            resolveMistakeEntry(curAyah, wIdx);
-            showCorrectionFlash(activeWord.arabic);
+            resolveMistakeEntry(mutAyah, wIdx);
+            showCorrectionFlash(mutWord.arabic);
           }
           setActiveTajweedAlert(null);
 
-          // If match used merged nextToken, consume nextToken too
           if (matchedStr.includes(' ') && cand.nextToken) {
             cIdx++;
           }
@@ -699,16 +881,41 @@ export default function AliyahMemoriseView({
           advancePointerPastWord();
           continue;
         }
+
+        // A2. Handle ASR merging 2 consecutive short Quranic words into 1 spoken token (e.g. يا + أيها -> يايها)
+        const nextWord = wIdx + 1 < curAyah.words.length ? curAyah.words[wIdx + 1] : null;
+        if (nextWord) {
+          const combinedPrepared = prepareWordMatcher(`${activeWord.arabic} ${nextWord.arabic}`);
+          const mergedMatch =
+            isPreparedWordMatch(combinedPrepared, token, false) ||
+            cand.alts.some(alt => alt && isPreparedWordMatch(combinedPrepared, alt, false));
+          if (mergedMatch) {
+            const mutAyah = ensureMutableAyah(aIdx)!;
+            [wIdx, wIdx + 1].forEach(idxToMark => {
+              const w = mutAyah.words[idxToMark];
+              const wasErr = w.status === 'mistake';
+              w.status = 'correct';
+              w.detectedSpoken = token;
+              w.problemReason = undefined;
+              w.tajweedTip = undefined;
+              if (wasErr) resolveMistakeEntry(mutAyah, idxToMark);
+            });
+            anyWordStateChanged = true;
+            tarteelAudio.playTone('correct');
+            setActiveTajweedAlert(null);
+            advancePointerPastWord();
+            advancePointerPastWord();
+            continue;
+          }
+        }
       }
 
       // B. Self-Correction Check: Did user re-read ANY previous red 'mistake' word on this page?
-      // Check current ayah first (nearest backward, then any other words), then other ayahs on page (most recent first).
       let correctedLocation: { ayahIdx: number; wordIdx: number; matched: string } | null = null;
 
-      // Scan current ayah mistake words
       for (let back = wIdx - 1; back >= 0; back--) {
         if (curAyah.words[back].status === 'mistake') {
-          const m = matchesAnyCandidate(curAyah.words[back].arabic, cand, true);
+          const m = matchesAnyWordCandidate(curAyah.words[back], cand, true);
           if (m) {
             correctedLocation = { ayahIdx: aIdx, wordIdx: back, matched: m };
             break;
@@ -718,7 +925,7 @@ export default function AliyahMemoriseView({
       if (!correctedLocation) {
         for (let fwd = wIdx + 1; fwd < curAyah.words.length; fwd++) {
           if (curAyah.words[fwd].status === 'mistake') {
-            const m = matchesAnyCandidate(curAyah.words[fwd].arabic, cand, true);
+            const m = matchesAnyWordCandidate(curAyah.words[fwd], cand, true);
             if (m) {
               correctedLocation = { ayahIdx: aIdx, wordIdx: fwd, matched: m };
               break;
@@ -726,14 +933,13 @@ export default function AliyahMemoriseView({
           }
         }
       }
-      // Scan other ayahs on the current page (most recent first)
       if (!correctedLocation) {
         for (let oa = workingAyahs.length - 1; oa >= 0; oa--) {
           if (oa === aIdx) continue;
           const otherAyah = workingAyahs[oa];
           for (let ow = otherAyah.words.length - 1; ow >= 0; ow--) {
             if (otherAyah.words[ow].status === 'mistake') {
-              const m = matchesAnyCandidate(otherAyah.words[ow].arabic, cand, true);
+              const m = matchesAnyWordCandidate(otherAyah.words[ow], cand, true);
               if (m) {
                 correctedLocation = { ayahIdx: oa, wordIdx: ow, matched: m };
                 break;
@@ -745,12 +951,13 @@ export default function AliyahMemoriseView({
       }
 
       if (correctedLocation) {
-        const targetAyah = workingAyahs[correctedLocation.ayahIdx];
+        const targetAyah = ensureMutableAyah(correctedLocation.ayahIdx)!;
         const targetWord = targetAyah.words[correctedLocation.wordIdx];
         targetWord.status = 'correct';
         targetWord.detectedSpoken = correctedLocation.matched;
         targetWord.problemReason = undefined;
         targetWord.tajweedTip = undefined;
+        anyWordStateChanged = true;
 
         tarteelAudio.playTone('correct');
         resolveMistakeEntry(targetAyah, correctedLocation.wordIdx);
@@ -762,18 +969,16 @@ export default function AliyahMemoriseView({
         if (correctedLocation.matched.includes(' ') && cand.nextToken) {
           cIdx++;
         }
-        // Keep recitation pointer unblocked where user left off so they can keep reading seamlessly!
         continue;
       }
 
-      // If pointer is already past the end of the page, stop after self-correction checks
       if (!activeWord) continue;
 
-      // C. Lookahead 1–3 words ahead in current ayah (reciter skipped words — mark skipped red, advance!)
+      // C. Lookahead 1–3 words ahead in current ayah
       let lookAheadIdx = -1;
       let lookMatchedStr: string | null = null;
       for (let next = wIdx + 1; next < Math.min(wIdx + 4, curAyah.words.length); next++) {
-        const m = matchesAnyCandidate(curAyah.words[next].arabic, cand, false);
+        const m = matchesAnyWordCandidate(curAyah.words[next], cand, false);
         if (m) {
           lookAheadIdx = next;
           lookMatchedStr = m;
@@ -782,15 +987,16 @@ export default function AliyahMemoriseView({
       }
 
       if (lookAheadIdx !== -1 && lookMatchedStr) {
+        const mutAyah = ensureMutableAyah(aIdx)!;
         for (let s = wIdx; s < lookAheadIdx; s++) {
-          const skippedW = curAyah.words[s];
+          const skippedW = mutAyah.words[s];
           if (skippedW.status !== 'correct') {
             const diag = diagnoseTajweedDiscrepancy(skippedW.arabic, '(Skipped)');
             skippedW.status = 'mistake';
             skippedW.problemReason = diag.reason;
             skippedW.tajweedTip = diag.tip;
             skippedW.detectedSpoken = '(Skipped)';
-            pushMistakeEntry(curAyah, aIdx, s, skippedW.arabic, '(Skipped)', diag.reason, diag.tip);
+            pushMistakeEntry(mutAyah, aIdx, s, skippedW.arabic, '(Skipped)', diag.reason, diag.tip);
             setActiveTajweedAlert({
               word: skippedW.arabic,
               spoken: '(Skipped)',
@@ -802,15 +1008,16 @@ export default function AliyahMemoriseView({
           }
         }
 
-        const landedWord = curAyah.words[lookAheadIdx];
+        const landedWord = mutAyah.words[lookAheadIdx];
         const wasMistake = landedWord.status === 'mistake';
         landedWord.status = 'correct';
         landedWord.detectedSpoken = lookMatchedStr;
         landedWord.problemReason = undefined;
         landedWord.tajweedTip = undefined;
+        anyWordStateChanged = true;
         tarteelAudio.playTone('correct');
         if (wasMistake) {
-          resolveMistakeEntry(curAyah, lookAheadIdx);
+          resolveMistakeEntry(mutAyah, lookAheadIdx);
           showCorrectionFlash(landedWord.arabic);
         }
 
@@ -822,77 +1029,89 @@ export default function AliyahMemoriseView({
         continue;
       }
 
-      // D. Next-Ayah Lookahead (if reciter is near end of current ayah and starts next ayah)
+      // D. Next-Ayah Lookahead
       const nextAyahObj = aIdx + 1 < workingAyahs.length ? workingAyahs[aIdx + 1] : null;
       if (nextAyahObj && nextAyahObj.words[0] && wIdx >= Math.max(0, curAyah.words.length - 3)) {
-        const nextWordMatch = matchesAnyCandidate(nextAyahObj.words[0].arabic, cand, true);
+        const nextWordMatch = matchesAnyWordCandidate(nextAyahObj.words[0], cand, true);
         if (nextWordMatch) {
-          // Mark any remaining unrecited words at tail of current ayah as skipped mistakes (keep red!)
-          for (let tail = wIdx; tail < curAyah.words.length; tail++) {
-            const tailW = curAyah.words[tail];
+          const mutCurAyah = ensureMutableAyah(aIdx)!;
+          for (let tail = wIdx; tail < mutCurAyah.words.length; tail++) {
+            const tailW = mutCurAyah.words[tail];
             if (tailW.status !== 'correct') {
               const diag = diagnoseTajweedDiscrepancy(tailW.arabic, '(Skipped)');
               tailW.status = 'mistake';
               tailW.problemReason = diag.reason;
               tailW.tajweedTip = diag.tip;
               tailW.detectedSpoken = '(Skipped)';
-              pushMistakeEntry(curAyah, aIdx, tail, tailW.arabic, '(Skipped)', diag.reason, diag.tip);
+              pushMistakeEntry(mutCurAyah, aIdx, tail, tailW.arabic, '(Skipped)', diag.reason, diag.tip);
             }
           }
-          if (!curAyah.isRecited) {
-            curAyah.isRecited = true;
+          if (!mutCurAyah.isRecited) {
+            mutCurAyah.isRecited = true;
             completedAyahDelta++;
           }
           aIdx++;
           wIdx = 0;
-          const firstNextW = nextAyahObj.words[0];
+          const mutNextAyah = ensureMutableAyah(aIdx)!;
+          const firstNextW = mutNextAyah.words[0];
           firstNextW.status = 'correct';
           firstNextW.detectedSpoken = nextWordMatch;
           firstNextW.problemReason = undefined;
           firstNextW.tajweedTip = undefined;
+          anyWordStateChanged = true;
           tarteelAudio.playTone('advance');
           advancePointerPastWord();
           continue;
         }
       }
 
-      // E. Genuine mismatch on active word -> Mark RED ('mistake') AND ADVANCE forward so reciter can continue!
+      // E. Genuine mismatch on active word -> Mark RED ('mistake') AND ADVANCE forward!
       if (token.length >= 2) {
-        const diag = diagnoseTajweedDiscrepancy(activeWord.arabic, token);
-        activeWord.status = 'mistake';
-        activeWord.problemReason = diag.reason;
-        activeWord.tajweedTip = diag.tip;
-        activeWord.detectedSpoken = token;
+        const mutAyah = ensureMutableAyah(aIdx)!;
+        const mutWord = mutAyah.words[wIdx];
+        const diag = diagnoseTajweedDiscrepancy(mutWord.arabic, token);
+        mutWord.status = 'mistake';
+        mutWord.problemReason = diag.reason;
+        mutWord.tajweedTip = diag.tip;
+        mutWord.detectedSpoken = token;
+        anyWordStateChanged = true;
 
         tarteelAudio.playTone('mistake');
         setActiveTajweedAlert({
-          word: activeWord.arabic,
+          word: mutWord.arabic,
           spoken: token,
           reason: diag.reason,
           tip: diag.tip,
           ayahIdx: aIdx,
           wordIdx: wIdx
         });
-        pushMistakeEntry(curAyah, aIdx, wIdx, activeWord.arabic, token, diag.reason, diag.tip);
-
-        // Advance pointer so the reciter never gets blocked on a mistake
+        pushMistakeEntry(mutAyah, aIdx, wIdx, mutWord.arabic, token, diag.reason, diag.tip);
         advancePointerPastWord();
       }
     }
 
-    // Update Ayah active flags without wiping red mistake words!
-    const finalizedAyahs = workingAyahs.map((a, idx) => ({
-      ...a,
-      isActive: idx === aIdx
-    }));
+    // Only update Ayah active flags on ayahs whose isActive changed
+    let finalizedAyahs = workingAyahs;
+    for (let idx = 0; idx < workingAyahs.length; idx++) {
+      const shouldBeActive = idx === aIdx;
+      if (workingAyahs[idx].isActive !== shouldBeActive) {
+        if (finalizedAyahs === workingAyahs && !clonedAyahSet.has(idx)) {
+          finalizedAyahs = workingAyahs.slice();
+        }
+        finalizedAyahs[idx] = { ...workingAyahs[idx], isActive: shouldBeActive };
+        anyWordStateChanged = true;
+      }
+    }
 
-    setPageAyahs(finalizedAyahs);
+    if (anyWordStateChanged) {
+      setPageAyahs(finalizedAyahs);
+    }
     setActiveAyahPageIdx(aIdx);
     setActiveWordIdx(wIdx);
     setPeekedWordId(null);
 
     if (completedAyahDelta > 0) {
-      const ayahReward = completedAyahDelta; // Modest: +1 Hasanat per ayah completed
+      const ayahReward = completedAyahDelta;
       if (addHasanat) addHasanat(ayahReward);
       setPageHasanatEarned(prev => prev + ayahReward);
     }
@@ -905,11 +1124,11 @@ export default function AliyahMemoriseView({
       ayah.words.every(w => w.status === 'correct' || w.status === 'mistake')
     );
 
-    if (completedPageCleanly || (pageCompleted && remainingMistakes === 0 && allWordsAttempted)) {
+    if (completedPageCleanly || (pageCompletedRef.current && remainingMistakes === 0 && allWordsAttempted)) {
       setPageCompleted(true);
       if (remainingMistakes === 0) {
         tarteelAudio.playTone('complete');
-        const pageBonus = 5; // Modest page completion reward
+        const pageBonus = 5;
         if (addHasanat) addHasanat(pageBonus);
         setPageHasanatEarned(prev => prev + pageBonus);
         setShowFinalVerdictModal(true);
@@ -918,7 +1137,7 @@ export default function AliyahMemoriseView({
         setShowFinalVerdictModal(true);
       }
     }
-  }, [addHasanat, matchesAnyCandidate, pageCompleted, showCorrectionFlash]);
+  }, [addHasanat, currentPageNumber, matchesAnyWordCandidate, showCorrectionFlash]);
 
   // Convenience wrapper for plain text (used by Simulator buttons)
   const processSpokenTokens = useCallback((spokenText: string) => {
@@ -932,11 +1151,122 @@ export default function AliyahMemoriseView({
     processTokenCandidates(candidates);
   }, [processTokenCandidates]);
 
-  // 4. SPEECH RECOGNITION LIFECYCLE (Incremental Token Tracking — No Double-Firing on Interim Results)
+  // Unified ultra-fast streaming handler for both Web Speech API and Native Android SpeechRecognizer
+  const handleStreamingTranscripts = useCallback((rIdx: number, rawTranscripts: string[], isFinal: boolean) => {
+    if (tailFlushTimerRef.current) {
+      clearTimeout(tailFlushTimerRef.current);
+      tailFlushTimerRef.current = null;
+    }
+
+    const primaryRaw = rawTranscripts[0] || '';
+    const trimmedRaw = primaryRaw.trim();
+    if (trimmedRaw && trimmedRaw !== lastTranscriptRef.current) {
+      lastTranscriptRef.current = trimmedRaw;
+      setSpokenTranscript(trimmedRaw);
+    }
+
+    const primaryTokens = normalizeArabicText(primaryRaw).split(/\s+/).filter(Boolean);
+    if (primaryTokens.length === 0) return;
+
+    const altTokenLists: string[][] = [];
+    for (let i = 1; i < rawTranscripts.length; i++) {
+      const altStr = normalizeArabicText(rawTranscripts[i] || '');
+      if (altStr) altTokenLists.push(altStr.split(/\s+/).filter(Boolean));
+    }
+
+    let consumed = consumedTokensPerResultRef.current[rIdx] ?? 0;
+    if (consumed > primaryTokens.length) consumed = primaryTokens.length;
+
+    const readyCandidates: TokenCandidate[] = [];
+    const limit = isFinal ? primaryTokens.length : Math.max(consumed, primaryTokens.length - 1);
+
+    for (let t = consumed; t < limit; t++) {
+      const altsForToken = altTokenLists
+        .map(list => list[t])
+        .filter((v): v is string => Boolean(v && v !== primaryTokens[t]));
+      readyCandidates.push({
+        token: primaryTokens[t],
+        alts: altsForToken,
+        nextToken: primaryTokens[t + 1]
+      });
+      consumed = t + 1;
+    }
+
+    // Trailing interim token: instant opportunistic match (0ms) OR 360ms stability flush
+    if (!isFinal && consumed === primaryTokens.length - 1) {
+      const tailToken = primaryTokens[consumed];
+      const curAyahs = pageAyahsRef.current;
+      const curAyah = curAyahs[activeAyahRef.current];
+      const curWord = curAyah?.words[activeWordRef.current];
+      const nextWord = curAyah?.words[activeWordRef.current + 1];
+      const tailAlts = altTokenLists
+        .map(list => list[consumed])
+        .filter((v): v is string => Boolean(v && v !== tailToken));
+      const cand: TokenCandidate = { token: tailToken, alts: tailAlts };
+
+      const matchesExpected = curWord && matchesAnyWordCandidate(curWord, cand, false);
+      const matchesMerged =
+        curWord &&
+        nextWord &&
+        (() => {
+          const combined = prepareWordMatcher(`${curWord.arabic} ${nextWord.arabic}`);
+          return (
+            isPreparedWordMatch(combined, tailToken, false) ||
+            tailAlts.some(alt => isPreparedWordMatch(combined, alt, false))
+          );
+        })();
+      const matchesAnyMistake = curAyahs.some(a =>
+        a.words.some(w => w.status === 'mistake' && matchesAnyWordCandidate(w, cand, true))
+      );
+      const matchesLookahead = curAyah?.words
+        .slice(activeWordRef.current + 1, activeWordRef.current + 4)
+        .some(w => matchesAnyWordCandidate(w, cand, false));
+      const nextAyahObj = activeAyahRef.current + 1 < curAyahs.length ? curAyahs[activeAyahRef.current + 1] : null;
+      const matchesNextAyahStart =
+        nextAyahObj?.words[0] &&
+        curAyah &&
+        activeWordRef.current >= Math.max(0, curAyah.words.length - 3) &&
+        matchesAnyWordCandidate(nextAyahObj.words[0], cand, true);
+
+      if (matchesExpected || matchesMerged || matchesAnyMistake || matchesLookahead || matchesNextAyahStart) {
+        readyCandidates.push(cand);
+        consumed = primaryTokens.length;
+      } else if (tailToken.length >= 2 && isListeningRef.current) {
+        const expectedTailCount = primaryTokens.length;
+        tailFlushTimerRef.current = setTimeout(() => {
+          tailFlushTimerRef.current = null;
+          if (!isListeningRef.current) return;
+          if ((consumedTokensPerResultRef.current[rIdx] ?? 0) < expectedTailCount) {
+            consumedTokensPerResultRef.current[rIdx] = expectedTailCount;
+            processTokenCandidates([cand]);
+          }
+        }, 360);
+      }
+    }
+
+    consumedTokensPerResultRef.current[rIdx] = consumed;
+    if (readyCandidates.length > 0) {
+      processTokenCandidates(readyCandidates);
+    }
+  }, [matchesAnyWordCandidate, processTokenCandidates]);
+
+  // 4. SPEECH RECOGNITION LIFECYCLE (Web Speech + Native Android Streaming)
   const stopListening = useCallback(() => {
     setIsListening(false);
     isListeningRef.current = false;
     consumedTokensPerResultRef.current = {};
+    if (tailFlushTimerRef.current) {
+      clearTimeout(tailFlushTimerRef.current);
+      tailFlushTimerRef.current = null;
+    }
+    if (restartTimerRef.current) {
+      clearTimeout(restartTimerRef.current);
+      restartTimerRef.current = null;
+    }
+    if (usingNativeSpeechRef.current) {
+      usingNativeSpeechRef.current = false;
+      NativeAudioBridge.stopNativeSpeech();
+    }
     if (recognitionRef.current) {
       try { recognitionRef.current.abort(); } catch {}
       try { recognitionRef.current.stop(); } catch {}
@@ -944,9 +1274,68 @@ export default function AliyahMemoriseView({
     }
   }, []);
 
-  const startListening = useCallback(() => {
+  const startListening = useCallback(async () => {
+    // Pre-warm audio context immediately on user tap so first chime has zero latency
+    tarteelAudio.warmUp();
+    consumedTokensPerResultRef.current = {};
+    lastTranscriptRef.current = '';
+
+    // Fast Native Android SpeechRecognizer path inside APK/AAB
+    if (NativeAudioBridge.isAndroidNative()) {
+      if (!NativeAudioBridge.hasMicPermission()) {
+        const granted = await NativeAudioBridge.requestMicPermission();
+        if (!granted) {
+          showToast('Microphone permission is required to listen to your recitation.');
+          return;
+        }
+      }
+      if (NativeAudioBridge.hasNativeSpeechRecognizer()) {
+        setIsListening(true);
+        isListeningRef.current = true;
+        usingNativeSpeechRef.current = true;
+        nativeUtteranceSeqRef.current = 0;
+
+        const started = NativeAudioBridge.startNativeSpeech('ar-SA', {
+          onState: (state) => {
+            if (state === 'stopped') {
+              setIsListening(false);
+              isListeningRef.current = false;
+              usingNativeSpeechRef.current = false;
+            }
+          },
+          onPartial: (alts) => {
+            if (!isListeningRef.current || alts.length === 0) return;
+            handleStreamingTranscripts(nativeUtteranceSeqRef.current, alts, false);
+          },
+          onFinal: (alts) => {
+            if (!isListeningRef.current) return;
+            const seq = nativeUtteranceSeqRef.current;
+            if (alts.length > 0) {
+              handleStreamingTranscripts(seq, alts, true);
+            }
+            nativeUtteranceSeqRef.current = seq + 1;
+          },
+          onError: (code) => {
+            stopListening();
+            if (code === 'not-allowed') {
+              showToast('Microphone permission is required to listen to your recitation.');
+            } else if (code === 'language-unavailable') {
+              showToast('Arabic speech recognition pack is unavailable on this device.');
+            } else {
+              showToast('Speech listener paused. Tap mic to resume or use the Simulator.');
+            }
+          }
+        });
+
+        if (started) return;
+        usingNativeSpeechRef.current = false;
+      }
+    }
+
     const SpeechRecognition = (window as any).SpeechRecognition || (window as any).webkitSpeechRecognition;
     if (!SpeechRecognition) {
+      setIsListening(false);
+      isListeningRef.current = false;
       showToast('Speech recognition requires Chrome, Safari, or Edge. You can use the Simulator below.');
       setIsTestModeOpen(true);
       return;
@@ -957,89 +1346,48 @@ export default function AliyahMemoriseView({
         try { recognitionRef.current.abort(); } catch {}
       }
 
-      consumedTokensPerResultRef.current = {};
+      // Optimistic instant mic UI state on tap
+      setIsListening(true);
+      isListeningRef.current = true;
+
       const recognition = new SpeechRecognition();
       recognition.continuous = true;
       recognition.interimResults = true;
       recognition.lang = 'ar-SA';
-      recognition.maxAlternatives = 3;
+      recognition.maxAlternatives = 2;
       recognitionRef.current = recognition;
+
+      let lastStartAt = Date.now();
+      let consecutiveRapidStops = 0;
 
       recognition.onstart = () => {
         consumedTokensPerResultRef.current = {};
+        lastStartAt = Date.now();
         setIsListening(true);
         isListeningRef.current = true;
       };
 
       recognition.onresult = (event: any) => {
-        const displayParts: string[] = [];
-        const readyCandidates: TokenCandidate[] = [];
+        consecutiveRapidStops = 0;
+        const displaySegments: string[] = [];
 
         for (let rIdx = event.resultIndex; rIdx < event.results.length; rIdx++) {
           const result = event.results[rIdx];
-          const primaryRaw = result[0]?.transcript || '';
-          if (primaryRaw.trim()) displayParts.push(primaryRaw.trim());
-
-          const primaryTokens = normalizeArabicText(primaryRaw).split(/\s+/).filter(Boolean);
-          if (primaryTokens.length === 0) continue;
-
-          // Collect alternative token lists from ASR alternatives 1..2
-          const altTokenLists: string[][] = [];
-          for (let altIdx = 1; altIdx < result.length; altIdx++) {
-            const altStr = normalizeArabicText(result[altIdx]?.transcript || '');
-            if (altStr) altTokenLists.push(altStr.split(/\s+/).filter(Boolean));
+          const transcripts: string[] = [];
+          for (let altIdx = 0; altIdx < result.length; altIdx++) {
+            const t = result[altIdx]?.transcript;
+            if (t) transcripts.push(t);
           }
-
-          let consumed = consumedTokensPerResultRef.current[rIdx] ?? 0;
-          if (consumed > primaryTokens.length) consumed = primaryTokens.length;
-
-          // For interim results, hold the very last token unless it ALREADY matches expected active word or a mistake word
-          const limit = result.isFinal ? primaryTokens.length : Math.max(consumed, primaryTokens.length - 1);
-
-          for (let t = consumed; t < limit; t++) {
-            const altsForToken = altTokenLists
-              .map(list => list[t])
-              .filter((v): v is string => Boolean(v && v !== primaryTokens[t]));
-            readyCandidates.push({
-              token: primaryTokens[t],
-              alts: altsForToken,
-              nextToken: primaryTokens[t + 1]
-            });
-            consumed = t + 1;
+          if (transcripts[0]?.trim()) {
+            displaySegments.push(transcripts[0].trim());
           }
-
-          // Opportunistic instant-match for the trailing interim token (zero latency green highlight!)
-          if (!result.isFinal && consumed === primaryTokens.length - 1) {
-            const tailToken = primaryTokens[consumed];
-            const curAyahs = pageAyahsRef.current;
-            const curAyah = curAyahs[activeAyahRef.current];
-            const curWord = curAyah?.words[activeWordRef.current];
-            const tailAlts = altTokenLists
-              .map(list => list[consumed])
-              .filter((v): v is string => Boolean(v && v !== tailToken));
-            const cand: TokenCandidate = { token: tailToken, alts: tailAlts };
-
-            const matchesExpected = curWord && matchesAnyCandidate(curWord.arabic, cand, false);
-            const matchesAnyMistake = curAyahs.some(a =>
-              a.words.some(w => w.status === 'mistake' && matchesAnyCandidate(w.arabic, cand, true))
-            );
-            const matchesLookahead = curAyah?.words
-              .slice(activeWordRef.current + 1, activeWordRef.current + 3)
-              .some(w => matchesAnyCandidate(w.arabic, cand, true));
-
-            if (matchesExpected || matchesAnyMistake || matchesLookahead) {
-              readyCandidates.push(cand);
-              consumed = primaryTokens.length;
-            }
-          }
-
-          consumedTokensPerResultRef.current[rIdx] = consumed;
+          handleStreamingTranscripts(rIdx, transcripts, Boolean(result.isFinal));
         }
 
-        const cleanDisplay = displayParts.join(' ').trim();
-        if (cleanDisplay) setSpokenTranscript(cleanDisplay);
-        if (readyCandidates.length > 0) {
-          processTokenCandidates(readyCandidates);
+        const joined = displaySegments.join(' ').trim();
+        if (joined && joined !== lastTranscriptRef.current) {
+          lastTranscriptRef.current = joined;
+          setSpokenTranscript(joined);
         }
       };
 
@@ -1055,14 +1403,26 @@ export default function AliyahMemoriseView({
 
       recognition.onend = () => {
         consumedTokensPerResultRef.current = {};
+        if (tailFlushTimerRef.current) {
+          clearTimeout(tailFlushTimerRef.current);
+          tailFlushTimerRef.current = null;
+        }
         if (isListeningRef.current) {
-          setTimeout(() => {
+          const elapsed = Date.now() - lastStartAt;
+          if (elapsed < 450) {
+            consecutiveRapidStops += 1;
+          } else {
+            consecutiveRapidStops = 0;
+          }
+          const delay = consecutiveRapidStops === 0 ? 15 : Math.min(250, 60 * consecutiveRapidStops);
+          restartTimerRef.current = setTimeout(() => {
             if (isListeningRef.current) {
               try {
+                lastStartAt = Date.now();
                 recognition.start();
               } catch {}
             }
-          }, 220);
+          }, delay);
         } else {
           setIsListening(false);
         }
@@ -1072,7 +1432,7 @@ export default function AliyahMemoriseView({
     } catch {
       stopListening();
     }
-  }, [matchesAnyCandidate, processTokenCandidates, showToast, stopListening]);
+  }, [handleStreamingTranscripts, showToast, stopListening]);
 
   // Clean up speech recognition & audio on unmount
   useEffect(() => {
@@ -1124,6 +1484,10 @@ export default function AliyahMemoriseView({
   // Reset Page
   const handleResetPage = () => {
     consumedTokensPerResultRef.current = {};
+    if (tailFlushTimerRef.current) {
+      clearTimeout(tailFlushTimerRef.current);
+      tailFlushTimerRef.current = null;
+    }
     pageMistakeHitsRef.current = 0;
     setPageMistakeHits(0);
     setPageHasanatEarned(0);
@@ -1151,11 +1515,11 @@ export default function AliyahMemoriseView({
   };
 
   // Jump pointer cleanly to a specific word (e.g. a red mistake word to re-recite it)
-  const jumpToWord = (ayahIdx: number, wordIdx: number) => {
+  const jumpToWord = useCallback((ayahIdx: number, wordIdx: number) => {
     setActiveAyahPageIdx(ayahIdx);
     setActiveWordIdx(wordIdx);
     setShowMistakesDrawer(false);
-    const targetWord = pageAyahs[ayahIdx]?.words[wordIdx];
+    const targetWord = pageAyahsRef.current[ayahIdx]?.words[wordIdx];
     if (targetWord && targetWord.status === 'mistake') {
       const diag = diagnoseTajweedDiscrepancy(targetWord.arabic, targetWord.detectedSpoken || '');
       setActiveTajweedAlert({
@@ -1167,7 +1531,19 @@ export default function AliyahMemoriseView({
         wordIdx
       });
     }
-  };
+  }, []);
+
+  const handleSelectAyahBlock = useCallback((ayahIdx: number) => {
+    setActiveAyahPageIdx(ayahIdx);
+    setActiveWordIdx(0);
+  }, []);
+
+  const handleSelectWordBlock = useCallback((ayahIdx: number, wordIdx: number, word: AyahWord) => {
+    jumpToWord(ayahIdx, wordIdx);
+    if (tarteelMode === 'first_letters' && word.status !== 'correct' && word.status !== 'mistake') {
+      setPeekedWordId(word.id);
+    }
+  }, [jumpToWord, tarteelMode]);
 
   // 6. QARI AUDIO PLAYBACK
   const toggleQariAudio = () => {
@@ -2121,107 +2497,20 @@ Provide a structured Tajweed Audit. Return ONLY valid JSON in this exact structu
                     textJustify: 'inter-word'
                   }}
                 >
-                  {pageAyahs.map((ayah, aIdx) => {
-                    const isCurrentAyah = activeAyahPageIdx === aIdx;
-
-                    return (
-                      <span
-                        key={ayah.number}
-                        onClick={() => {
-                          setActiveAyahPageIdx(aIdx);
-                          setActiveWordIdx(0);
-                        }}
-                        className={`inline transition-colors duration-200 cursor-pointer rounded-md px-0.5 ${
-                          isCurrentAyah ? themeTokens.activeAyahTint : ''
-                        }`}
-                      >
-                        {ayah.words.map((word, wIdx) => {
-                          const isWordActive = isCurrentAyah && activeWordIdx === wIdx;
-                          const isWordCorrect = word.status === 'correct';
-                          const isWordMistake = word.status === 'mistake';
-
-                          let displayText = word.arabic;
-                          let wordClass = '';
-
-                          if (tarteelMode === 'first_letters') {
-                            if (isWordCorrect) {
-                              displayText = word.arabic;
-                              wordClass = 'text-emerald-600 dark:text-emerald-400 font-bold';
-                            } else if (isWordMistake) {
-                              // Reveal mistyped word in RED so user sees what to correct and can re-read it
-                              displayText = word.arabic;
-                              wordClass =
-                                'text-rose-700 dark:text-rose-300 bg-rose-500/20 border-b-2 border-rose-500 rounded px-1 font-bold';
-                            } else if (isWordActive) {
-                              displayText = `${word.firstLetter}ـ…`;
-                              wordClass =
-                                'text-amber-700 dark:text-amber-300 bg-amber-500/20 border-b-2 border-amber-500 rounded px-1 font-bold';
-                            } else {
-                              displayText = `${word.firstLetter}ـ`;
-                              wordClass = 'opacity-70 hover:opacity-100';
-                            }
-                          } else {
-                            // Live Correction mode
-                            if (isWordCorrect) {
-                              displayText = word.arabic;
-                              wordClass = 'text-emerald-600 dark:text-emerald-400 font-bold';
-                            } else if (isWordMistake) {
-                              displayText = word.arabic;
-                              wordClass =
-                                'text-rose-700 dark:text-rose-300 bg-rose-500/20 border-b-2 border-rose-500 rounded px-1 font-bold' +
-                                (isWordActive ? ' ring-2 ring-amber-400/70' : '');
-                            } else if (isWordActive) {
-                              displayText = word.arabic;
-                              wordClass =
-                                'text-amber-700 dark:text-amber-300 bg-amber-500/15 border-b-2 border-amber-500 rounded px-1 font-bold';
-                            }
-                          }
-
-                          return (
-                            <span
-                              key={word.id}
-                              onClick={(e) => {
-                                e.stopPropagation();
-                                jumpToWord(aIdx, wIdx);
-                                if (tarteelMode === 'first_letters' && word.status !== 'correct' && word.status !== 'mistake') {
-                                  setPeekedWordId(word.id);
-                                }
-                              }}
-                              className={`inline-block mx-[3px] transition-colors duration-150 cursor-pointer hover:opacity-80 ${wordClass}`}
-                              title={
-                                isWordMistake
-                                  ? `Incorrect (${word.problemReason || 'Mismatch'}) — Re-read "${word.arabic}" to correct`
-                                  : `Ayah ${ayah.numberInSurah}, Word ${wIdx + 1}`
-                              }
-                            >
-                              {displayText}
-                              {isWordMistake && (
-                                <span
-                                  aria-label="Incorrect word"
-                                  className="inline-block text-[10px] font-sans font-black text-rose-500 mr-0.5 align-super"
-                                >
-                                  !
-                                </span>
-                              )}
-                            </span>
-                          );
-                        })}
-
-                        {/* Ayah End Marker */}
-                        <span className="inline-flex items-center justify-center mx-1.5 align-middle select-none">
-                          <span
-                            className={`inline-flex items-center justify-center w-6 h-6 rounded-full border text-[11px] font-bold transition-colors ${
-                              isCurrentAyah
-                                ? 'border-amber-500 bg-amber-500 text-slate-950 font-black'
-                                : `border-amber-600/50 ${themeTokens.mutedText}`
-                            }`}
-                          >
-                            {toArabicDigits(ayah.numberInSurah)}
-                          </span>
-                        </span>
-                      </span>
-                    );
-                  })}
+                  {pageAyahs.map((ayah, aIdx) => (
+                    <MushafAyahBlock
+                      key={ayah.number}
+                      ayah={ayah}
+                      ayahIndex={aIdx}
+                      isCurrentAyah={activeAyahPageIdx === aIdx}
+                      activeWordIdx={activeWordIdx}
+                      tarteelMode={tarteelMode}
+                      activeAyahTint={themeTokens.activeAyahTint}
+                      mutedText={themeTokens.mutedText}
+                      onSelectAyah={handleSelectAyahBlock}
+                      onSelectWord={handleSelectWordBlock}
+                    />
+                  ))}
                 </div>
 
                 {/* Open Bottom Page Footer Line */}

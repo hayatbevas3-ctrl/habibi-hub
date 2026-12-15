@@ -1,5 +1,14 @@
 import { useState, useEffect, useRef } from 'react';
-import { RECITERS, TRANSLATIONS, SURAH_LIST, getAyahAudioUrl, getAyahAudioFallbackUrls } from '../constants.ts';
+import {
+  RECITERS,
+  TRANSLATIONS,
+  SURAH_LIST,
+  getAyahAudioUrl,
+  getAyahAudioFallbackUrls,
+  isFullSurahReciter,
+  getFullSurahAudioUrl,
+  resolveReciterInfo
+} from '../constants.ts';
 import { Ayah } from '../types.ts';
 import { 
   ChevronLeft, 
@@ -29,6 +38,7 @@ import { notificationService } from '../services/notificationService';
 import { getAudioStreamUrl } from '../lib/api';
 import VerseShareModal from './VerseShareModal.tsx';
 import { QuranAudioService, QuranAudioState, QuranTrack } from '../services/quranAudioService.ts';
+import { setUserScopedItem } from '../lib/userStorage.ts';
 
 interface JuzDetailProps {
   juzIndex: number;
@@ -116,7 +126,7 @@ export default function JuzDetail({
 
   useEffect(() => {
     if (juzIndex) {
-      localStorage.setItem('last-read-quran', JSON.stringify({
+      setUserScopedItem('last-read-quran', JSON.stringify({
         type: 'juz',
         index: juzIndex,
         title: `Juz ${juzIndex}`,
@@ -208,6 +218,49 @@ export default function JuzDetail({
   const playAyah = async (ayah: any) => {
     if (!ayahs || ayahs.length === 0) return;
 
+    const firstSurahNum = ayah?.surah?.number || 1;
+    const surahObj = SURAH_LIST.find(s => s.number === firstSurahNum) || null;
+    const activeReciterObj = resolveReciterInfo(selectedReciter);
+
+    if (isFullSurahReciter(selectedReciter)) {
+      const uniqueSurahNums = Array.from(new Set(ayahs.map(a => a?.surah?.number || 1)));
+      const fullTracks: QuranTrack[] = [];
+      for (const sNum of uniqueSurahNums) {
+        const fullUrl = getFullSurahAudioUrl(selectedReciter, sNum);
+        if (!fullUrl) continue;
+        const firstInSurah = ayahs.find(a => (a?.surah?.number || 1) === sNum);
+        const sInfo = SURAH_LIST.find(s => s.number === sNum);
+        fullTracks.push({
+          number: firstInSurah?.number || sNum,
+          numberInSurah: 1,
+          surahNumber: sNum,
+          surahName: sInfo?.name || firstInSurah?.surah?.name || '',
+          surahEnglishName: firstInSurah?.surahName || sInfo?.englishName || '',
+          textArabic: firstInSurah?.text || sInfo?.name || '',
+          textTranslation: firstInSurah?.translation,
+          audioUrl: getAudioStreamUrl(fullUrl),
+          fallbackUrls: [fullUrl],
+          isFullSurahStream: true
+        });
+      }
+
+      const startIdx = fullTracks.findIndex(t => t.surahNumber === firstSurahNum);
+      if (startIdx === -1) {
+        notificationService.notify(
+          'Surah Recording Unavailable',
+          `${activeReciterObj.name}'s official archive does not include Surah ${surahObj?.englishName || firstSurahNum}.`,
+          'system'
+        );
+        return;
+      }
+
+      QuranAudioService.setAutoPlayNext(autoPlay);
+      QuranAudioService.setPlaylist(fullTracks, surahObj, selectedReciter, startIdx, true);
+      setPlayingAyah(fullTracks[startIdx].number);
+      handleRead(ayah.number);
+      return;
+    }
+
     const tracks: QuranTrack[] = ayahs.map((a) => {
       const sNum = a?.surah?.number || 1;
       const sInfo = SURAH_LIST.find(s => s.number === sNum);
@@ -220,13 +273,12 @@ export default function JuzDetail({
         textArabic: a.text,
         textTranslation: a.translation,
         audioUrl: a.audioBlob ? URL.createObjectURL(a.audioBlob) : getAudioStreamUrl(a.audio),
-        fallbackUrls: a.audioBlob ? undefined : getAyahAudioFallbackUrls(selectedReciter, sNum, a.numberInSurah, a.number)
+        fallbackUrls: a.audioBlob ? undefined : getAyahAudioFallbackUrls(selectedReciter, sNum, a.numberInSurah, a.number),
+        isFullSurahStream: false
       };
     });
 
     const startIndex = ayahs.findIndex(a => a.number === ayah.number);
-    const firstSurahNum = ayah?.surah?.number || 1;
-    const surahObj = SURAH_LIST.find(s => s.number === firstSurahNum) || null;
 
     QuranAudioService.setAutoPlayNext(autoPlay);
     QuranAudioService.setPlaylist(
@@ -388,7 +440,7 @@ export default function JuzDetail({
                   type="text"
                   value={reciterSearch}
                   onChange={(e) => setReciterSearch(e.target.value)}
-                  placeholder="Search reciters (e.g. Ibn Bashiir)..."
+                  placeholder="Search reciters (e.g. Islam Sobhi, Noreen)..."
                   className="w-full bg-transparent text-xs text-white placeholder:text-slate-500 outline-none"
                   autoFocus
                 />
@@ -409,8 +461,8 @@ export default function JuzDetail({
                   <div>
                     <div className="flex items-center gap-1.5">
                       <p className="text-xs font-bold">{r.name}</p>
-                      {r.id === 34 && (
-                        <span className="px-1.5 py-0.5 rounded text-[8px] font-black bg-amber-400/20 text-amber-400 border border-amber-400/30 uppercase tracking-wider">New</span>
+                      {r.fullSurahServer && !r.everyAyahFolder && (
+                        <span className="px-1.5 py-0.5 rounded text-[8px] font-black bg-amber-400/20 text-amber-400 border border-amber-400/30 uppercase tracking-wider">Full Surah</span>
                       )}
                     </div>
                     <p className="text-[9px] text-slate-500">{r.sub}</p>

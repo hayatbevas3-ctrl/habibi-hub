@@ -53,6 +53,7 @@ import {
   mapFirebaseAuthError,
 } from '../lib/sanctuaryAuth.ts';
 import { handleFirestoreError, OperationType } from '../lib/utils.ts';
+import { getUserScopedItem } from '../lib/userStorage.ts';
 import { LANGUAGES, GLOBAL_ADHAN_LIST } from '../constants.ts';
 import { notificationService } from '../services/notificationService';
 import { offlineService, SyncProgress } from '../services/offlineService';
@@ -62,6 +63,7 @@ import { getAudioStreamUrl } from '../lib/api.ts';
 import { apiFetch } from '../lib/api';
 import ProfilePictureLightboxModal from './ProfilePictureLightboxModal';
 import SubscriptionStatusCard from './SubscriptionStatusCard';
+import ConfirmDialog from './ConfirmDialog.tsx';
 import islamicGeometryBg from '../assets/images/resource_islamic_geometry_1795771957337.jpg';
 
 interface ProfileImageProps {
@@ -155,15 +157,19 @@ export default function ProfileView({
   const [saving, setSaving] = useState(false);
   const [nameError, setNameError] = useState<string | null>(null);
   const [androidAuthLoading, setAndroidAuthLoading] = useState(false);
+  const [profileAuthFeedback, setProfileAuthFeedback] = useState<{ type: 'success' | 'error'; message: string } | null>(null);
 
   const handleProfileGoogleSwitch = async () => {
     try {
       setAndroidAuthLoading(true);
+      setProfileAuthFeedback(null);
       await signOut(auth);
       await signInWithGoogle();
     } catch (err: any) {
       if (!err?.cancelled) {
-        notificationService.notify('Google Account Notice', err?.message || 'Could not switch Google account right now.', 'system');
+        const msg = err?.message || 'Could not switch Google account right now.';
+        setProfileAuthFeedback({ type: 'error', message: msg });
+        notificationService.notify('Google Account Notice', msg, 'system');
       }
     } finally {
       setAndroidAuthLoading(false);
@@ -175,10 +181,15 @@ export default function ProfileView({
     if (!email) return;
     try {
       setAndroidAuthLoading(true);
+      setProfileAuthFeedback(null);
       await resetPasswordWithEmail(email);
-      notificationService.notify('Password Reset Sent', `A password reset link was sent to ${email}.`, 'system');
+      const msg = `Password reset link sent to ${email}. Check your inbox or spam folder.`;
+      setProfileAuthFeedback({ type: 'success', message: msg });
+      notificationService.notify('Password Reset Sent', msg, 'system');
     } catch (err: any) {
-      notificationService.notify('Password Reset Error', mapFirebaseAuthError(err), 'system');
+      const msg = mapFirebaseAuthError(err, 'reset');
+      setProfileAuthFeedback({ type: 'error', message: msg });
+      notificationService.notify('Password Reset Error', msg, 'system');
     } finally {
       setAndroidAuthLoading(false);
     }
@@ -490,12 +501,20 @@ export default function ProfileView({
     }
   };
 
+  const [pendingConfirm, setPendingConfirm] = useState<{
+    title: string;
+    message: string;
+    confirmLabel: string;
+    variant: 'danger' | 'warning' | 'primary';
+    onConfirm: () => Promise<void> | void;
+  } | null>(null);
+
   const toggleGlobalReminders = async () => {
     const newVal = !reminders.Global;
     if (newVal) {
       const granted = await notificationService.requestPermission();
       if (!granted) {
-        alert('Please enable notifications in your browser settings to receive alerts.');
+        notificationService.notify('Browser Permission Needed', 'Please enable notifications in your browser settings to receive alerts.', 'system');
         return;
       }
       notificationService.notify('Notifications Active', 'You will now receive alerts for prayers.', 'system');
@@ -523,7 +542,7 @@ export default function ProfileView({
     const file = e.target.files?.[0];
     if (file) {
       if (file.size > 2 * 1024 * 1024) {
-        alert("Audio file too large. Please select a file smaller than 2MB.");
+        notificationService.notify('File Too Large', 'Audio file too large. Please select a file smaller than 2MB.', 'system');
         return;
       }
       const reader = new FileReader();
@@ -575,56 +594,74 @@ export default function ProfileView({
     });
   };
 
-  const toggleOfflineMode = async () => {
+  const toggleOfflineMode = () => {
     if (!offlineMode) {
-      if (confirm('Enable Offline Sanctuary? This will download Quran data (~50MB).')) {
-        startSync();
-      }
+      setPendingConfirm({
+        title: 'Enable Offline Sanctuary',
+        message: 'Download Quran data (~50MB) for offline access?',
+        confirmLabel: 'Enable Offline',
+        variant: 'primary',
+        onConfirm: async () => {
+          setPendingConfirm(null);
+          startSync();
+        }
+      });
     } else {
-      if (confirm('Disable Offline Mode and clear cache?')) {
-        await offlineService.clearCache();
-        setOfflineMode(false);
-        setCacheSize(null);
-        localStorage.removeItem('last-sync-time');
-        setLastSyncTime(null);
-      }
+      setPendingConfirm({
+        title: 'Disable Offline Mode',
+        message: 'Disable Offline Mode and clear cached Quran data?',
+        confirmLabel: 'Disable & Clear',
+        variant: 'warning',
+        onConfirm: async () => {
+          setPendingConfirm(null);
+          await offlineService.clearCache();
+          setOfflineMode(false);
+          setCacheSize(null);
+          localStorage.removeItem('last-sync-time');
+          setLastSyncTime(null);
+        }
+      });
     }
   };
 
-  const handleDeleteAccount = async () => {
+  const executeDeleteAccount = async () => {
     if (!currentUser) return;
-    
-    const confirmed = confirm("WARNING: This will permanently delete your sacred records, including your Hasanat, bookmarks, and settings. This action is irreversible. Proceed to erase identity?");
-    
-    if (!confirmed) return;
-
+    setPendingConfirm(null);
     setIsDeletingAccount(true);
     try {
-      // 1. Delete from Firestore
       const userRef = doc(db, 'users', currentUser.uid);
       await deleteDoc(userRef);
 
-      // 2. Clear local storage
       localStorage.removeItem('offline-mode');
       localStorage.removeItem('last-sync-time');
       localStorage.removeItem('prayer-reminders');
       localStorage.removeItem('community-notifs');
       await offlineService.clearCache();
 
-      // 3. Delete from Auth
       await deleteUser(currentUser);
-      
+
       notificationService.notify('Identity Erased', 'Your records have been removed from the sanctuary.', 'system');
       onLogout();
     } catch (error: any) {
       if (error.code === 'auth/requires-recent-login') {
-        alert("For security, you must have logged in recently to delete your account. Please sign out and sign back in, then try again.");
+        notificationService.notify('Re-Authentication Needed', 'For security, please sign out and sign back in before deleting your account.', 'system');
       } else {
         handleFirestoreError(error, OperationType.DELETE, `users/${currentUser.uid}`);
       }
     } finally {
       setIsDeletingAccount(false);
     }
+  };
+
+  const handleDeleteAccount = () => {
+    if (!currentUser) return;
+    setPendingConfirm({
+      title: 'Delete Account Permanently',
+      message: 'This will permanently delete your records, Hasanat, bookmarks, and settings. This action is irreversible.',
+      confirmLabel: 'Erase Account',
+      variant: 'danger',
+      onConfirm: executeDeleteAccount
+    });
   };
 
   const [incomingRequests, setIncomingRequests] = useState<any[]>([]);
@@ -1022,7 +1059,7 @@ export default function ProfileView({
               </span>
               <span className="font-mono font-bold text-white text-xs tabular-nums">
                 {(() => {
-                  const exp = userData?.premiumExpiresAt || localStorage.getItem('sanctuary_premium_expires_at');
+                  const exp = userData?.premiumExpiresAt || getUserScopedItem('sanctuary_premium_expires_at', userData || currentUser);
                   if (!exp) return 'Lifetime Access Active';
                   const diff = new Date(exp).getTime() - Date.now();
                   if (diff <= 0) return 'Expired';
@@ -1038,7 +1075,7 @@ export default function ProfileView({
                 className="h-full bg-gradient-to-r from-amber-400 via-emerald-400 to-teal-300 rounded-full transition-all duration-500"
                 style={{
                   width: (() => {
-                    const exp = userData?.premiumExpiresAt || localStorage.getItem('sanctuary_premium_expires_at');
+                    const exp = userData?.premiumExpiresAt || getUserScopedItem('sanctuary_premium_expires_at', userData || currentUser);
                     if (!exp) return '100%';
                     const diff = new Date(exp).getTime() - Date.now();
                     if (diff <= 0) return '0%';
@@ -1389,7 +1426,7 @@ export default function ProfileView({
               if (granted) {
                 notificationService.notify('Sanctuary Connected', 'System notifications successfully enabled for this device.', 'system');
               } else {
-                alert('Please enable notifications in your regular browser settings.');
+                notificationService.notify('Browser Permission Needed', 'Please enable notifications in your regular browser settings.', 'system');
               }
             }}
             className="w-full sm:w-auto px-6 py-3.5 bg-brand-primary text-brand-depth rounded-xl text-xs font-black uppercase tracking-widest flex items-center justify-center gap-2.5 active:scale-95 transition-all cursor-pointer min-h-[44px]"
@@ -1424,7 +1461,20 @@ export default function ProfileView({
             <div className="flex items-center gap-3">
               {offlineMode && !syncProgress && (
                 <button
-                  onClick={async () => { if (confirm('Clear cache?')) { await offlineService.clearCache(); setCacheSize(null); setOfflineMode(false); } }}
+                  onClick={() => {
+                    setPendingConfirm({
+                      title: 'Clear Offline Cache',
+                      message: 'Remove all offline Quran data from this device?',
+                      confirmLabel: 'Clear Cache',
+                      variant: 'danger',
+                      onConfirm: async () => {
+                        setPendingConfirm(null);
+                        await offlineService.clearCache();
+                        setCacheSize(null);
+                        setOfflineMode(false);
+                      }
+                    });
+                  }}
                   className="p-2 text-slate-400 hover:text-red-400 transition-colors cursor-pointer"
                   title="Clear cache"
                 >
@@ -1560,7 +1610,7 @@ export default function ProfileView({
         </div>
 
         <div className="p-6 rounded-2xl bg-gradient-to-br from-brand-sidebar/85 via-[#081b28]/80 to-brand-depth/95 border border-white/10 shadow-xl flex flex-col justify-center gap-3">
-          {getAuthProviderKind(auth.currentUser) === 'google' ? (
+          {getAuthProviderKind(auth.currentUser) === 'google' && (
             <button
               type="button"
               onClick={handleProfileGoogleSwitch}
@@ -1575,7 +1625,8 @@ export default function ProfileView({
               </div>
               <ArrowRight size={15} className="text-slate-400 group-hover:translate-x-1 transition-transform" />
             </button>
-          ) : (
+          )}
+          {(auth.currentUser?.email || currentUser?.email) && (
             <button
               type="button"
               onClick={handleProfilePasswordReset}
@@ -1585,11 +1636,26 @@ export default function ProfileView({
               <div className="flex items-center gap-3">
                 <KeyRound size={18} className="text-brand-primary shrink-0" />
                 <span className="text-xs font-black text-white uppercase tracking-widest">
-                  {androidAuthLoading ? 'Sending...' : 'Reset Password'}
+                  {androidAuthLoading
+                    ? 'Sending...'
+                    : getAuthProviderKind(auth.currentUser) === 'google'
+                    ? 'Set / Reset Password'
+                    : 'Reset Password'}
                 </span>
               </div>
               <ArrowRight size={15} className="text-slate-400 group-hover:translate-x-1 transition-transform" />
             </button>
+          )}
+          {profileAuthFeedback && (
+            <div
+              className={`text-[11px] font-semibold px-3 py-2 rounded-xl border ${
+                profileAuthFeedback.type === 'success'
+                  ? 'bg-emerald-500/10 border-emerald-500/30 text-emerald-300'
+                  : 'bg-rose-500/10 border-rose-500/30 text-rose-300'
+              }`}
+            >
+              {profileAuthFeedback.message}
+            </div>
           )}
 
           <button
@@ -1639,6 +1705,16 @@ export default function ProfileView({
             setTimeout(() => fileInputRef.current?.click(), 150);
           }
         }}
+      />
+
+      <ConfirmDialog
+        isOpen={Boolean(pendingConfirm)}
+        title={pendingConfirm?.title || ''}
+        message={pendingConfirm?.message || ''}
+        confirmLabel={pendingConfirm?.confirmLabel || 'Confirm'}
+        variant={pendingConfirm?.variant || 'warning'}
+        onConfirm={() => pendingConfirm?.onConfirm()}
+        onCancel={() => setPendingConfirm(null)}
       />
     </div>
   );

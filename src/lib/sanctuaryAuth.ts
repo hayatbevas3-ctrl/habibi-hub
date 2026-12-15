@@ -29,6 +29,11 @@ import {
 } from './firebase.ts';
 import { NativeAudioBridge } from '../services/nativeAudioService.ts';
 import { apiFetch } from './api.ts';
+import {
+  clearCrossAccountSessionKeys,
+  getActiveStorageUid,
+  setActiveStorageUid,
+} from './userStorage.ts';
 
 export type SanctuaryUser = FirebaseUser & {
   bio?: string;
@@ -45,8 +50,25 @@ const BOOTSTRAP_ADMIN_EMAILS = new Set([
   'ssalilukia9@gmail.com',
 ]);
 
-export function mapFirebaseAuthError(err: any): string {
+export function normalizeEmailInput(rawEmail: string): string {
+  return String(rawEmail || '')
+    .replace(/[\u200B-\u200D\uFEFF\u00A0]/g, '')
+    .trim()
+    .replace(/^<(.+)>$/, '$1')
+    .replace(/\s*@\s*/g, '@')
+    .trim();
+}
+
+export function isValidEmailAddress(rawEmail: string): boolean {
+  const clean = normalizeEmailInput(rawEmail);
+  return /^[^\s@]+@[^\s@]+\.[^\s@]{2,}$/.test(clean) && !clean.includes('..');
+}
+
+export function mapFirebaseAuthError(err: any, context: 'auth' | 'reset' = 'auth'): string {
   const code = String(err?.code || '').toLowerCase();
+  if (context === 'reset' && code === 'auth/user-not-found') {
+    return 'No account is registered with that email address yet. Check the spelling or create a new account first.';
+  }
   if (code === 'auth/invalid-credential' || code === 'auth/wrong-password' || code === 'auth/user-not-found') {
     return 'Incorrect email or password. Double-check your details or reset your password.';
   }
@@ -57,7 +79,7 @@ export function mapFirebaseAuthError(err: any): string {
     return 'Password is too weak. Use at least 6 characters with a mix of letters and numbers.';
   }
   if (code === 'auth/invalid-email') {
-    return 'Please enter a valid email address.';
+    return 'Please enter a valid email address (for example, name@domain.com).';
   }
   if (code === 'auth/too-many-requests') {
     return 'Too many attempts. Wait a moment before trying again.';
@@ -80,6 +102,18 @@ export function mapFirebaseAuthError(err: any): string {
   }
   if (code === 'auth/popup-closed-by-user' || code === 'auth/cancelled-popup-request') {
     return 'Google sign-in was closed before finishing. Tap the button again to continue.';
+  }
+  if (code === 'auth/missing-email') {
+    return 'Please enter your email address first.';
+  }
+  if (code === 'auth/invalid-recipient-email') {
+    return 'That email address could not be reached. Please check the spelling and try again.';
+  }
+  if (code === 'auth/quota-exceeded') {
+    return 'Email sending limit reached temporarily. Please wait a few minutes and try again.';
+  }
+  if (code === 'auth/unauthorized-continue-uri' || code === 'auth/invalid-continue-uri' || code === 'auth/missing-continue-uri') {
+    return 'Could not validate the redirect link. Please try again.';
   }
   return err?.message || 'Authentication failed. Please try again.';
 }
@@ -116,6 +150,15 @@ export function onAuthStateChanged(
   callback: (user: SanctuaryUser | null) => void
 ): () => void {
   return firebaseOnAuthStateChanged(authObj, (fbUser) => {
+    const prevUid = getActiveStorageUid();
+    const nextUid = fbUser?.uid || '';
+    if (prevUid !== nextUid) {
+      clearCrossAccountSessionKeys();
+      setActiveStorageUid(nextUid);
+      if (typeof window !== 'undefined') {
+        window.dispatchEvent(new CustomEvent('sanctuary_account_switched', { detail: { prevUid, nextUid } }));
+      }
+    }
     if (!fbUser) {
       callback(null);
       return;
@@ -269,7 +312,66 @@ export async function signInWithEmail(
 }
 
 export async function resetPasswordWithEmail(email: string): Promise<void> {
-  await sendPasswordResetEmail(firebaseAuth, email.trim());
+  const cleanEmail = normalizeEmailInput(email);
+  if (!cleanEmail) {
+    const missingErr: any = new Error('Please enter your email address.');
+    missingErr.code = 'auth/missing-email';
+    throw missingErr;
+  }
+  if (!isValidEmailAddress(cleanEmail)) {
+    const invalidErr: any = new Error('Please enter a valid email address.');
+    invalidErr.code = 'auth/invalid-email';
+    throw invalidErr;
+  }
+
+  try {
+    firebaseAuth.useDeviceLanguage?.();
+  } catch {}
+
+  let continueUrl: string | null = null;
+  if (typeof window !== 'undefined') {
+    const origin = window.location.origin || '';
+    const hostname = (window.location.hostname || '').toLowerCase();
+    const isLocalOrNative =
+      !origin ||
+      origin.startsWith('capacitor://') ||
+      origin.startsWith('file://') ||
+      hostname === 'localhost' ||
+      hostname === '127.0.0.1';
+    if (!isLocalOrNative && (origin.startsWith('https://') || origin.startsWith('http://'))) {
+      continueUrl = `${origin}/`;
+    }
+  }
+
+  if (continueUrl) {
+    try {
+      await sendPasswordResetEmail(firebaseAuth, cleanEmail, {
+        url: continueUrl,
+        handleCodeInApp: false,
+      });
+      return;
+    } catch (err: any) {
+      const code = String(err?.code || '').toLowerCase();
+      const nonFallbackErrors = new Set([
+        'auth/missing-email',
+        'auth/invalid-email',
+        'auth/invalid-recipient-email',
+        'auth/user-not-found',
+        'auth/user-disabled',
+        'auth/too-many-requests',
+        'auth/network-request-failed',
+        'auth/quota-exceeded',
+      ]);
+      if (!nonFallbackErrors.has(code)) {
+        // Fallback immediately to default Firebase hosted action handler (works on any domain/device)
+        await sendPasswordResetEmail(firebaseAuth, cleanEmail);
+        return;
+      }
+      throw err;
+    }
+  }
+
+  await sendPasswordResetEmail(firebaseAuth, cleanEmail);
 }
 
 export async function resendVerificationEmail(user?: FirebaseUser | null): Promise<void> {
@@ -322,6 +424,7 @@ export async function signInWithGoogle(): Promise<{ user: SanctuaryUser; isNewUs
 }
 
 export async function signOut(_authObj?: typeof firebaseAuth): Promise<void> {
+  const prevUid = firebaseAuth.currentUser?.uid || '';
   if (NativeAudioBridge.isAndroidNative()) {
     NativeAudioBridge.clearBackgroundPushSync();
     try {
@@ -342,26 +445,30 @@ export async function signOut(_authObj?: typeof firebaseAuth): Promise<void> {
       }
     } catch {}
   }
+  // Disassociate any Web Push subscription on this browser from the outgoing account
+  try {
+    if (typeof navigator !== 'undefined' && 'serviceWorker' in navigator) {
+      const reg = await navigator.serviceWorker.getRegistration().catch(() => null);
+      const sub = reg?.pushManager ? await reg.pushManager.getSubscription().catch(() => null) : null;
+      if (sub?.endpoint || prevUid) {
+        await apiFetch('/api/push/unsubscribe', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ endpoint: sub?.endpoint, userId: prevUid }),
+        }).catch(() => {});
+      }
+    }
+  } catch {}
+
   if (NativeAudioBridge.hasGoogleSignIn()) {
     NativeAudioBridge.signOutGoogleNative(FIREBASE_CONFIG.oAuthClientId);
   }
   await firebaseSignOut(firebaseAuth);
-  try {
-    localStorage.removeItem('sanctuary_local_user');
-    localStorage.removeItem('local-session-active');
-    localStorage.removeItem('sanctuary_admin_logged_in');
-    localStorage.removeItem('sanctuary_admin_verified_uid');
-    localStorage.removeItem('sanctuary_admin_mode');
-    localStorage.removeItem('sanctuary_is_premium');
-    localStorage.removeItem('sanctuary_premium_uid');
-    localStorage.removeItem('sanctuary_premium_tier');
-    localStorage.removeItem('sanctuary_premium_expires_at');
-    localStorage.removeItem('sanctuary_premium_started_at');
-    localStorage.removeItem('sanctuary_paid_amount');
-    localStorage.removeItem('sanctuary_subscription_expired');
-    localStorage.removeItem('sanctuary_confirmed_payment_sync');
-    localStorage.removeItem('sanctuary_trial_start_timestamp');
-  } catch {}
+  setActiveStorageUid('');
+  clearCrossAccountSessionKeys();
+  if (typeof window !== 'undefined') {
+    window.dispatchEvent(new CustomEvent('sanctuary_account_switched', { detail: { prevUid, nextUid: '' } }));
+  }
 }
 
 export async function updateProfile(

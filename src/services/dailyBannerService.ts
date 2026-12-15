@@ -2,6 +2,7 @@ import { NameOfAllah } from '../data/namesOfAllahData.ts';
 import salamSoulBg from '../assets/images/salam_soul_bg_1783445291609.jpg';
 import kaabaBg from '../assets/images/kaaba_dua_theme_bg_1786900551467.jpg';
 import splashLanternBg from '../assets/images/splash_lantern_bg_1786900537610.jpg';
+import { getUserScopedItem } from '../lib/userStorage.ts';
 
 export interface DailyBannerData {
   date: string;
@@ -259,7 +260,7 @@ export async function fetchDailyBanner(
 ): Promise<DailyBannerData> {
   const dateStr = date.toISOString().split('T')[0];
   const isFriday = date.getDay() === 5;
-  const isRamadan = localStorage.getItem('force-ramadan-mode') === 'true';
+  const isRamadan = getUserScopedItem('force-ramadan-mode') === 'true';
   const category = getAttributeCategory(attribute.id, isFriday, isRamadan);
   const style = CATEGORY_STYLES[category] || CATEGORY_STYLES.mercy;
 
@@ -345,7 +346,7 @@ export function getSynchronousDailyBannerFallback(
 ): DailyBannerData {
   const dateStr = date.toISOString().split('T')[0];
   const isFriday = date.getDay() === 5;
-  const isRamadan = localStorage.getItem('force-ramadan-mode') === 'true';
+  const isRamadan = getUserScopedItem('force-ramadan-mode') === 'true';
   const category = getAttributeCategory(attribute.id, isFriday, isRamadan);
   const style = CATEGORY_STYLES[category] || CATEGORY_STYLES.mercy;
   const imageSet = THEMED_IMAGE_SETS[category] || THEMED_IMAGE_SETS.mercy;

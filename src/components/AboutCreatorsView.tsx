@@ -1,4 +1,4 @@
-import React, { useState } from 'react';
+import React, { useEffect, useState } from 'react';
 import {
   Heart,
   Sparkles,
@@ -33,6 +33,7 @@ import {
 import { useNavigate } from 'react-router-dom';
 import FirdawsLogo from './FirdawsLogo';
 import { db, collection, addDoc, serverTimestamp } from '../lib/sanctuaryStore.ts';
+import { getUserScopedItem, setUserScopedItem } from '../lib/userStorage.ts';
 
 interface AboutCreatorsViewProps {
   onBack?: () => void;
@@ -43,7 +44,7 @@ export default function AboutCreatorsView({ onBack, addHasanat }: AboutCreatorsV
   const navigate = useNavigate();
   const [copiedContact, setCopiedContact] = useState<string | null>(null);
   const [duasSent, setDuasSent] = useState<number>(() => {
-    return Number(localStorage.getItem('sanctuary_creator_duas_sent') || '128');
+    return Number(getUserScopedItem('sanctuary_creator_duas_sent') || '128');
   });
   const [supportMessage, setSupportMessage] = useState('');
   const [supportSender, setSupportSender] = useState('');
@@ -52,6 +53,16 @@ export default function AboutCreatorsView({ onBack, addHasanat }: AboutCreatorsV
   const [lastSubmittedNote, setLastSubmittedNote] = useState<{ sender: string; message: string } | null>(null);
   const [sharedToast, setSharedToast] = useState(false);
   const [duaToast, setDuaToast] = useState(false);
+
+  useEffect(() => {
+    const onSwitch = () => {
+      setDuasSent(Number(getUserScopedItem('sanctuary_creator_duas_sent') || '128'));
+      setLastSubmittedNote(null);
+      setMessageSent(false);
+    };
+    window.addEventListener('sanctuary_account_switched', onSwitch);
+    return () => window.removeEventListener('sanctuary_account_switched', onSwitch);
+  }, []);
 
   const safeCopyToClipboard = async (text: string): Promise<boolean> => {
     try {
@@ -84,7 +95,7 @@ export default function AboutCreatorsView({ onBack, addHasanat }: AboutCreatorsV
   const handleSendDua = () => {
     const next = duasSent + 1;
     setDuasSent(next);
-    localStorage.setItem('sanctuary_creator_duas_sent', String(next));
+    setUserScopedItem('sanctuary_creator_duas_sent', String(next));
     if (addHasanat) addHasanat(3);
     setDuaToast(true);
     setTimeout(() => setDuaToast(false), 2500);
@@ -131,14 +142,14 @@ export default function AboutCreatorsView({ onBack, addHasanat }: AboutCreatorsV
     }
 
     try {
-      const localMessages = JSON.parse(localStorage.getItem('sanctuary_sent_feedback') || '[]');
+      const localMessages = JSON.parse(getUserScopedItem('sanctuary_sent_feedback') || '[]');
       localMessages.unshift({
         toEmail: 'muslimhabibi06@gmail.com',
         senderName,
         message: msg,
         date: new Date().toISOString()
       });
-      localStorage.setItem('sanctuary_sent_feedback', JSON.stringify(localMessages.slice(0, 50)));
+      setUserScopedItem('sanctuary_sent_feedback', JSON.stringify(localMessages.slice(0, 50)));
     } catch {}
 
     setLastSubmittedNote({ sender: senderName, message: msg });

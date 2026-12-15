@@ -20,6 +20,7 @@ import { AdminConfigService } from './adminConfigService.ts';
 import { notificationService } from './notificationService.ts';
 import { ShareablePayload, shareService } from './shareService.ts';
 import { YoutubeBroadcastService } from './youtubeBroadcastService.ts';
+import { resolveStorageUid } from '../lib/userStorage.ts';
 
 export type HaramainVideoCategory =
   | 'makkah_live'
@@ -686,7 +687,7 @@ export class HaramainVideoService {
     currentUser?: any
   ): Promise<void> {
     if (!videoId) return;
-    const uid = currentUser?.uid || auth.currentUser?.uid || 'guest';
+    const uid = resolveStorageUid(currentUser || auth.currentUser) || 'guest';
     const userStorageKey = `sanctuary_haramain_reactions_${uid}`;
     let userReactions: Record<string, string> = {};
     try {
@@ -915,9 +916,8 @@ export class HaramainVideoService {
     if (!videoId || !cleanText) return null;
 
     const uid =
-      payload.user?.uid ||
-      auth.currentUser?.uid ||
-      localStorage.getItem('guest_user_id') ||
+      resolveStorageUid(payload.user || auth.currentUser) ||
+      (!auth.currentUser ? localStorage.getItem('guest_user_id') : null) ||
       `guest_${Date.now()}`;
     const userName = payload.user?.displayName || auth.currentUser?.displayName || 'Sanctuary Pilgrim';
     const userAvatar = payload.user?.photoURL || auth.currentUser?.photoURL || undefined;
@@ -979,7 +979,10 @@ export class HaramainVideoService {
     type: 'like' | 'ameen',
     userId?: string
   ): Promise<void> {
-    const uid = userId || auth.currentUser?.uid || localStorage.getItem('guest_user_id') || 'guest';
+    const uid =
+      resolveStorageUid(userId || auth.currentUser) ||
+      (!auth.currentUser ? localStorage.getItem('guest_user_id') : null) ||
+      'guest';
     let added = false;
 
     const updated = this.getLocalComments(videoId).map((c) => {

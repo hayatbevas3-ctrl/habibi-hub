@@ -4,7 +4,10 @@ import android.Manifest;
 import android.app.AlarmManager;
 import android.app.NotificationManager;
 import android.app.PendingIntent;
+import android.content.BroadcastReceiver;
+import android.content.Context;
 import android.content.Intent;
+import android.content.IntentFilter;
 import android.content.pm.PackageInfo;
 import android.content.pm.PackageManager;
 import android.content.pm.Signature;
@@ -26,6 +29,9 @@ import android.os.Handler;
 import android.os.Looper;
 import android.os.PowerManager;
 import android.provider.Settings;
+import android.speech.RecognitionListener;
+import android.speech.RecognizerIntent;
+import android.speech.SpeechRecognizer;
 import android.speech.tts.TextToSpeech;
 import android.speech.tts.UtteranceProgressListener;
 import android.view.Surface;
@@ -90,6 +96,29 @@ public class MainActivity extends BridgeActivity {
     private volatile boolean compassActive = false;
     private SensorEventListener compassListener;
     private SanctuaryBillingManager billingManager;
+    private SpeechRecognizer nativeSpeechRecognizer;
+    private volatile boolean nativeSpeechActive = false;
+    private volatile String nativeSpeechLang = "ar-SA";
+    private int nativeSpeechErrorStreak = 0;
+    private final Runnable nativeSpeechRestartRunnable = new Runnable() {
+        @Override
+        public void run() {
+            if (nativeSpeechActive) {
+                startNativeSpeechInternal(false);
+            }
+        }
+    };
+    private final BroadcastReceiver mediaStateReceiver = new BroadcastReceiver() {
+        @Override
+        public void onReceive(Context context, Intent intent) {
+            if (intent == null) return;
+            String stateJson = intent.getStringExtra(SanctuaryMediaPlaybackService.EXTRA_STATE_JSON);
+            if (stateJson != null && !stateJson.isEmpty()) {
+                notifyJsCallback("__onAndroidMediaState", stateJson);
+            }
+        }
+    };
+    private boolean mediaStateReceiverRegistered = false;
 
     @Override
     protected void onCreate(Bundle savedInstanceState) {
@@ -104,6 +133,16 @@ public class MainActivity extends BridgeActivity {
         } catch (Exception ignored) {}
         try {
             startService(new Intent(this, SanctuaryTaskWatchdogService.class));
+        } catch (Exception ignored) {}
+
+        try {
+            IntentFilter mediaFilter = new IntentFilter(SanctuaryMediaPlaybackService.BROADCAST_STATE);
+            if (Build.VERSION.SDK_INT >= 33) {
+                registerReceiver(mediaStateReceiver, mediaFilter, Context.RECEIVER_NOT_EXPORTED);
+            } else {
+                registerReceiver(mediaStateReceiver, mediaFilter);
+            }
+            mediaStateReceiverRegistered = true;
         } catch (Exception ignored) {}
 
         // Request runtime notification permission on Android 13+ (API 33+)
@@ -306,12 +345,19 @@ public class MainActivity extends BridgeActivity {
         if (billingManager != null) {
             billingManager.onResume();
         }
+        String latestMedia = SanctuaryMediaPlaybackService.getLatestStateJson();
+        if (latestMedia != null && !latestMedia.isEmpty()) {
+            notifyJsCallback("__onAndroidMediaState", latestMedia);
+        }
         notifyJsCallback("__onAndroidAppResume", String.valueOf(System.currentTimeMillis()));
     }
 
     @Override
     public void onPause() {
         unregisterCompassSensors();
+        if (nativeSpeechActive) {
+            stopNativeSpeechInternal(true);
+        }
         super.onPause();
     }
 
@@ -529,11 +575,18 @@ public class MainActivity extends BridgeActivity {
     public void onDestroy() {
         compassActive = false;
         unregisterCompassSensors();
+        if (mediaStateReceiverRegistered) {
+            try {
+                unregisterReceiver(mediaStateReceiver);
+            } catch (Exception ignored) {}
+            mediaStateReceiverRegistered = false;
+        }
         if (billingManager != null) {
             billingManager.destroy();
             billingManager = null;
         }
         mainHandler.removeCallbacksAndMessages(null);
+        stopNativeSpeechInternal(false);
         audioSessionSeq.incrementAndGet();
         releaseNativePlayer();
         if (tts != null) {
@@ -544,6 +597,164 @@ public class MainActivity extends BridgeActivity {
             tts = null;
         }
         super.onDestroy();
+    }
+
+    private void destroyNativeSpeechRecognizer() {
+        if (nativeSpeechRecognizer != null) {
+            try {
+                nativeSpeechRecognizer.cancel();
+            } catch (Exception ignored) {}
+            try {
+                nativeSpeechRecognizer.destroy();
+            } catch (Exception ignored) {}
+            nativeSpeechRecognizer = null;
+        }
+    }
+
+    private void stopNativeSpeechInternal(boolean notifyJs) {
+        nativeSpeechActive = false;
+        mainHandler.removeCallbacks(nativeSpeechRestartRunnable);
+        runOnUiThread(() -> {
+            destroyNativeSpeechRecognizer();
+            if (notifyJs) {
+                notifyJsCallback("__onAndroidSpeechState", "stopped");
+            }
+        });
+    }
+
+    private String bundleResultsToJson(Bundle bundle) {
+        JSONArray arr = new JSONArray();
+        if (bundle != null) {
+            ArrayList<String> matches = bundle.getStringArrayList(SpeechRecognizer.RESULTS_RECOGNITION);
+            if (matches != null) {
+                for (String item : matches) {
+                    if (item != null && !item.trim().isEmpty()) {
+                        arr.put(item.trim());
+                    }
+                }
+            }
+        }
+        return arr.toString();
+    }
+
+    private void startNativeSpeechInternal(final boolean forceRecreate) {
+        runOnUiThread(() -> {
+            if (!nativeSpeechActive) return;
+            if (ContextCompat.checkSelfPermission(MainActivity.this, Manifest.permission.RECORD_AUDIO) != PackageManager.PERMISSION_GRANTED) {
+                nativeSpeechActive = false;
+                notifyJsCallback("__onAndroidSpeechError", "not-allowed");
+                return;
+            }
+            if (!SpeechRecognizer.isRecognitionAvailable(MainActivity.this)) {
+                nativeSpeechActive = false;
+                notifyJsCallback("__onAndroidSpeechError", "unavailable");
+                return;
+            }
+
+            try {
+                if (forceRecreate) {
+                    destroyNativeSpeechRecognizer();
+                }
+                if (nativeSpeechRecognizer == null) {
+                    nativeSpeechRecognizer = SpeechRecognizer.createSpeechRecognizer(MainActivity.this);
+                    nativeSpeechRecognizer.setRecognitionListener(new RecognitionListener() {
+                        @Override
+                        public void onReadyForSpeech(Bundle params) {
+                            nativeSpeechErrorStreak = 0;
+                            notifyJsCallback("__onAndroidSpeechState", "listening");
+                        }
+
+                        @Override
+                        public void onBeginningOfSpeech() {}
+
+                        @Override
+                        public void onRmsChanged(float rmsdB) {}
+
+                        @Override
+                        public void onBufferReceived(byte[] buffer) {}
+
+                        @Override
+                        public void onEndOfSpeech() {}
+
+                        @Override
+                        public void onError(int error) {
+                            if (!nativeSpeechActive) return;
+                            if (error == SpeechRecognizer.ERROR_INSUFFICIENT_PERMISSIONS) {
+                                nativeSpeechActive = false;
+                                notifyJsCallback("__onAndroidSpeechError", "not-allowed");
+                                return;
+                            }
+                            if (error == SpeechRecognizer.ERROR_LANGUAGE_NOT_SUPPORTED || error == SpeechRecognizer.ERROR_LANGUAGE_UNAVAILABLE) {
+                                nativeSpeechActive = false;
+                                notifyJsCallback("__onAndroidSpeechError", "language-unavailable");
+                                return;
+                            }
+                            if (error == SpeechRecognizer.ERROR_NO_MATCH || error == SpeechRecognizer.ERROR_SPEECH_TIMEOUT) {
+                                nativeSpeechErrorStreak = 0;
+                                mainHandler.removeCallbacks(nativeSpeechRestartRunnable);
+                                mainHandler.postDelayed(nativeSpeechRestartRunnable, 20);
+                                return;
+                            }
+                            nativeSpeechErrorStreak++;
+                            if (nativeSpeechErrorStreak > 8) {
+                                nativeSpeechActive = false;
+                                notifyJsCallback("__onAndroidSpeechError", "error_" + error);
+                                return;
+                            }
+                            mainHandler.removeCallbacks(nativeSpeechRestartRunnable);
+                            mainHandler.postDelayed(() -> {
+                                if (nativeSpeechActive) startNativeSpeechInternal(true);
+                            }, 160);
+                        }
+
+                        @Override
+                        public void onResults(Bundle results) {
+                            nativeSpeechErrorStreak = 0;
+                            String json = bundleResultsToJson(results);
+                            notifyJsCallback("__onAndroidSpeechFinal", json);
+                            if (nativeSpeechActive) {
+                                mainHandler.removeCallbacks(nativeSpeechRestartRunnable);
+                                mainHandler.postDelayed(nativeSpeechRestartRunnable, 15);
+                            }
+                        }
+
+                        @Override
+                        public void onPartialResults(Bundle partialResults) {
+                            nativeSpeechErrorStreak = 0;
+                            String json = bundleResultsToJson(partialResults);
+                            if (!"[]".equals(json)) {
+                                notifyJsCallback("__onAndroidSpeechPartial", json);
+                            }
+                        }
+
+                        @Override
+                        public void onEvent(int eventType, Bundle params) {}
+                    });
+                }
+
+                Intent intent = new Intent(RecognizerIntent.ACTION_RECOGNIZE_SPEECH);
+                intent.putExtra(RecognizerIntent.EXTRA_LANGUAGE_MODEL, RecognizerIntent.LANGUAGE_MODEL_FREE_FORM);
+                intent.putExtra(RecognizerIntent.EXTRA_LANGUAGE, nativeSpeechLang);
+                intent.putExtra(RecognizerIntent.EXTRA_LANGUAGE_PREFERENCE, nativeSpeechLang);
+                intent.putExtra(RecognizerIntent.EXTRA_PARTIAL_RESULTS, true);
+                intent.putExtra(RecognizerIntent.EXTRA_MAX_RESULTS, 2);
+                intent.putExtra(RecognizerIntent.EXTRA_CALLING_PACKAGE, getPackageName());
+                intent.putExtra(RecognizerIntent.EXTRA_SPEECH_INPUT_MINIMUM_LENGTH_MILLIS, 15000L);
+                intent.putExtra(RecognizerIntent.EXTRA_SPEECH_INPUT_POSSIBLY_COMPLETE_SILENCE_LENGTH_MILLIS, 550L);
+                intent.putExtra(RecognizerIntent.EXTRA_SPEECH_INPUT_COMPLETE_SILENCE_LENGTH_MILLIS, 850L);
+                nativeSpeechRecognizer.startListening(intent);
+            } catch (Exception e) {
+                nativeSpeechErrorStreak++;
+                if (nativeSpeechErrorStreak > 5) {
+                    nativeSpeechActive = false;
+                    notifyJsCallback("__onAndroidSpeechError", "start_failed");
+                } else {
+                    mainHandler.postDelayed(() -> {
+                        if (nativeSpeechActive) startNativeSpeechInternal(true);
+                    }, 180);
+                }
+            }
+        });
     }
 
     public class AndroidAudioBridge {
@@ -590,6 +801,38 @@ public class MainActivity extends BridgeActivity {
                     );
                 }
             });
+        }
+
+        @JavascriptInterface
+        public boolean hasNativeSpeechRecognizer() {
+            try {
+                return SpeechRecognizer.isRecognitionAvailable(MainActivity.this);
+            } catch (Exception e) {
+                return false;
+            }
+        }
+
+        @JavascriptInterface
+        public boolean startNativeSpeech(final String lang) {
+            try {
+                if (!SpeechRecognizer.isRecognitionAvailable(MainActivity.this)) {
+                    return false;
+                }
+                nativeSpeechLang = (lang != null && !lang.trim().isEmpty()) ? lang.trim() : "ar-SA";
+                nativeSpeechErrorStreak = 0;
+                nativeSpeechActive = true;
+                mainHandler.removeCallbacks(nativeSpeechRestartRunnable);
+                startNativeSpeechInternal(false);
+                return true;
+            } catch (Exception e) {
+                nativeSpeechActive = false;
+                return false;
+            }
+        }
+
+        @JavascriptInterface
+        public void stopNativeSpeech() {
+            stopNativeSpeechInternal(false);
         }
 
         @JavascriptInterface
@@ -1268,6 +1511,141 @@ public class MainActivity extends BridgeActivity {
                     return false;
                 }
             }
+        }
+
+        @JavascriptInterface
+        public boolean playMediaPlaylist(final String payloadJson) {
+            if (payloadJson == null || payloadJson.trim().isEmpty()) return false;
+            try {
+                Intent svc = new Intent(MainActivity.this, SanctuaryMediaPlaybackService.class);
+                svc.setAction(SanctuaryMediaPlaybackService.ACTION_SET_PLAYLIST);
+                svc.putExtra(SanctuaryMediaPlaybackService.EXTRA_PAYLOAD_JSON, payloadJson);
+                ContextCompat.startForegroundService(MainActivity.this, svc);
+                return true;
+            } catch (Exception e) {
+                return false;
+            }
+        }
+
+        @JavascriptInterface
+        public boolean playMediaSingle(
+            final String url,
+            final String title,
+            final String subtitle,
+            final float volume,
+            final boolean loop,
+            final String sessionId,
+            final String route
+        ) {
+            if (url == null || url.trim().isEmpty()) return false;
+            try {
+                Intent svc = new Intent(MainActivity.this, SanctuaryMediaPlaybackService.class);
+                svc.setAction(SanctuaryMediaPlaybackService.ACTION_PLAY_SINGLE);
+                svc.putExtra(SanctuaryMediaPlaybackService.EXTRA_URL, url);
+                svc.putExtra(SanctuaryMediaPlaybackService.EXTRA_TITLE, title != null ? title : "Habibi Sanctuary Audio");
+                svc.putExtra(SanctuaryMediaPlaybackService.EXTRA_SUBTITLE, subtitle != null ? subtitle : "Muslim Habibi");
+                svc.putExtra(SanctuaryMediaPlaybackService.EXTRA_VOLUME, volume);
+                svc.putExtra(SanctuaryMediaPlaybackService.EXTRA_LOOP, loop);
+                svc.putExtra(SanctuaryMediaPlaybackService.EXTRA_SESSION_ID, sessionId != null ? sessionId : "single");
+                svc.putExtra(SanctuaryMediaPlaybackService.EXTRA_ROUTE, route != null ? route : "/#/");
+                ContextCompat.startForegroundService(MainActivity.this, svc);
+                return true;
+            } catch (Exception e) {
+                return false;
+            }
+        }
+
+        @JavascriptInterface
+        public void mediaPlay() {
+            sendMediaServiceAction(SanctuaryMediaPlaybackService.ACTION_PLAY);
+        }
+
+        @JavascriptInterface
+        public void mediaPause() {
+            sendMediaServiceAction(SanctuaryMediaPlaybackService.ACTION_PAUSE);
+        }
+
+        @JavascriptInterface
+        public void mediaTogglePlay() {
+            sendMediaServiceAction(SanctuaryMediaPlaybackService.ACTION_TOGGLE);
+        }
+
+        @JavascriptInterface
+        public void mediaNext() {
+            sendMediaServiceAction(SanctuaryMediaPlaybackService.ACTION_NEXT);
+        }
+
+        @JavascriptInterface
+        public void mediaPrev() {
+            sendMediaServiceAction(SanctuaryMediaPlaybackService.ACTION_PREV);
+        }
+
+        @JavascriptInterface
+        public void mediaSeekTo(final long positionMs) {
+            try {
+                Intent svc = new Intent(MainActivity.this, SanctuaryMediaPlaybackService.class);
+                svc.setAction(SanctuaryMediaPlaybackService.ACTION_SEEK_TO);
+                svc.putExtra(SanctuaryMediaPlaybackService.EXTRA_SEEK_MS, Math.max(0L, positionMs));
+                startService(svc);
+            } catch (Exception ignored) {}
+        }
+
+        @JavascriptInterface
+        public void mediaSetSpeed(final float speed) {
+            try {
+                Intent svc = new Intent(MainActivity.this, SanctuaryMediaPlaybackService.class);
+                svc.setAction(SanctuaryMediaPlaybackService.ACTION_SET_SPEED);
+                svc.putExtra(SanctuaryMediaPlaybackService.EXTRA_SPEED, speed);
+                startService(svc);
+            } catch (Exception ignored) {}
+        }
+
+        @JavascriptInterface
+        public void mediaSetRepeatMode(final String repeatMode) {
+            try {
+                Intent svc = new Intent(MainActivity.this, SanctuaryMediaPlaybackService.class);
+                svc.setAction(SanctuaryMediaPlaybackService.ACTION_SET_REPEAT);
+                svc.putExtra(SanctuaryMediaPlaybackService.EXTRA_REPEAT_MODE, repeatMode != null ? repeatMode : "none");
+                startService(svc);
+            } catch (Exception ignored) {}
+        }
+
+        @JavascriptInterface
+        public void mediaSetAutoPlay(final boolean enabled) {
+            try {
+                Intent svc = new Intent(MainActivity.this, SanctuaryMediaPlaybackService.class);
+                svc.setAction(SanctuaryMediaPlaybackService.ACTION_SET_AUTOPLAY);
+                svc.putExtra(SanctuaryMediaPlaybackService.EXTRA_AUTOPLAY, enabled);
+                startService(svc);
+            } catch (Exception ignored) {}
+        }
+
+        @JavascriptInterface
+        public void mediaSetVolume(final float volume) {
+            try {
+                Intent svc = new Intent(MainActivity.this, SanctuaryMediaPlaybackService.class);
+                svc.setAction(SanctuaryMediaPlaybackService.ACTION_SET_VOLUME);
+                svc.putExtra(SanctuaryMediaPlaybackService.EXTRA_VOLUME, volume);
+                startService(svc);
+            } catch (Exception ignored) {}
+        }
+
+        @JavascriptInterface
+        public void mediaStop() {
+            sendMediaServiceAction(SanctuaryMediaPlaybackService.ACTION_STOP);
+        }
+
+        @JavascriptInterface
+        public String getMediaStateJson() {
+            return SanctuaryMediaPlaybackService.getLatestStateJson();
+        }
+
+        private void sendMediaServiceAction(final String action) {
+            try {
+                Intent svc = new Intent(MainActivity.this, SanctuaryMediaPlaybackService.class);
+                svc.setAction(action);
+                startService(svc);
+            } catch (Exception ignored) {}
         }
     }
 }

@@ -44,6 +44,7 @@ import {
 } from '../services/haramainVideoService.ts';
 import { shareService } from '../services/shareService.ts';
 import EditHaramainVideoModal from './EditHaramainVideoModal.tsx';
+import { getUserScopedItem, resolveStorageUid, setUserScopedItem } from '../lib/userStorage.ts';
 
 interface HaramainLiveSectionProps {
   currentUser?: any;
@@ -80,7 +81,7 @@ export default function HaramainLiveSection({
 
   const [watchedVideoIds, setWatchedVideoIds] = useState<string[]>(() => {
     try {
-      const saved = localStorage.getItem('sanctuary_haramain_watched_videos');
+      const saved = getUserScopedItem('sanctuary_haramain_watched_videos', currentUser);
       return saved ? JSON.parse(saved) : [];
     } catch {
       return [];
@@ -91,13 +92,29 @@ export default function HaramainLiveSection({
     Record<string, 'heart' | 'like' | 'sparkle' | 'dua'>
   >(() => {
     try {
-      const uid = currentUser?.uid || 'guest';
+      const uid = resolveStorageUid(currentUser) || 'guest';
       const saved = localStorage.getItem(`sanctuary_haramain_reactions_${uid}`);
       return saved ? JSON.parse(saved) : {};
     } catch {
       return {};
     }
   });
+
+  useEffect(() => {
+    try {
+      const saved = getUserScopedItem('sanctuary_haramain_watched_videos', currentUser);
+      setWatchedVideoIds(saved ? JSON.parse(saved) : []);
+    } catch {
+      setWatchedVideoIds([]);
+    }
+    try {
+      const uid = resolveStorageUid(currentUser) || 'guest';
+      const savedReactions = localStorage.getItem(`sanctuary_haramain_reactions_${uid}`);
+      setVideoReactions(savedReactions ? JSON.parse(savedReactions) : {});
+    } catch {
+      setVideoReactions({});
+    }
+  }, [currentUser?.uid]);
 
   const [activeBurst, setActiveBurst] = useState<{ videoId: string; emoji: string; id: number } | null>(null);
   const [openReactionMenuId, setOpenReactionMenuId] = useState<string | null>(null);
@@ -297,7 +314,7 @@ export default function HaramainLiveSection({
     const rewardAmount = isSubscribed ? 10 : 5;
     const next = [...watchedVideoIds, video.id];
     setWatchedVideoIds(next);
-    localStorage.setItem('sanctuary_haramain_watched_videos', JSON.stringify(next));
+    setUserScopedItem('sanctuary_haramain_watched_videos', JSON.stringify(next), currentUser);
     if (addHasanat) addHasanat(rewardAmount);
     showToast(`Claimed +${rewardAmount} Hasanat${isSubscribed ? ' (2X VIP)' : ''} ✨`);
   };
@@ -403,7 +420,7 @@ export default function HaramainLiveSection({
 
   const handleReactComment = async (commentId: string, type: 'like' | 'ameen') => {
     if (!activeVideo) return;
-    const uid = currentUser?.uid || localStorage.getItem('guest_user_id') || 'guest';
+    const uid = resolveStorageUid(currentUser) || (!currentUser ? localStorage.getItem('guest_user_id') : null) || 'guest';
     setComments((prev) =>
       prev.map((c) => {
         if (c.id !== commentId) return c;
@@ -1699,7 +1716,7 @@ export default function HaramainLiveSection({
                       {comments
                         .filter((c) => !c.parentCommentId)
                         .map((comment) => {
-                          const uid = currentUser?.uid || localStorage.getItem('guest_user_id') || '';
+                          const uid = resolveStorageUid(currentUser) || (!currentUser ? localStorage.getItem('guest_user_id') : null) || '';
                           const canDelete = isAdmin || (uid && comment.userId === uid);
                           const hasLiked = (comment.likedBy || []).includes(uid);
                           const hasAmeened = (comment.ameenedBy || []).includes(uid);

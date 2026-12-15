@@ -1,6 +1,7 @@
 import React, { useState, useEffect, useRef, useCallback } from 'react';
 import { motion, AnimatePresence } from 'motion/react';
 import { doc, setDoc, db } from '../lib/sanctuaryStore.ts';
+import { setUserScopedItem, userScopedKey } from '../lib/userStorage.ts';
 import { 
   Sparkles, 
   CheckCircle2, 
@@ -696,7 +697,7 @@ export default function WalkthroughTour({
     if (isMobile && onOpenDrawerRef.current) {
       onOpenDrawerRef.current(false);
     }
-    const rewardKey = userId ? `sanctuary_tour_rewarded_${userId}` : 'sanctuary_tour_rewarded';
+    const rewardKey = userScopedKey('sanctuary_tour_rewarded', userId);
     if (completedAll && addHasanat && localStorage.getItem(rewardKey) !== 'true') {
       try {
         localStorage.setItem(rewardKey, 'true');
@@ -715,7 +716,7 @@ export default function WalkthroughTour({
           setDoc(doc(db, 'users', userId), { tourCompleted: true }, { merge: true }).catch(() => {});
         }
       } else {
-        localStorage.setItem('sanctuary_tour_completed', 'true');
+        setUserScopedItem('sanctuary_tour_completed', 'true');
       }
     } catch {}
     onNavigateRef.current('home');

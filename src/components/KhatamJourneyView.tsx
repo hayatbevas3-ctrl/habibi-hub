@@ -50,6 +50,7 @@ import { AdminConfigService } from '../services/adminConfigService.ts';
 import { shareService } from '../services/shareService.ts';
 import EditKhatamVideoModal from './EditKhatamVideoModal.tsx';
 import quranMushafBg from '../assets/images/resource_quran_mushaf_1795771954829.jpg';
+import { getUserScopedItem, resolveStorageUid, setUserScopedItem } from '../lib/userStorage.ts';
 
 interface KhatamJourneyViewProps {
   onBack?: () => void;
@@ -73,7 +74,7 @@ export default function KhatamJourneyView({
   
   const [watchedVideoIds, setWatchedVideoIds] = useState<string[]>(() => {
     try {
-      const saved = localStorage.getItem('sanctuary_khatam_watched_videos');
+      const saved = getUserScopedItem('sanctuary_khatam_watched_videos', currentUser);
       return saved ? JSON.parse(saved) : [];
     } catch {
       return [];
@@ -83,9 +84,9 @@ export default function KhatamJourneyView({
   // User Video Reactions (heart | like | sparkle | dua)
   const [videoReactions, setVideoReactions] = useState<Record<string, 'heart' | 'like' | 'sparkle' | 'dua'>>(() => {
     try {
-      const saved = localStorage.getItem('sanctuary_khatam_video_reactions');
+      const saved = getUserScopedItem('sanctuary_khatam_video_reactions', currentUser);
       if (saved) return JSON.parse(saved);
-      const legacyLiked = localStorage.getItem('sanctuary_khatam_liked_videos');
+      const legacyLiked = getUserScopedItem('sanctuary_khatam_liked_videos', currentUser);
       if (legacyLiked) {
         const ids: string[] = JSON.parse(legacyLiked);
         const mapped: Record<string, 'heart' | 'like' | 'sparkle' | 'dua'> = {};
@@ -127,7 +128,7 @@ export default function KhatamJourneyView({
   // Juz completion state (1 to 30)
   const [completedJuz, setCompletedJuz] = useState<number[]>(() => {
     try {
-      const saved = localStorage.getItem('sanctuary_khatam_completed_juz');
+      const saved = getUserScopedItem('sanctuary_khatam_completed_juz', currentUser);
       return saved ? JSON.parse(saved) : [1];
     } catch {
       return [1];
@@ -137,12 +138,52 @@ export default function KhatamJourneyView({
   // Khatam Pace target (days: 30, 60, 90)
   const [khatamTargetDays, setKhatamTargetDays] = useState<number>(() => {
     try {
-      const saved = localStorage.getItem('sanctuary_khatam_target_days');
+      const saved = getUserScopedItem('sanctuary_khatam_target_days', currentUser);
       return saved ? Number(saved) : 30;
     } catch {
       return 30;
     }
   });
+
+  useEffect(() => {
+    recordedViewIdsRef.current = new Set();
+    try {
+      const savedWatched = getUserScopedItem('sanctuary_khatam_watched_videos', currentUser);
+      setWatchedVideoIds(savedWatched ? JSON.parse(savedWatched) : []);
+    } catch {
+      setWatchedVideoIds([]);
+    }
+    try {
+      const savedReactions = getUserScopedItem('sanctuary_khatam_video_reactions', currentUser);
+      if (savedReactions) {
+        setVideoReactions(JSON.parse(savedReactions));
+      } else {
+        const legacyLiked = getUserScopedItem('sanctuary_khatam_liked_videos', currentUser);
+        if (legacyLiked) {
+          const ids: string[] = JSON.parse(legacyLiked);
+          const mapped: Record<string, 'heart' | 'like' | 'sparkle' | 'dua'> = {};
+          ids.forEach(id => { mapped[id] = 'heart'; });
+          setVideoReactions(mapped);
+        } else {
+          setVideoReactions({});
+        }
+      }
+    } catch {
+      setVideoReactions({});
+    }
+    try {
+      const savedJuz = getUserScopedItem('sanctuary_khatam_completed_juz', currentUser);
+      setCompletedJuz(savedJuz ? JSON.parse(savedJuz) : [1]);
+    } catch {
+      setCompletedJuz([1]);
+    }
+    try {
+      const savedDays = getUserScopedItem('sanctuary_khatam_target_days', currentUser);
+      setKhatamTargetDays(savedDays ? Number(savedDays) : 30);
+    } catch {
+      setKhatamTargetDays(30);
+    }
+  }, [currentUser?.uid]);
 
   const [theaterMode, setTheaterMode] = useState<boolean>(false);
   const [isFullscreenMode, setIsFullscreenMode] = useState<boolean>(false);
@@ -403,7 +444,7 @@ export default function KhatamJourneyView({
 
   const handleReactVideoComment = async (commentId: string, type: 'like' | 'ameen') => {
     if (!activeVideo) return;
-    const uid = currentUser?.uid || localStorage.getItem('guest_user_id') || 'guest';
+    const uid = resolveStorageUid(currentUser) || (!currentUser ? localStorage.getItem('guest_user_id') : null) || 'guest';
     setKhatamComments(prev => prev.map(c => {
       if (c.id !== commentId) return c;
       if (type === 'ameen') {
@@ -447,12 +488,12 @@ export default function KhatamJourneyView({
       showToast(`Juz ${juzNum} marked completed! +8 Hasanat earned 🌟`);
     }
     setCompletedJuz(next);
-    localStorage.setItem('sanctuary_khatam_completed_juz', JSON.stringify(next));
+    setUserScopedItem('sanctuary_khatam_completed_juz', JSON.stringify(next), currentUser);
   };
 
   const handleSetTargetDays = (days: number) => {
     setKhatamTargetDays(days);
-    localStorage.setItem('sanctuary_khatam_target_days', String(days));
+    setUserScopedItem('sanctuary_khatam_target_days', String(days), currentUser);
   };
 
   const handleClaimVideoReward = (video: YoutubeBroadcastVideoItem) => {
@@ -462,7 +503,7 @@ export default function KhatamJourneyView({
     }
     const next = [...watchedVideoIds, video.id];
     setWatchedVideoIds(next);
-    localStorage.setItem('sanctuary_khatam_watched_videos', JSON.stringify(next));
+    setUserScopedItem('sanctuary_khatam_watched_videos', JSON.stringify(next), currentUser);
     if (addHasanat) addHasanat(5);
     showToast(`Claimed +5 Hasanat for watching "${video.title.slice(0, 30)}..." ✨`);
   };
@@ -485,7 +526,7 @@ export default function KhatamJourneyView({
       nextReactions[video.id] = reactionType;
     }
     setVideoReactions(nextReactions);
-    localStorage.setItem('sanctuary_khatam_video_reactions', JSON.stringify(nextReactions));
+    setUserScopedItem('sanctuary_khatam_video_reactions', JSON.stringify(nextReactions), currentUser);
 
     // Update local video item state for instant UI update
     setVideos(prev => prev.map(v => {
@@ -2310,7 +2351,7 @@ export default function KhatamJourneyView({
                       {khatamComments
                         .filter(c => !c.parentCommentId)
                         .map((comment) => {
-                          const uid = currentUser?.uid || localStorage.getItem('guest_user_id') || '';
+                          const uid = resolveStorageUid(currentUser) || (!currentUser ? localStorage.getItem('guest_user_id') : null) || '';
                           const canDelete = isAdmin || (uid && comment.userId === uid);
                           const hasLiked = (comment.likedBy || []).includes(uid);
                           const hasAmeened = (comment.ameenedBy || []).includes(uid);

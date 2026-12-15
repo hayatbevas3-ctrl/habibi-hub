@@ -23,6 +23,7 @@ import {
 import { shareService } from '../services/shareService.ts';
 import { notificationService } from '../services/notificationService.ts';
 import { VoiceService } from '../services/voiceService.ts';
+import { getUserScopedItem, setUserScopedItem } from '../lib/userStorage.ts';
 
 interface MindEasingHopeBeaconProps {
   onClose?: () => void;
@@ -73,19 +74,24 @@ export default function MindEasingHopeBeacon({
     }
   }, [timeLeft, isPaused, isExpandedModalOpen, isPlayingAudio, onClose]);
 
-  // Check if current item is bookmarked in local storage
+  // Check if current item is bookmarked in local storage & reload on account switch
   useEffect(() => {
-    try {
-      const saved = localStorage.getItem('sanctuary_hope_bookmarks');
-      if (saved) {
-        const list = JSON.parse(saved);
-        setIsBookmarked(list.includes(dailyItem.id));
-      } else {
+    const loadBookmark = () => {
+      try {
+        const saved = getUserScopedItem('sanctuary_hope_bookmarks');
+        if (saved) {
+          const list = JSON.parse(saved);
+          setIsBookmarked(list.includes(dailyItem.id));
+        } else {
+          setIsBookmarked(false);
+        }
+      } catch {
         setIsBookmarked(false);
       }
-    } catch {
-      setIsBookmarked(false);
-    }
+    };
+    loadBookmark();
+    window.addEventListener('sanctuary_account_switched', loadBookmark);
+    return () => window.removeEventListener('sanctuary_account_switched', loadBookmark);
   }, [dailyItem.id]);
 
   // Clean up speech when component unmounts
@@ -116,7 +122,7 @@ export default function MindEasingHopeBeacon({
   const handleToggleBookmark = (e: React.MouseEvent) => {
     e.stopPropagation();
     try {
-      const saved = localStorage.getItem('sanctuary_hope_bookmarks');
+      const saved = getUserScopedItem('sanctuary_hope_bookmarks');
       let list: string[] = saved ? JSON.parse(saved) : [];
       if (list.includes(dailyItem.id)) {
         list = list.filter(id => id !== dailyItem.id);
@@ -127,7 +133,7 @@ export default function MindEasingHopeBeacon({
         notificationService.notify('Heart Solace Saved', `"${dailyItem.title}" saved to your sanctuary reflections.`, 'system');
         if (addHasanat) addHasanat(2);
       }
-      localStorage.setItem('sanctuary_hope_bookmarks', JSON.stringify(list));
+      setUserScopedItem('sanctuary_hope_bookmarks', JSON.stringify(list));
     } catch (err) {
       console.warn("Bookmark error:", err);
     }

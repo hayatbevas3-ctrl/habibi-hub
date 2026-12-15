@@ -3934,11 +3934,18 @@ Your output MUST be a valid JSON array of these objects. Do not include markdown
 
     try {
       await sanctuaryDb.putKvRecord("payment_sessions", session.checkoutToken, session);
-      let targetUser =
-        session.uid && !session.uid.startsWith("local_") && !session.uid.startsWith("guest_")
-          ? await sanctuaryDb.getUserByUid(session.uid)
-          : null;
-      if (!targetUser && session.email) {
+      const hasRealUid =
+        Boolean(session.uid) && !session.uid.startsWith("local_") && !session.uid.startsWith("guest_");
+      let targetUser = hasRealUid
+        ? await sanctuaryDb.getUserByUid(session.uid!)
+        : null;
+      if (!targetUser && hasRealUid) {
+        targetUser = await sanctuaryDb.upsertExternalUser({
+          uid: session.uid!,
+          email: session.email || `${session.uid}@sanctuary.local`,
+          displayName: session.email ? session.email.split("@")[0] : "Sanctuary Member",
+        });
+      } else if (!hasRealUid && session.email) {
         targetUser = await sanctuaryDb.getUserByEmail(session.email);
       }
       if (targetUser) {
@@ -4120,13 +4127,10 @@ Your output MUST be a valid JSON array of these objects. Do not include markdown
     }
     if ((!session || session.status !== "paid") && (uidHint || emailHint)) {
       const recentCutoff = Date.now() - 24 * 60 * 60 * 1000;
+      const matchesCaller = (s: CheckoutSessionRecord) =>
+        uidHint ? s.uid === uidHint : Boolean(emailHint && s.email === emailHint);
       const memoryMatch = Array.from(checkoutSessions.values())
-        .filter(
-          (s) =>
-            s.status === "paid" &&
-            s.updatedAt >= recentCutoff &&
-            ((uidHint && s.uid === uidHint) || (emailHint && s.email === emailHint))
-        )
+        .filter((s) => s.status === "paid" && s.updatedAt >= recentCutoff && matchesCaller(s))
         .sort((a, b) => b.updatedAt - a.updatedAt)[0];
       if (memoryMatch) {
         session = memoryMatch;
@@ -4135,13 +4139,7 @@ Your output MUST be a valid JSON array of these objects. Do not include markdown
           const kvList = await sanctuaryDb.listKvCollection<CheckoutSessionRecord>("payment_sessions", 200);
           const kvMatch = kvList
             .map((r) => r.data)
-            .filter(
-              (s) =>
-                s &&
-                s.status === "paid" &&
-                s.updatedAt >= recentCutoff &&
-                ((uidHint && s.uid === uidHint) || (emailHint && s.email === emailHint))
-            )
+            .filter((s) => s && s.status === "paid" && s.updatedAt >= recentCutoff && matchesCaller(s))
             .sort((a, b) => b.updatedAt - a.updatedAt)[0];
           if (kvMatch) {
             session = kvMatch;
@@ -4165,6 +4163,7 @@ Your output MUST be a valid JSON array of these objects. Do not include markdown
     }
     return res.json({
       found: true,
+      uid: session.uid || undefined,
       status: session.status,
       planId: session.planId,
       tier: session.tier,
@@ -4198,6 +4197,7 @@ Your output MUST be a valid JSON array of these objects. Do not include markdown
       if (session.status === "paid") {
         return res.json({
           success: true,
+          uid: session.uid || undefined,
           status: "paid",
           planId: session.planId,
           tier: session.tier,
@@ -4241,6 +4241,7 @@ Your output MUST be a valid JSON array of these objects. Do not include markdown
       const paidSession = await markCheckoutSessionPaid(session, cleanTxn, "manual_reference");
       return res.json({
         success: true,
+        uid: paidSession.uid || undefined,
         status: paidSession.status,
         planId: paidSession.planId,
         tier: paidSession.tier,
@@ -5076,7 +5077,7 @@ Your output MUST be a valid JSON array of these objects. Do not include markdown
       });
 
       try {
-        let targetUser = (await sanctuaryDb.getUserByUid(uid)) || (email ? await sanctuaryDb.getUserByEmail(email) : null);
+        let targetUser = await sanctuaryDb.getUserByUid(uid);
         if (!targetUser) {
           targetUser = await sanctuaryDb.upsertExternalUser({
             uid,
@@ -5407,6 +5408,15 @@ Your output MUST be a valid JSON array of these objects. Do not include markdown
         return res.status(400).json({ error: "Invalid push subscription object" });
       }
       const subscriberId = getSubscriberId(subscription.endpoint);
+      const previous = pushSubscribers.get(subscriberId);
+      if (previous && previous.userId !== (userId || undefined)) {
+        for (const [k, existing] of scheduledPushAlerts.entries()) {
+          if (existing.subscriberId === subscriberId) {
+            scheduledPushAlerts.delete(k);
+          }
+        }
+        persistPushAlerts();
+      }
       pushSubscribers.set(subscriberId, {
         id: subscriberId,
         subscription,
@@ -5417,6 +5427,40 @@ Your output MUST be a valid JSON array of these objects. Do not include markdown
       return res.json({ success: true, subscriberId });
     } catch (err: any) {
       return res.status(500).json({ error: err?.message || "Failed to save subscription" });
+    }
+  });
+
+  app.post("/api/push/unsubscribe", (req, res) => {
+    try {
+      const { endpoint, userId } = req.body || {};
+      let changedSubs = false;
+      let changedAlerts = false;
+      if (typeof endpoint === "string" && endpoint.trim()) {
+        const subscriberId = getSubscriberId(endpoint.trim());
+        const existing = pushSubscribers.get(subscriberId);
+        if (existing) {
+          pushSubscribers.set(subscriberId, { ...existing, userId: undefined, updatedAt: Date.now() });
+          changedSubs = true;
+        }
+        for (const [k, alert] of scheduledPushAlerts.entries()) {
+          if (alert.subscriberId === subscriberId) {
+            scheduledPushAlerts.delete(k);
+            changedAlerts = true;
+          }
+        }
+      } else if (typeof userId === "string" && userId.trim()) {
+        for (const [sid, sub] of pushSubscribers.entries()) {
+          if (sub.userId === userId.trim()) {
+            pushSubscribers.set(sid, { ...sub, userId: undefined, updatedAt: Date.now() });
+            changedSubs = true;
+          }
+        }
+      }
+      if (changedSubs) persistPushSubscribers();
+      if (changedAlerts) persistPushAlerts();
+      return res.json({ success: true });
+    } catch (err: any) {
+      return res.status(500).json({ error: err?.message || "Failed to unsubscribe push" });
     }
   });
 
@@ -5677,14 +5721,18 @@ Your output MUST be a valid JSON array of these objects. Do not include markdown
 
   const normalizeServerPushChannel = (rawType?: string): string => {
     const t = String(rawType || "community").trim().toLowerCase();
-    if (t.endsWith("_v2")) return t;
+    if (t === "whitedays" || t === "whitedays_v2" || t === "whitedays_v3") {
+      return "whitedays_v3";
+    }
+    if (t === "islamicdays" || t === "islamic_days" || t === "special_days" || t === "islamicdays_v2") {
+      return "islamicdays_v2";
+    }
+    if (t.endsWith("_v2") || t.endsWith("_v3")) return t;
     switch (t) {
       case "ramadan":
         return "ramadan_v2";
       case "tahajjud":
         return "tahajjud_v2";
-      case "whitedays":
-        return "whitedays_v2";
       case "khatam":
       case "khatam_video":
       case "video":
@@ -5702,6 +5750,8 @@ Your output MUST be a valid JSON array of these objects. Do not include markdown
       case "feed_reply":
       case "post_like":
       case "follow":
+      case "followers":
+      case "following":
         return "noortalk_v2";
       case "adhkar":
       case "hadith":
@@ -5718,7 +5768,10 @@ Your output MUST be a valid JSON array of these objects. Do not include markdown
       case "updates":
       case "rewards":
         return "system_v2";
+      case "athan":
       case "prayer":
+      case "prayers":
+      case "next_prayer":
       default:
         return "prayer_v2";
     }

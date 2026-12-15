@@ -37,6 +37,7 @@ import {
 import { shareService } from '../services/shareService';
 import { VoiceService } from '../services/voiceService';
 import PillarsMediaGallery from './PillarsMediaGallery';
+import ZakatCalculator from './ZakatCalculator';
 import islamicGeometryBg from '../assets/images/resource_islamic_geometry_1795771957337.jpg';
 
 export interface PillarData {
@@ -634,13 +635,6 @@ export default function FivePillarsView({
   const [isPlayingAudio, setIsPlayingAudio] = useState<boolean>(false);
   const [copiedKey, setCopiedKey] = useState<string | null>(null);
 
-  // Interactive Zakat Calculator State
-  const [calcCash, setCalcCash] = useState<number>(5000);
-  const [calcGold, setCalcGold] = useState<number>(2000);
-  const [calcInvestments, setCalcInvestments] = useState<number>(1000);
-  const [calcDebts, setCalcDebts] = useState<number>(500);
-  const GOLD_NISAB_APPROX = 5800; // USD equivalent approx
-
   // Interactive Shahadah affirmation
   const [shahadahAffirmed, setShahadahAffirmed] = useState<boolean>(false);
 
@@ -666,10 +660,6 @@ export default function FivePillarsView({
       setIsPlayingAudio(false);
     });
   };
-
-  const totalZakatableWealth = Math.max(0, (calcCash + calcGold + calcInvestments) - calcDebts);
-  const isEligibleForZakat = totalZakatableWealth >= GOLD_NISAB_APPROX;
-  const calculatedZakatDue = isEligibleForZakat ? totalZakatableWealth * 0.025 : 0;
 
   return (
     <div className="max-w-6xl mx-auto space-y-10 pb-24 animate-in fade-in slide-in-from-bottom-4 duration-700">
@@ -1276,87 +1266,10 @@ export default function FivePillarsView({
               </div>
             )}
 
-            {/* 3. ZAKAT CALCULATOR SIMULATOR */}
+            {/* 3. MULTI-CURRENCY ZAKAT CALCULATOR */}
             {activePillar.id === 'zakat' && (
-              <div className="py-4 space-y-8">
-                <div className="pb-4 border-b border-white/10">
-                  <h3 className="text-2xl font-black text-white flex items-center gap-2">
-                    <Calculator size={24} className="text-yellow-400" />
-                    <span>Instant Zakat Nisab Calculator</span>
-                  </h3>
-                  <p className="text-xs text-slate-300">
-                    Calculate your exact 2.5% annual zakat obligation based on eligible liquid assets held for one lunar year.
-                  </p>
-                </div>
-
-                <div className="grid grid-cols-1 md:grid-cols-2 gap-8">
-                  {/* Inputs */}
-                  <div className="space-y-4">
-                    <div>
-                      <label className="text-xs font-bold text-slate-300 block mb-1">Cash on Hand & Bank Balances ($)</label>
-                      <input 
-                        type="number"
-                        value={calcCash}
-                        onChange={(e) => setCalcCash(Number(e.target.value) || 0)}
-                        className="w-full px-4 py-3 rounded-xl bg-white/[0.04] border border-white/15 text-white font-mono text-sm tabular-nums focus:outline-none focus:border-yellow-400"
-                      />
-                    </div>
-                    <div>
-                      <label className="text-xs font-bold text-slate-300 block mb-1">Gold, Silver & Liquid Jewelry Value ($)</label>
-                      <input 
-                        type="number"
-                        value={calcGold}
-                        onChange={(e) => setCalcGold(Number(e.target.value) || 0)}
-                        className="w-full px-4 py-3 rounded-xl bg-white/[0.04] border border-white/15 text-white font-mono text-sm tabular-nums focus:outline-none focus:border-yellow-400"
-                      />
-                    </div>
-                    <div>
-                      <label className="text-xs font-bold text-slate-300 block mb-1">Stocks, Shares & Trade Inventory ($)</label>
-                      <input 
-                        type="number"
-                        value={calcInvestments}
-                        onChange={(e) => setCalcInvestments(Number(e.target.value) || 0)}
-                        className="w-full px-4 py-3 rounded-xl bg-white/[0.04] border border-white/15 text-white font-mono text-sm tabular-nums focus:outline-none focus:border-yellow-400"
-                      />
-                    </div>
-                    <div>
-                      <label className="text-xs font-bold text-slate-300 block mb-1">Immediate Short-Term Debts Due ($)</label>
-                      <input 
-                        type="number"
-                        value={calcDebts}
-                        onChange={(e) => setCalcDebts(Number(e.target.value) || 0)}
-                        className="w-full px-4 py-3 rounded-xl bg-white/[0.04] border border-white/15 text-white font-mono text-sm tabular-nums focus:outline-none focus:border-yellow-400"
-                      />
-                    </div>
-                  </div>
-
-                  {/* Results Panel */}
-                  <div className="md:border-l md:border-white/10 md:pl-8 flex flex-col justify-between space-y-6">
-                    <div className="space-y-3">
-                      <div className="flex items-center justify-between text-xs pb-2 border-b border-white/10">
-                        <span className="text-slate-400">Gold Nisab Benchmark:</span>
-                        <span className="font-mono text-yellow-300 font-bold tabular-nums">~${GOLD_NISAB_APPROX.toLocaleString()}</span>
-                      </div>
-                      <div className="flex items-center justify-between text-xs pb-2 border-b border-white/10">
-                        <span className="text-slate-400">Net Zakatable Wealth:</span>
-                        <span className="font-mono text-white font-black text-base tabular-nums">${totalZakatableWealth.toLocaleString()}</span>
-                      </div>
-                      <div className="flex items-center justify-between text-xs">
-                        <span className="text-slate-400">Nisab Threshold Met:</span>
-                        <span className={`font-bold ${isEligibleForZakat ? 'text-emerald-400' : 'text-amber-400'}`}>
-                          {isEligibleForZakat ? '✓ Yes, Zakat is Fard' : 'Below Nisab (No Zakat Due)'}
-                        </span>
-                      </div>
-                    </div>
-
-                    <div className="py-5 border-t border-yellow-500/30 text-center space-y-1">
-                      <span className="text-[10px] font-black uppercase tracking-widest text-yellow-300">Zakat Due (2.5%)</span>
-                      <div className="text-3xl sm:text-4xl font-black font-mono text-white tabular-nums">
-                        ${calculatedZakatDue.toFixed(2)}
-                      </div>
-                    </div>
-                  </div>
-                </div>
+              <div className="py-4">
+                <ZakatCalculator />
               </div>
             )}
 

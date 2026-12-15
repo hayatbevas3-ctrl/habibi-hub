@@ -1,6 +1,6 @@
 import localforage from 'localforage';
 import { Surah, Ayah } from '../types';
-import { RECITERS, getAyahAudioUrl, getAyahAudioFallbackUrls } from '../constants';
+import { RECITERS, getAyahAudioUrl, getAyahAudioFallbackUrls, isFullSurahReciter, isSurahAvailableForReciter, getFullSurahAudioUrl } from '../constants';
 import { auth } from '../lib/sanctuaryAuth.ts';
 import { db, doc, setDoc, deleteDoc } from '../lib/sanctuaryStore.ts';
 import { apiFetch, getAudioStreamUrl } from '../lib/api';
@@ -204,7 +204,20 @@ class OfflineService {
 
       if (onProgress) onProgress({ total: 114, current: 0, status: 'syncing' });
 
+      const fullSurahMode = isFullSurahReciter(reciter);
+
       for (let i = 1; i <= 114; i++) {
+        if (fullSurahMode && !isSurahAvailableForReciter(reciter, i)) {
+          if (onProgress) {
+            onProgress({
+              total: 114,
+              current: i,
+              status: i === 114 ? 'completed' : 'syncing'
+            });
+          }
+          continue;
+        }
+
         let ayahs = await this.getAyahs(i, reciterId);
         
         if (!ayahs) {
@@ -226,23 +239,36 @@ class OfflineService {
 
         // Download audio blobs using multi-CDN fallback URLs for any missing ones
         const updatedAyahs = [...ayahs];
-        for (let j = 0; j < updatedAyahs.length; j++) {
-          const ayahItem = updatedAyahs[j];
-          if (!ayahItem.audioBlob) {
-            const candidateUrls = Array.from(new Set([
-              ...(ayahItem.audio ? [ayahItem.audio] : []),
-              ...getAyahAudioFallbackUrls(reciter, i, ayahItem.numberInSurah, ayahItem.number)
-            ]));
-            for (const candidate of candidateUrls) {
-              try {
-                const streamUrl = getAudioStreamUrl(candidate);
-                const res = await fetch(streamUrl);
-                if (res.ok) {
-                  updatedAyahs[j].audioBlob = await res.blob();
-                  updatedAyahs[j].audio = candidate;
-                  break;
-                }
-              } catch {}
+        if (fullSurahMode) {
+          const fullUrl = getFullSurahAudioUrl(reciter, i);
+          if (fullUrl && updatedAyahs[0] && !updatedAyahs[0].audioBlob) {
+            try {
+              const res = await fetch(getAudioStreamUrl(fullUrl));
+              if (res.ok) {
+                updatedAyahs[0].audioBlob = await res.blob();
+                updatedAyahs[0].audio = fullUrl;
+              }
+            } catch {}
+          }
+        } else {
+          for (let j = 0; j < updatedAyahs.length; j++) {
+            const ayahItem = updatedAyahs[j];
+            if (!ayahItem.audioBlob) {
+              const candidateUrls = Array.from(new Set([
+                ...(ayahItem.audio ? [ayahItem.audio] : []),
+                ...getAyahAudioFallbackUrls(reciter, i, ayahItem.numberInSurah, ayahItem.number)
+              ]));
+              for (const candidate of candidateUrls) {
+                try {
+                  const streamUrl = getAudioStreamUrl(candidate);
+                  const res = await fetch(streamUrl);
+                  if (res.ok) {
+                    updatedAyahs[j].audioBlob = await res.blob();
+                    updatedAyahs[j].audio = candidate;
+                    break;
+                  }
+                } catch {}
+              }
             }
           }
         }

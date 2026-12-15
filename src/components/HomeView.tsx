@@ -73,6 +73,7 @@ import {
   DailyBannerData 
 } from '../services/dailyBannerService.ts';
 import { MediaLightboxModal } from './MediaLightboxModal.tsx';
+import { getUserScopedItem, resolveStorageUid, setUserScopedItem } from '../lib/userStorage.ts';
 import MindEasingHopeBeacon from './MindEasingHopeBeacon.tsx';
 import QuickSanctuaryExplorer from './QuickSanctuaryExplorer.tsx';
 import { resolveCurrentLocation, getSavedGpsLocation } from '../services/geolocationService.ts';
@@ -806,27 +807,29 @@ export default function HomeView({
 
   // Force Ramadan Mode State & Listener
   const [forceRamadan, setForceRamadan] = useState(() => {
-    return localStorage.getItem('force-ramadan-mode') === 'true';
+    return getUserScopedItem('force-ramadan-mode', currentUser) === 'true';
   });
 
   useEffect(() => {
     const handleRamadanUpdate = () => {
-      setForceRamadan(localStorage.getItem('force-ramadan-mode') === 'true');
+      setForceRamadan(getUserScopedItem('force-ramadan-mode', currentUser) === 'true');
     };
     window.addEventListener('ramadan_mode_updated', handleRamadanUpdate);
     return () => window.removeEventListener('ramadan_mode_updated', handleRamadanUpdate);
-  }, []);
+  }, [currentUser?.uid]);
 
   useEffect(() => {
-    const saved = localStorage.getItem('last-read-quran');
+    const saved = getUserScopedItem('last-read-quran', currentUser);
     if (saved) {
       try {
         setLastRead(JSON.parse(saved));
       } catch (e) {
         console.error(e);
       }
+    } else {
+      setLastRead(null);
     }
-  }, []);
+  }, [currentUser?.uid]);
 
   const handleContinue = () => {
     if (lastRead) {
@@ -840,12 +843,12 @@ export default function HomeView({
     }
   };
 
-  // Daily Vigor Trackers State (Persisted per calendar day)
+  // Daily Vigor Trackers State (Persisted per calendar day & user account)
   const todayKey = new Date().toDateString();
 
   const [prayersCompleted, setPrayersCompleted] = useState<Record<string, boolean>>(() => {
     try {
-      const saved = localStorage.getItem(`daily_vigor_prayers_${todayKey}`);
+      const saved = getUserScopedItem(`daily_vigor_prayers_${todayKey}`, currentUser);
       return saved ? JSON.parse(saved) : { Fajr: false, Dhuhr: false, Asr: false, Maghrib: false, Isha: false };
     } catch {
       return { Fajr: false, Dhuhr: false, Asr: false, Maghrib: false, Isha: false };
@@ -853,16 +856,36 @@ export default function HomeView({
   });
 
   const [hadithReflected, setHadithReflected] = useState<boolean>(() => {
-    return localStorage.getItem(`daily_vigor_hadith_${todayKey}`) === 'true';
+    return getUserScopedItem(`daily_vigor_hadith_${todayKey}`, currentUser) === 'true';
   });
 
   const [quranAyahsRead, setQuranAyahsRead] = useState<number>(() => {
-    return parseInt(localStorage.getItem(`daily_vigor_quran_${todayKey}`) || '0', 10);
+    return parseInt(getUserScopedItem(`daily_vigor_quran_${todayKey}`, currentUser) || '0', 10);
   });
 
   const [dhikrCount, setDhikrCount] = useState<number>(() => {
-    return parseInt(localStorage.getItem(`daily_vigor_dhikr_${todayKey}`) || '33', 10);
+    return parseInt(getUserScopedItem(`daily_vigor_dhikr_${todayKey}`, currentUser) || '33', 10);
   });
+
+  useEffect(() => {
+    setForceRamadan(getUserScopedItem('force-ramadan-mode', currentUser) === 'true');
+    try {
+      const savedPrayers = getUserScopedItem(`daily_vigor_prayers_${todayKey}`, currentUser);
+      setPrayersCompleted(savedPrayers ? JSON.parse(savedPrayers) : { Fajr: false, Dhuhr: false, Asr: false, Maghrib: false, Isha: false });
+    } catch {
+      setPrayersCompleted({ Fajr: false, Dhuhr: false, Asr: false, Maghrib: false, Isha: false });
+    }
+    setHadithReflected(getUserScopedItem(`daily_vigor_hadith_${todayKey}`, currentUser) === 'true');
+    setQuranAyahsRead(parseInt(getUserScopedItem(`daily_vigor_quran_${todayKey}`, currentUser) || '0', 10));
+    setDhikrCount(parseInt(getUserScopedItem(`daily_vigor_dhikr_${todayKey}`, currentUser) || '33', 10));
+    try {
+      const savedShawwal = getUserScopedItem('sanctuary_shawwal_six_days', currentUser);
+      const parsedShawwal = savedShawwal ? JSON.parse(savedShawwal) : null;
+      setShawwalFastDays(Array.isArray(parsedShawwal) && parsedShawwal.length === 6 ? parsedShawwal : [false, false, false, false, false, false]);
+    } catch {
+      setShawwalFastDays([false, false, false, false, false, false]);
+    }
+  }, [currentUser?.uid, todayKey]);
 
   const [dhikrPhraseIdx, setDhikrPhraseIdx] = useState<number>(0);
   const dhikrPhrases = [
@@ -876,7 +899,7 @@ export default function HomeView({
   const togglePrayerCompleted = (name: string) => {
     setPrayersCompleted(prev => {
       const updated = { ...prev, [name]: !prev[name] };
-      localStorage.setItem(`daily_vigor_prayers_${todayKey}`, JSON.stringify(updated));
+      setUserScopedItem(`daily_vigor_prayers_${todayKey}`, JSON.stringify(updated), currentUser);
       return updated;
     });
 
@@ -888,7 +911,7 @@ export default function HomeView({
   const toggleHadithReflected = () => {
     const next = !hadithReflected;
     setHadithReflected(next);
-    localStorage.setItem(`daily_vigor_hadith_${todayKey}`, String(next));
+    setUserScopedItem(`daily_vigor_hadith_${todayKey}`, String(next), currentUser);
     if (next && addHasanat) {
       addHasanat(1);
     }
@@ -897,7 +920,7 @@ export default function HomeView({
   const incrementQuranAyahs = (amount: number) => {
     const next = quranAyahsRead + amount;
     setQuranAyahsRead(next);
-    localStorage.setItem(`daily_vigor_quran_${todayKey}`, String(next));
+    setUserScopedItem(`daily_vigor_quran_${todayKey}`, String(next), currentUser);
     if (addHasanat) {
       addHasanat(amount * 1);
     }
@@ -906,7 +929,7 @@ export default function HomeView({
   const incrementDhikr = () => {
     const next = dhikrCount + 1;
     setDhikrCount(next);
-    localStorage.setItem(`daily_vigor_dhikr_${todayKey}`, String(next));
+    setUserScopedItem(`daily_vigor_dhikr_${todayKey}`, String(next), currentUser);
     if (next % 33 === 0 && addHasanat) {
       addHasanat(2);
     } else if (addHasanat) {
@@ -925,11 +948,11 @@ export default function HomeView({
 
   const handleHadithClick = () => {
     onNavigate('resources', { resId: 'hadith' });
-    const lastStreakUpdate = localStorage.getItem('last-hadith-streak-update');
+    const lastStreakUpdate = getUserScopedItem('last-hadith-streak-update', currentUser);
     const today = new Date().toDateString();
     if (lastStreakUpdate !== today && updateStreak) {
       updateStreak();
-      localStorage.setItem('last-hadith-streak-update', today);
+      setUserScopedItem('last-hadith-streak-update', today, currentUser);
     }
   };
 
@@ -976,7 +999,7 @@ export default function HomeView({
   const isWhiteDaysWindow = useMemo(() => getUpcomingWhiteDays().isWithin3DaysOrActive, [dayKey]);
   const [shawwalFastDays, setShawwalFastDays] = useState<boolean[]>(() => {
     try {
-      const saved = localStorage.getItem('sanctuary_shawwal_six_days');
+      const saved = getUserScopedItem('sanctuary_shawwal_six_days', currentUser);
       const parsed = saved ? JSON.parse(saved) : null;
       return Array.isArray(parsed) && parsed.length === 6 ? parsed : [false, false, false, false, false, false];
     } catch {
@@ -1076,7 +1099,7 @@ export default function HomeView({
   const [isSubmittingWisdomComment, setIsSubmittingWisdomComment] = useState<boolean>(false);
   const [showHeartPop, setShowHeartPop] = useState(false);
 
-  const activeUserUid = currentUser?.uid || (typeof localStorage !== 'undefined' ? localStorage.getItem('guest_user_id') : null) || 'guest_seeker';
+  const activeUserUid = resolveStorageUid(currentUser) || (!currentUser && typeof localStorage !== 'undefined' ? localStorage.getItem('guest_user_id') : null) || 'guest_seeker';
   const myWisdomReaction = wisdomEngagement.userReactions[activeUserUid];
   const isWisdomLiked = !!myWisdomReaction || wisdomEngagement.likedBy.includes(activeUserUid);
   const wisdomLikesCount = wisdomEngagement.likesCount;
@@ -2397,7 +2420,7 @@ export default function HomeView({
             addHasanat={addHasanat} 
             showGoldenParticles={false}
             onExitRamadanMode={() => {
-              localStorage.setItem('force-ramadan-mode', 'false');
+              setUserScopedItem('force-ramadan-mode', 'false', currentUser);
               window.dispatchEvent(new CustomEvent('ramadan_mode_updated'));
               setForceRamadan(false);
               setPreviewRamadanCountdown(false);
@@ -2409,7 +2432,7 @@ export default function HomeView({
           onNavigate={onNavigate}
           addHasanat={addHasanat}
           onActivateRamadanMode={() => {
-            localStorage.setItem('force-ramadan-mode', 'true');
+            setUserScopedItem('force-ramadan-mode', 'true', currentUser);
             window.dispatchEvent(new CustomEvent('ramadan_mode_updated'));
             setForceRamadan(true);
           }}
@@ -2438,7 +2461,7 @@ export default function HomeView({
             <button
               type="button"
               onClick={() => {
-                localStorage.setItem('force-ramadan-mode', 'true');
+                setUserScopedItem('force-ramadan-mode', 'true', currentUser);
                 window.dispatchEvent(new CustomEvent('ramadan_mode_updated'));
                 setForceRamadan(true);
               }}
@@ -2460,7 +2483,7 @@ export default function HomeView({
                     const next = [...shawwalFastDays];
                     next[idx] = !next[idx];
                     setShawwalFastDays(next);
-                    localStorage.setItem('sanctuary_shawwal_six_days', JSON.stringify(next));
+                    setUserScopedItem('sanctuary_shawwal_six_days', JSON.stringify(next), currentUser);
                     if (next[idx] && addHasanat) addHasanat(5);
                   }}
                   className={`min-w-[40px] min-h-[40px] rounded-xl border text-xs font-mono font-bold cursor-pointer transition-colors ${
@@ -2515,7 +2538,7 @@ export default function HomeView({
             <button
               type="button"
               onClick={() => {
-                localStorage.setItem('force-ramadan-mode', 'true');
+                setUserScopedItem('force-ramadan-mode', 'true', currentUser);
                 window.dispatchEvent(new CustomEvent('ramadan_mode_updated'));
                 setForceRamadan(true);
               }}

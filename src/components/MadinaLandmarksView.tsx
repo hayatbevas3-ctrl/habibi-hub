@@ -49,6 +49,7 @@ import {
   haversineDistanceKm,
   materializeCuratedLandmarks,
 } from '../lib/sanctuaryLandmarks';
+import { getUserScopedItem, setUserScopedItem } from '../lib/userStorage.ts';
 
 interface MadinaLandmarksViewProps {
   addHasanat?: (amount: number) => void;
@@ -104,13 +105,27 @@ export default function MadinaLandmarksView({
   const [copiedSiteId, setCopiedSiteId] = useState<string | null>(null);
   const [visitedIds, setVisitedIds] = useState<string[]>(() => {
     try {
-      const raw = localStorage.getItem(VISITED_STORAGE_KEY);
+      const raw = getUserScopedItem(VISITED_STORAGE_KEY);
       const parsed = raw ? JSON.parse(raw) : [];
       return Array.isArray(parsed) ? parsed : [];
     } catch {
       return [];
     }
   });
+
+  useEffect(() => {
+    const reloadVisited = () => {
+      try {
+        const raw = getUserScopedItem(VISITED_STORAGE_KEY);
+        const parsed = raw ? JSON.parse(raw) : [];
+        setVisitedIds(Array.isArray(parsed) ? parsed : []);
+      } catch {
+        setVisitedIds([]);
+      }
+    };
+    window.addEventListener('sanctuary_account_switched', reloadVisited);
+    return () => window.removeEventListener('sanctuary_account_switched', reloadVisited);
+  }, []);
 
   const distanceOrigin = userGps || MADINAH_CENTER;
 
@@ -184,7 +199,7 @@ export default function MadinaLandmarksView({
         const next = [...visitedIds, site.id];
         setVisitedIds(next);
         try {
-          localStorage.setItem(VISITED_STORAGE_KEY, JSON.stringify(next));
+          setUserScopedItem(VISITED_STORAGE_KEY, JSON.stringify(next));
         } catch {
           // Ignore storage quota errors
         }

@@ -21,6 +21,7 @@ import { VoiceCommandService, ParsedVoiceCommand } from '../services/voiceComman
 import { VoiceTasbihService, RecognizedSupplication, VoiceRecognitionLanguage } from '../services/voiceTasbihService.ts';
 import InteractiveTasbihBeads from './InteractiveTasbihBeads.tsx';
 import AddCustomSupplicationModal from './AddCustomSupplicationModal.tsx';
+import { getUserScopedItem, setUserScopedItem } from '../lib/userStorage.ts';
 
 interface HabibiVoiceAssistantModalProps {
   isOpen: boolean;
@@ -90,7 +91,7 @@ export default function HabibiVoiceAssistantModal({
     return VoiceTasbihService.getAllSupplications()[0] || null;
   });
   const [tasbihCount, setTasbihCount] = useState<number>(() => {
-    const saved = localStorage.getItem('tasbih-count');
+    const saved = getUserScopedItem('tasbih-count');
     return saved ? parseInt(saved, 10) : 0;
   });
   const [tasbihTarget, setTasbihTarget] = useState<number>(33);
@@ -105,9 +106,20 @@ export default function HabibiVoiceAssistantModal({
     addHasanatRef.current = addHasanat;
   }, [addHasanat]);
 
+  useEffect(() => {
+    const onSwitch = () => {
+      const saved = getUserScopedItem('tasbih-count');
+      setTasbihCount(saved ? parseInt(saved, 10) : 0);
+      setSupplications(VoiceTasbihService.getAllSupplications());
+      setHasanatEarnedSession(0);
+    };
+    window.addEventListener('sanctuary_account_switched', onSwitch);
+    return () => window.removeEventListener('sanctuary_account_switched', onSwitch);
+  }, []);
+
   // Sync state to local storage
   useEffect(() => {
-    localStorage.setItem('tasbih-count', tasbihCount.toString());
+    setUserScopedItem('tasbih-count', tasbihCount.toString());
   }, [tasbihCount]);
 
   // Handle active mode switching and Speech Recognition Subscriptions

@@ -1,5 +1,15 @@
 import { useState, useEffect, useRef } from 'react';
-import { SURAH_LIST, RECITERS, TRANSLATIONS, getAyahAudioUrl, getAyahAudioFallbackUrls } from '../constants.ts';
+import {
+  SURAH_LIST,
+  RECITERS,
+  TRANSLATIONS,
+  getAyahAudioUrl,
+  getAyahAudioFallbackUrls,
+  isFullSurahReciter,
+  isSurahAvailableForReciter,
+  getFullSurahAudioUrl,
+  resolveReciterInfo
+} from '../constants.ts';
 import { Surah, Ayah } from '../types.ts';
 import { 
   ChevronLeft, 
@@ -33,6 +43,7 @@ import { offlineService } from '../services/offlineService';
 import { notificationService } from '../services/notificationService';
 import { readLaterService } from '../services/readLaterService.ts';
 import { getAudioStreamUrl } from '../lib/api';
+import { setUserScopedItem } from '../lib/userStorage.ts';
 import VerseShareModal from './VerseShareModal.tsx';
 import { QuranAudioService, QuranTrack, QuranAudioState } from '../services/quranAudioService.ts';
 
@@ -262,7 +273,7 @@ export default function SurahDetail({
 
   useEffect(() => {
     if (surah.number) {
-      localStorage.setItem('last-read-quran', JSON.stringify({
+      setUserScopedItem('last-read-quran', JSON.stringify({
         type: 'surah',
         number: surah.number,
         title: surah.englishName,
@@ -379,6 +390,38 @@ export default function SurahDetail({
   const playAyah = async (ayah: any) => {
     if (!ayahs || ayahs.length === 0) return;
 
+    const activeReciterObj = resolveReciterInfo(selectedReciter);
+    if (isFullSurahReciter(selectedReciter)) {
+      const fullUrl = getFullSurahAudioUrl(selectedReciter, surah.number);
+      if (!fullUrl) {
+        notificationService.notify(
+          'Surah Recording Unavailable',
+          `${activeReciterObj.name}'s official archive does not include Surah ${surah.englishName}. Try another Surah or switch to a per-verse reciter.`,
+          'system'
+        );
+        return;
+      }
+
+      const firstAyah = ayahs[0];
+      const fullTrack: QuranTrack = {
+        number: firstAyah.number,
+        numberInSurah: 1,
+        surahNumber: surah.number,
+        surahName: surah.name,
+        surahEnglishName: surah.englishName,
+        textArabic: firstAyah.text,
+        textTranslation: firstAyah.translation,
+        audioUrl: firstAyah.audioBlob ? URL.createObjectURL(firstAyah.audioBlob) : getAudioStreamUrl(fullUrl),
+        fallbackUrls: firstAyah.audioBlob ? undefined : [fullUrl],
+        isFullSurahStream: true
+      };
+
+      QuranAudioService.setPlaylist([fullTrack], surah, selectedReciter, 0, true);
+      setPlayingAyah(firstAyah.number);
+      handleRead(ayah.number);
+      return;
+    }
+
     const tracks: QuranTrack[] = ayahs.map(a => ({
       number: a.number,
       numberInSurah: a.numberInSurah,
@@ -388,7 +431,8 @@ export default function SurahDetail({
       textArabic: a.text,
       textTranslation: a.translation,
       audioUrl: a.audioBlob ? URL.createObjectURL(a.audioBlob) : getAudioStreamUrl(a.audio),
-      fallbackUrls: a.audioBlob ? undefined : getAyahAudioFallbackUrls(selectedReciter, surah.number, a.numberInSurah, a.number)
+      fallbackUrls: a.audioBlob ? undefined : getAyahAudioFallbackUrls(selectedReciter, surah.number, a.numberInSurah, a.number),
+      isFullSurahStream: false
     }));
 
     const startIndex = ayahs.findIndex(a => a.number === ayah.number);
@@ -409,6 +453,41 @@ export default function SurahDetail({
 
   const downloadFullSurah = async () => {
     if (isDownloadingAll) return;
+    const activeReciterObj = resolveReciterInfo(selectedReciter);
+
+    if (isFullSurahReciter(selectedReciter)) {
+      const fullUrl = getFullSurahAudioUrl(selectedReciter, surah.number);
+      if (!fullUrl) {
+        notificationService.notify(
+          'Surah Recording Unavailable',
+          `${activeReciterObj.name}'s official archive does not include Surah ${surah.englishName}.`,
+          'system'
+        );
+        return;
+      }
+      setIsDownloadingAll(true);
+      setDownloadProgress(15);
+      try {
+        const res = await fetch(getAudioStreamUrl(fullUrl));
+        if (!res.ok) throw new Error('Download failed');
+        const blob = await res.blob();
+        const updatedAyahs = ayahs.map((a, idx) =>
+          idx === 0 ? { ...a, audio: fullUrl, audioBlob: blob } : { ...a, audio: fullUrl }
+        );
+        setAyahs(updatedAyahs);
+        await offlineService.saveAyahs(surah.number, updatedAyahs, selectedReciter);
+        localStorage.setItem('offline-mode', 'true');
+        setDownloadProgress(100);
+        notificationService.notify('Surah Downloaded', `${surah.englishName} (${activeReciterObj.name}) is available offline.`, 'system');
+      } catch (error) {
+        console.error('Full surah download failed', error);
+        notificationService.notify('Download Failed', 'Could not download full surah audio right now.', 'system');
+      } finally {
+        setIsDownloadingAll(false);
+      }
+      return;
+    }
+
     setIsDownloadingAll(true);
     setDownloadProgress(0);
 
@@ -503,7 +582,7 @@ export default function SurahDetail({
       console.log(`Saved Ayah ${ayah.number} offline.`);
     } catch (error) {
       console.error("Failed to download individual ayah", error);
-      alert("Offline storage failed for this verse. Please try again.");
+      notificationService.notify('Offline Save Failed', 'Could not store this verse offline. Please try again.', 'system');
     } finally {
       setDownloadingAyah(null);
       setDownloadingAyahProgress(0);
@@ -661,7 +740,7 @@ export default function SurahDetail({
                     type="text"
                     value={reciterSearch}
                     onChange={(e) => setReciterSearch(e.target.value)}
-                    placeholder="Search reciters (e.g. Ibn Bashiir)..."
+                    placeholder="Search reciters (e.g. Islam Sobhi, Noreen)..."
                     className="w-full bg-transparent text-xs text-white placeholder:text-slate-500 outline-none"
                     autoFocus
                   />
@@ -689,8 +768,8 @@ export default function SurahDetail({
                     <div className="text-left min-w-0">
                       <div className="flex items-center gap-1.5">
                         <p className="text-sm font-bold truncate">{r.name}</p>
-                        {r.id === 34 && (
-                          <span className="px-1.5 py-0.5 rounded text-[8px] font-black bg-amber-400/20 text-amber-400 border border-amber-400/30 uppercase tracking-wider">New</span>
+                        {r.fullSurahServer && !r.everyAyahFolder && (
+                          <span className="px-1.5 py-0.5 rounded text-[8px] font-black bg-amber-400/20 text-amber-400 border border-amber-400/30 uppercase tracking-wider shrink-0">Full Surah</span>
                         )}
                       </div>
                       <p className="text-[9px] uppercase tracking-tighter opacity-60 truncate">{r.sub}</p>
@@ -899,10 +978,10 @@ export default function SurahDetail({
         const activeReciterShort = activeReciterObj.name.split(' ').slice(-1)[0];
         const progressPct = isPlayingThisSurah ? Math.max(0, Math.min(100, (audioState.progress || 0) * 100)) : 0;
         const trackLabel = isPlayingThisSurah && audioState.currentTrack
-          ? `Ayah ${audioState.currentTrack.numberInSurah}`
+          ? (audioState.currentTrack.isFullSurahStream ? `Full Surah` : `Ayah ${audioState.currentTrack.numberInSurah}`)
           : audioState.currentTrack
-            ? `S${audioState.currentTrack.surahNumber}:A${audioState.currentTrack.numberInSurah}`
-            : `Ayah 1`;
+            ? (audioState.currentTrack.isFullSurahStream ? `Surah ${audioState.currentTrack.surahNumber}` : `S${audioState.currentTrack.surahNumber}:A${audioState.currentTrack.numberInSurah}`)
+            : (isFullSurahReciter(selectedReciter) ? `Full Surah` : `Ayah 1`);
 
         if (isPlayerMinimized) {
           return (

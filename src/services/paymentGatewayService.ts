@@ -1,4 +1,10 @@
 import { resolvePlanConfig, getPublicBackendOrigin } from '../config/paymentLinks';
+import {
+  getUserScopedItem,
+  removeUserScopedItem,
+  resolveStorageUid,
+  setUserScopedItem,
+} from '../lib/userStorage.ts';
 
 /**
  * Unified Modular Payment Gateway Interface & Integration Architecture
@@ -145,16 +151,18 @@ class PaymentGatewayService {
    * Dispatches unified global UI events to upgrade user state across all components
    */
   private dispatchSuccessEvents(res: PaymentGatewayResponse, user: any) {
-    const uid = user?.uid || 'user_' + Date.now();
+    const uid = resolveStorageUid(user);
+    if (!uid) return;
 
     try {
-      localStorage.removeItem('sanctuary_subscription_expired');
-      localStorage.setItem('sanctuary_is_premium', 'true');
-      localStorage.setItem('sanctuary_premium_tier', res.planGranted);
-      localStorage.setItem('sanctuary_premium_expires_at', res.expiresAt);
-      localStorage.setItem('sanctuary_premium_activated_at', res.activatedAt);
-      localStorage.setItem('sanctuary_premium_started_at', String(Date.now()));
-      localStorage.setItem('sanctuary_paid_amount', String(res.paidAmount));
+      removeUserScopedItem('sanctuary_subscription_expired', uid);
+      setUserScopedItem('sanctuary_is_premium', 'true', uid);
+      setUserScopedItem('sanctuary_premium_uid', uid, uid);
+      setUserScopedItem('sanctuary_premium_tier', res.planGranted, uid);
+      setUserScopedItem('sanctuary_premium_expires_at', res.expiresAt, uid);
+      setUserScopedItem('sanctuary_premium_activated_at', res.activatedAt, uid);
+      setUserScopedItem('sanctuary_premium_started_at', String(Date.now()), uid);
+      setUserScopedItem('sanctuary_paid_amount', String(res.paidAmount), uid);
 
       const localProfileKey = `sanctuary_profile_${uid}`;
       const cached = localStorage.getItem(localProfileKey);
@@ -187,6 +195,7 @@ class PaymentGatewayService {
     window.dispatchEvent(
       new CustomEvent('sanctuary_premium_activated', {
         detail: {
+          uid,
           tier: res.planGranted,
           paidAmount: res.paidAmount,
           days: res.daysGranted,
@@ -198,30 +207,34 @@ class PaymentGatewayService {
   }
 
   /**
-   * Persists payment transaction record locally
+   * Persists payment transaction record strictly scoped to the owning account UID
    */
   private recordTransaction(res: PaymentGatewayResponse, payload: PaymentMethodPayload, user: any) {
+    const uid = resolveStorageUid(user);
+    if (!uid) return;
     try {
-      const records = JSON.parse(localStorage.getItem(PaymentGatewayService.TXN_STORAGE_KEY) || '[]');
+      const records = JSON.parse(getUserScopedItem(PaymentGatewayService.TXN_STORAGE_KEY, uid) || '[]');
       records.unshift({
         ...res,
         gateway: payload.gateway || 'default',
         amount: res.paidAmount ?? payload.amount,
         currency: payload.currency,
-        userId: user?.uid || 'guest',
-        userEmail: user?.email || 'seeker@sanctuary.app',
+        userId: uid,
+        userEmail: user?.email || '',
         timestamp: new Date().toISOString(),
       });
-      localStorage.setItem(PaymentGatewayService.TXN_STORAGE_KEY, JSON.stringify(records.slice(0, 50)));
+      setUserScopedItem(PaymentGatewayService.TXN_STORAGE_KEY, JSON.stringify(records.slice(0, 50)), uid);
     } catch (_) {}
   }
 
   /**
-   * Retrieve all local transactions
+   * Retrieve local transactions for the current active account
    */
-  public getStoredTransactions(): any[] {
+  public getStoredTransactions(uid?: string): any[] {
     try {
-      return JSON.parse(localStorage.getItem(PaymentGatewayService.TXN_STORAGE_KEY) || '[]');
+      const resolvedUid = resolveStorageUid(uid);
+      if (!resolvedUid) return [];
+      return JSON.parse(getUserScopedItem(PaymentGatewayService.TXN_STORAGE_KEY, resolvedUid) || '[]');
     } catch {
       return [];
     }
