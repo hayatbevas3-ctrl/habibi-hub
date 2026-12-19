@@ -56,6 +56,9 @@ export default function NotificationsView() {
     livePushActive: boolean;
     savedAlarmsCount?: number;
     hasSilentChannel?: boolean;
+    pushLastStatus?: string;
+    pushLastError?: string;
+    pushBackendUrl?: string;
   }>({
     isNative: false,
     notificationGranted: true,
@@ -63,7 +66,10 @@ export default function NotificationsView() {
     batteryOptimizationIgnored: true,
     livePushActive: false,
     savedAlarmsCount: 0,
-    hasSilentChannel: false
+    hasSilentChannel: false,
+    pushLastStatus: 'idle',
+    pushLastError: '',
+    pushBackendUrl: ''
   });
   const [closedAppTestFeedback, setClosedAppTestFeedback] = useState<string | null>(null);
   const [dailyToggles, setDailyToggles] = useState<{ khatam: boolean; premium: boolean; noortalk: boolean }>(() =>
@@ -440,13 +446,22 @@ export default function NotificationsView() {
       )}
 
       {nativeReadiness.isNative && (
-        <div className="flex flex-wrap items-center justify-between gap-2 px-4 py-2.5 rounded-2xl bg-white/[0.03] border border-white/10 text-[11px] text-slate-300">
-          <span className="tabular-nums">
-            Android alarms armed: <strong className="text-white">{nativeReadiness.savedAlarmsCount ?? 0}</strong>
-          </span>
-          <span className="tabular-nums text-slate-400">
-            Alerts: {nativeReadiness.notificationGranted ? 'Allowed' : 'Blocked'} · Exact: {nativeReadiness.exactAlarmsGranted ? 'On' : 'Off'} · Battery: {nativeReadiness.batteryOptimizationIgnored ? 'Unrestricted' : 'Optimized'}
-          </span>
+        <div className="space-y-2">
+          <div className="flex flex-wrap items-center justify-between gap-2 px-4 py-2.5 rounded-2xl bg-white/[0.03] border border-white/10 text-[11px] text-slate-300">
+            <span className="tabular-nums">
+              Android alarms armed: <strong className="text-white">{nativeReadiness.savedAlarmsCount ?? 0}</strong>
+            </span>
+            <span className="tabular-nums text-slate-400">
+              Alerts: {nativeReadiness.notificationGranted ? 'Allowed' : 'Blocked'} · Exact: {nativeReadiness.exactAlarmsGranted ? 'On' : 'Off'} · Battery: {nativeReadiness.batteryOptimizationIgnored ? 'Unrestricted' : 'Optimized'} · Live Push: {nativeReadiness.pushLastStatus === 'ok' ? 'Connected' : nativeReadiness.pushLastStatus === 'redirect_blocked' ? 'Blocked' : (nativeReadiness.livePushActive ? 'Active' : 'Offline')}
+            </span>
+          </div>
+          {nativeReadiness.pushLastStatus && nativeReadiness.pushLastStatus !== 'ok' && nativeReadiness.pushLastStatus !== 'idle' && (
+            <div className="px-4 py-2.5 rounded-2xl bg-amber-500/10 border border-amber-500/30 text-[11px] text-amber-200 leading-relaxed">
+              {nativeReadiness.pushLastStatus === 'redirect_blocked'
+                ? 'Background chat, NoorTalk, and Khatam push notifications are blocked because this APK is pointed at a login-gated preview URL instead of a public backend URL (or FCM). On-device Prayer, Adhkar, and inactivity alarms remain armed.'
+                : (nativeReadiness.pushLastError || `Background push status: ${nativeReadiness.pushLastStatus}`)}
+            </div>
+          )}
         </div>
       )}
 

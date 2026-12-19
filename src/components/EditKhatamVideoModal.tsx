@@ -118,6 +118,11 @@ export default function EditKhatamVideoModal({
     setErrorMsg(null);
     setSuccessMsg(null);
 
+    const parsedJuz = juzNumber.trim() ? Number(juzNumber.trim()) : undefined;
+    const validJuz = parsedJuz !== undefined && Number.isFinite(parsedJuz) && parsedJuz >= 1 && parsedJuz <= 30
+      ? Math.round(parsedJuz)
+      : undefined;
+
     const categoryLabel = YoutubeBroadcastService.getCategoryLabel(category);
     const updatedPayload = {
       url: url.trim(),
@@ -127,7 +132,7 @@ export default function EditKhatamVideoModal({
       category,
       categoryLabel,
       duration: duration.trim() || '20:00',
-      juzNumber: juzNumber.trim() ? Number(juzNumber) : undefined,
+      juzNumber: validJuz,
       featured,
       notifyAllUsers
     };
@@ -141,12 +146,16 @@ export default function EditKhatamVideoModal({
     setIsSubmitting(false);
 
     if (res.success && res.video) {
-      setSuccessMsg('Video updated & notification dispatched to all users! ✨');
+      setSuccessMsg(
+        res.warning
+          ? `Video saved (${res.warning})`
+          : (notifyAllUsers ? 'Video updated & notification dispatched to all users!' : 'Video updated & saved!')
+      );
       if (onSaveSuccess) onSaveSuccess(res.video);
       if (onVideoUpdated) onVideoUpdated(res.video);
       setTimeout(() => {
         onClose();
-      }, 700);
+      }, res.warning ? 1400 : 700);
     } else {
       setErrorMsg(res.error || 'Failed to update video. Please try again.');
     }
@@ -156,7 +165,7 @@ export default function EditKhatamVideoModal({
     <AnimatePresence>
       <div 
         id="edit-khatam-video-overlay"
-        className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-black/80 backdrop-blur-md overflow-y-auto"
+        className="fixed inset-0 z-[10050] flex items-center justify-center p-4 bg-black/80 backdrop-blur-md overflow-y-auto"
         onClick={onClose}
       >
         <motion.div

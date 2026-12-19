@@ -4145,7 +4145,7 @@ export default function App() {
                       </div>
                     } />
                     <Route path="/admin" element={
-                      <AdminRouteGuard currentUser={currentUser} onAdminAuthenticated={(authPayload) => setCurrentUser(authPayload)}>
+                      <AdminRouteGuard currentUser={currentUser}>
                         <AdminView currentUser={currentUser} addHasanat={addHasanat} />
                       </AdminRouteGuard>
                     } />

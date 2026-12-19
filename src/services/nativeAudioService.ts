@@ -882,6 +882,9 @@ export class NativeAudioBridge {
     batteryIgnored: boolean;
     livePushRunning: boolean;
     pushConfigured: boolean;
+    pushLastStatus?: string;
+    pushLastError?: string;
+    pushBackendUrl?: string;
     savedAlarmsCount: number;
     channels?: Record<string, { importance: number; hasSound: boolean; soundUri: string }>;
   } | null {

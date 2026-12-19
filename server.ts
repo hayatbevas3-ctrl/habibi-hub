@@ -1221,6 +1221,25 @@ async function startServer() {
     }
   });
 
+  // 11c. Delete Khatam Journey Video via REST (Admin Only)
+  app.delete("/api/db/khatam/videos/:videoId", async (req, res) => {
+    try {
+      const caller = await verifyCaller(req);
+      if (!caller || !(await isAdminCaller(caller))) {
+        return res.status(403).json({ error: "Forbidden: only Sanctuary administrators can delete shared Khatam videos." });
+      }
+      const { videoId } = req.params;
+      if (!videoId) {
+        return res.status(400).json({ error: "Missing videoId" });
+      }
+      await sanctuaryDb.deleteKhatamVideo(videoId);
+      emitStoreEvent("khatam_videos", "khatam_videos", { deletedId: videoId });
+      res.json({ success: true, deletedId: videoId });
+    } catch {
+      res.status(500).json({ error: "Failed to delete Khatam video" });
+    }
+  });
+
   // 12. Gratitude Journal Endpoints (Authenticated SQL storage)
   app.get("/api/db/gratitude", async (req, res) => {
     try {

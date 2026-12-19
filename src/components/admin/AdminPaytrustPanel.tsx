@@ -13,8 +13,8 @@ import {
   Crown,
   Sparkles,
 } from 'lucide-react';
-import { auth } from '../../lib/sanctuaryAuth.ts';
-import { db, doc, setDoc, serverTimestamp } from '../../lib/sanctuaryStore.ts';
+import { auth, onAuthStateChanged } from '../../lib/sanctuaryAuth.ts';
+import { db, doc, setDoc, updateDoc, serverTimestamp } from '../../lib/sanctuaryStore.ts';
 import { getPublicBackendOrigin } from '../../config/paymentLinks.ts';
 
 export interface PaytrustSessionItem {
@@ -81,6 +81,9 @@ export default function AdminPaytrustPanel({
   const getAuthHeaders = useCallback(async (): Promise<Record<string, string>> => {
     const headers: Record<string, string> = { 'Content-Type': 'application/json' };
     try {
+      if (typeof auth.authStateReady === 'function') {
+        await auth.authStateReady();
+      }
       const idToken = await auth.currentUser?.getIdToken?.();
       if (idToken) {
         headers.Authorization = `Bearer ${idToken}`;
@@ -93,6 +96,13 @@ export default function AdminPaytrustPanel({
     setLoading(true);
     setError(null);
     try {
+      if (typeof auth.authStateReady === 'function') {
+        await auth.authStateReady();
+      }
+      if (!auth.currentUser) {
+        setError('Sign in with your verified administrator account to load PayTrust payment sessions.');
+        return;
+      }
       const baseUrl = getPublicBackendOrigin();
       const headers = await getAuthHeaders();
       const resp = await fetch(`${baseUrl}/api/payments/admin/sessions`, {
@@ -102,7 +112,7 @@ export default function AdminPaytrustPanel({
       });
       const data = await resp.json().catch(() => ({}));
       if (!resp.ok) {
-        setError(data?.error || 'Could not load PayTrust sessions.');
+        setError(data?.error || `Could not load PayTrust sessions (${resp.status}).`);
         return;
       }
       const typed = data as PaytrustAdminResponse;
@@ -122,7 +132,20 @@ export default function AdminPaytrustPanel({
   }, [getAuthHeaders, onPendingCountChange]);
 
   useEffect(() => {
-    fetchSessions();
+    let active = true;
+    const unsub = onAuthStateChanged(auth, (fbUser) => {
+      if (!active) return;
+      if (fbUser) {
+        void fetchSessions();
+      } else {
+        setLoading(false);
+        setError('Sign in with your verified administrator account to load PayTrust payment sessions.');
+      }
+    });
+    return () => {
+      active = false;
+      unsub();
+    };
   }, [fetchSessions]);
 
   const handleCopy = async (label: string, value: string) => {
@@ -164,31 +187,44 @@ export default function AdminPaytrustPanel({
 
       if (isRealUid && targetUid) {
         try {
+          const userRef = doc(db, 'users', targetUid);
           if (decision === 'confirm' && updated) {
-            await setDoc(
-              doc(db, 'users', targetUid),
-              {
-                uid: targetUid,
-                isPremium: true,
-                subscriptionExpired: false,
-                subscriptionTier: updated.tier,
-                premiumActivatedAt: updated.activatedAt || new Date().toISOString(),
-                premiumExpiresAt: updated.expiresAt || new Date(Date.now() + updated.daysGranted * 86_400_000).toISOString(),
-                updatedAt: serverTimestamp(),
-              },
-              { merge: true }
+            const patch = {
+              isPremium: true,
+              subscriptionExpired: false,
+              subscriptionTier: updated.tier,
+              premiumActivatedAt: updated.activatedAt || new Date().toISOString(),
+              premiumExpiresAt: updated.expiresAt || new Date(Date.now() + updated.daysGranted * 86_400_000).toISOString(),
+              updatedAt: serverTimestamp(),
+            };
+            await updateDoc(userRef, patch).catch(() =>
+              setDoc(
+                userRef,
+                {
+                  uid: targetUid,
+                  displayName: (session.email || targetUid).split('@')[0] || 'Sanctuary Pilgrim',
+                  ...patch,
+                },
+                { merge: true }
+              )
             );
           } else if (decision === 'reject' && session.status === 'paid') {
-            await setDoc(
-              doc(db, 'users', targetUid),
-              {
-                uid: targetUid,
-                isPremium: false,
-                subscriptionTier: 'free',
-                premiumExpiresAt: null,
-                updatedAt: serverTimestamp(),
-              },
-              { merge: true }
+            const revokePatch = {
+              isPremium: false,
+              subscriptionTier: 'free',
+              premiumExpiresAt: null,
+              updatedAt: serverTimestamp(),
+            };
+            await updateDoc(userRef, revokePatch).catch(() =>
+              setDoc(
+                userRef,
+                {
+                  uid: targetUid,
+                  displayName: (session.email || targetUid).split('@')[0] || 'Sanctuary Pilgrim',
+                  ...revokePatch,
+                },
+                { merge: true }
+              )
             );
           }
         } catch (fsErr) {

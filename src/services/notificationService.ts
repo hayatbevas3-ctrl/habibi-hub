@@ -264,6 +264,9 @@ class NotificationService {
     livePushActive: boolean;
     savedAlarmsCount?: number;
     hasSilentChannel?: boolean;
+    pushLastStatus?: string;
+    pushLastError?: string;
+    pushBackendUrl?: string;
   }> {
     if (!Capacitor.isNativePlatform()) {
       const granted = typeof Notification !== 'undefined' && Notification.permission === 'granted';
@@ -284,6 +287,9 @@ class NotificationService {
     let livePushActive = false;
     let savedAlarmsCount = 0;
     let hasSilentChannel = false;
+    let pushLastStatus = this.lastAndroidPushSyncStatus || 'idle';
+    let pushLastError = this.lastAndroidPushSyncError || '';
+    let pushBackendUrl = '';
 
     try {
       const perms = await LocalNotifications.checkPermissions();
@@ -303,6 +309,15 @@ class NotificationService {
         batteryOptimizationIgnored = Boolean(diag.batteryIgnored);
         livePushActive = Boolean(diag.livePushRunning);
         savedAlarmsCount = Number(diag.savedAlarmsCount) || 0;
+        if (diag.pushLastStatus && diag.pushLastStatus !== 'idle') {
+          pushLastStatus = diag.pushLastStatus;
+        }
+        if (diag.pushLastError) {
+          pushLastError = diag.pushLastError;
+        }
+        if (diag.pushBackendUrl) {
+          pushBackendUrl = diag.pushBackendUrl;
+        }
         if (diag.channels) {
           hasSilentChannel = Object.values(diag.channels).some(
             (ch) => ch && (ch.importance <= 1 || !ch.hasSound)
@@ -332,7 +347,10 @@ class NotificationService {
       batteryOptimizationIgnored,
       livePushActive,
       savedAlarmsCount,
-      hasSilentChannel
+      hasSilentChannel,
+      pushLastStatus,
+      pushLastError,
+      pushBackendUrl
     };
   }
 
@@ -1047,19 +1065,34 @@ class NotificationService {
           const kvQuery = query(collection(db, 'khatam_videos'), limit(40));
           let firstKvSnap = true;
           const seenKvIds = new Set<string>();
+          const seenKvUpdated = new Map<string, string>();
+
+          const readUpdatedStamp = (val: any): string => {
+            if (!val) return '';
+            if (typeof val === 'string') return val;
+            if (typeof val.toDate === 'function') return val.toDate().toISOString();
+            if (typeof val.seconds === 'number') return String(val.seconds);
+            return String(val);
+          };
 
           this.khatamVideosUnsubscribe = onSnapshot(kvQuery, (snapshot) => {
             if (firstKvSnap) {
-              snapshot.docs.forEach((d) => seenKvIds.add(d.id));
+              snapshot.docs.forEach((d) => {
+                seenKvIds.add(d.id);
+                const stamp = readUpdatedStamp(d.data()?.updatedAt);
+                if (stamp) seenKvUpdated.set(d.id, stamp);
+              });
               firstKvSnap = false;
               return;
             }
             snapshot.docChanges().forEach((change) => {
+              const d = change.doc;
+              const data = d.data();
               if (change.type === 'added') {
-                const d = change.doc;
                 if (seenKvIds.has(d.id) || String(d.id).startsWith('default_')) return;
                 seenKvIds.add(d.id);
-                const data = d.data();
+                const stamp = readUpdatedStamp(data.updatedAt);
+                if (stamp) seenKvUpdated.set(d.id, stamp);
                 const broadcastKey = `${d.id}:fs_add:${typeof data.createdAt === 'string' ? data.createdAt : d.id}`;
                 void this.notifyNewKhatamVideo(
                   data.title || 'Sacred Khatam Reflection',
@@ -1070,6 +1103,28 @@ class NotificationService {
                     broadcastKey
                   }
                 );
+              } else if (change.type === 'modified') {
+                const stamp = readUpdatedStamp(data.updatedAt);
+                const prev = seenKvUpdated.get(d.id) || '';
+                if (stamp && stamp !== prev) {
+                  seenKvUpdated.set(d.id, stamp);
+                  window.dispatchEvent(new CustomEvent('khatam_videos_updated', {
+                    detail: { video: { id: d.id, ...data } }
+                  }));
+                  if (data.updatedBy) {
+                    const broadcastKey = `${d.id}:fs_mod:${stamp}`;
+                    void this.notifyNewKhatamVideo(
+                      data.title || 'Sacred Khatam Reflection',
+                      data.speaker,
+                      d.id,
+                      {
+                        isUpdate: true,
+                        thumbnailUrl: data.thumbnailUrl,
+                        broadcastKey
+                      }
+                    );
+                  }
+                }
               }
             });
           }, (err) => {
@@ -4580,6 +4635,8 @@ class NotificationService {
   }
 
   private lastAndroidPushSync: { uid: string; at: number } | null = null;
+  private lastAndroidPushSyncStatus: string = 'idle';
+  private lastAndroidPushSyncError: string = '';
 
   private getOrCreateAndroidDeviceId(): string {
     const key = 'sanctuary_android_device_id';
@@ -4603,7 +4660,11 @@ class NotificationService {
   async syncAndroidBackgroundPush(fbUser?: any, force = false): Promise<boolean> {
     if (!NativeAudioBridge.isAndroidNative()) return false;
     const user = fbUser || auth.currentUser;
-    if (!user?.uid || typeof user.getIdToken !== 'function') return false;
+    if (!user?.uid || typeof user.getIdToken !== 'function') {
+      this.lastAndroidPushSyncStatus = 'signed_out';
+      this.lastAndroidPushSyncError = 'Sign in to enable live background push notifications.';
+      return false;
+    }
 
     const now = Date.now();
     if (
@@ -4630,12 +4691,30 @@ class NotificationService {
           ...this.getCurrentPrayerPushProfile(),
         }),
       });
-      if (!res.ok) return false;
+      const contentType = (res.headers.get('content-type') || '').toLowerCase();
+      if (res.redirected || contentType.includes('text/html')) {
+        this.lastAndroidPushSyncStatus = 'redirect_blocked';
+        this.lastAndroidPushSyncError =
+          'Remote push server URL redirected to a login wall (AI Studio preview URLs block external APKs). Local prayer, Adhkar, and inactivity alarms still work on-device.';
+        console.warn('[NotificationService] Android push registration blocked by auth redirect:', res.url);
+        return false;
+      }
+      if (!res.ok) {
+        this.lastAndroidPushSyncStatus = res.status === 401 ? 'unauthorized' : 'http_error';
+        this.lastAndroidPushSyncError = `Push registration failed (HTTP ${res.status}).`;
+        return false;
+      }
       const data = await res.json();
-      if (!data?.deviceToken) return false;
+      if (!data?.deviceToken) {
+        this.lastAndroidPushSyncStatus = 'invalid_response';
+        this.lastAndroidPushSyncError = 'Push registration returned no device token.';
+        return false;
+      }
 
       const resolvedBase = (getApiBaseUrl() || (typeof window !== 'undefined' ? window.location.origin : '')).replace(/\/+$/, '');
       if (!resolvedBase.startsWith('https://') && !resolvedBase.startsWith('http://10.0.2.2') && !resolvedBase.startsWith('http://127.0.0.1') && !resolvedBase.startsWith('http://localhost')) {
+        this.lastAndroidPushSyncStatus = 'invalid_backend';
+        this.lastAndroidPushSyncError = 'Push backend must use HTTPS.';
         return false;
       }
       const ok = NativeAudioBridge.registerBackgroundPushSync(
@@ -4645,9 +4724,13 @@ class NotificationService {
       );
       if (ok) {
         this.lastAndroidPushSync = { uid: user.uid, at: now };
+        this.lastAndroidPushSyncStatus = 'ok';
+        this.lastAndroidPushSyncError = '';
       }
       return ok;
-    } catch {
+    } catch (err: any) {
+      this.lastAndroidPushSyncStatus = 'network_error';
+      this.lastAndroidPushSyncError = err?.message || 'Could not reach remote push server.';
       return false;
     }
   }

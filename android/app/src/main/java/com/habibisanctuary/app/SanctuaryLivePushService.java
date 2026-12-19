@@ -232,13 +232,16 @@ public class SanctuaryLivePushService extends Service {
                 int status = conn.getResponseCode();
                 if (status == HttpURLConnection.HTTP_UNAUTHORIZED) {
                     Log.w(TAG, "SSE stream unauthorized (401); clearing push token");
+                    SanctuaryPushSyncReceiver.recordSyncStatus(appCtx, "unauthorized", "Push token expired (HTTP 401).");
                     unauthorized = true;
                 } else if (status >= 300 && status < 400) {
                     Log.w(TAG, "SSE stream redirected (HTTP " + status + ") from " + backendUrl + " — backing off");
+                    SanctuaryPushSyncReceiver.recordSyncStatus(appCtx, "redirect_blocked", "Backend URL redirected (HTTP " + status + ") to a login wall.");
                     backoffMs = 30_000L;
                 } else if (status >= 200 && status < 300) {
                     connectedCleanly = true;
                     backoffMs = 3_000L;
+                    SanctuaryPushSyncReceiver.recordSyncStatus(appCtx, "ok", "");
 
                     try (BufferedReader reader = new BufferedReader(
                         new InputStreamReader(conn.getInputStream(), StandardCharsets.UTF_8)
@@ -267,8 +270,11 @@ public class SanctuaryLivePushService extends Service {
                             }
                         }
                     }
+                } else {
+                    SanctuaryPushSyncReceiver.recordSyncStatus(appCtx, "http_error", "Live push stream returned HTTP " + status);
                 }
-            } catch (Exception ignored) {
+            } catch (Exception e) {
+                SanctuaryPushSyncReceiver.recordSyncStatus(appCtx, "network_error", e.getMessage() != null ? e.getMessage() : "Network error");
             } finally {
                 if (currentConn == conn) {
                     currentConn = null;

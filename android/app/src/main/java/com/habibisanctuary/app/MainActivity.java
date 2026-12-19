@@ -1519,6 +1519,9 @@ public class MainActivity extends BridgeActivity {
                 diag.put("batteryIgnored", isBatteryOptimizationIgnored());
                 diag.put("livePushRunning", SanctuaryLivePushService.isRunning());
                 diag.put("pushConfigured", SanctuaryPushSyncReceiver.isConfigured(appCtx));
+                diag.put("pushLastStatus", SanctuaryPushSyncReceiver.getLastSyncStatus(appCtx));
+                diag.put("pushLastError", SanctuaryPushSyncReceiver.getLastSyncError(appCtx));
+                diag.put("pushBackendUrl", SanctuaryPushSyncReceiver.getBackendUrl(appCtx));
                 diag.put("savedAlarmsCount", SanctuaryAlarmReceiver.getSavedAlarmsCount(appCtx));
                 diag.put("channels", SanctuaryAlarmReceiver.getChannelDiagnostics(appCtx));
             } catch (Exception e) {

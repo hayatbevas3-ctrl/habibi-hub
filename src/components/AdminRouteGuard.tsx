@@ -59,6 +59,15 @@ export default function AdminRouteGuard({
     return () => unsub();
   }, [currentUser]);
 
+  useEffect(() => {
+    if (currentUser?.email && !adminIdentifier) {
+      setAdminIdentifier(currentUser.email);
+    }
+    if (AdminConfigService.isAdminUser(currentUser)) {
+      setIsUnlocked(true);
+    }
+  }, [currentUser, adminIdentifier]);
+
   const handleUnlock = async (e: React.FormEvent) => {
     e.preventDefault();
     setLoading(true);
@@ -112,10 +121,26 @@ export default function AdminRouteGuard({
               Overseer Command Center
             </h2>
             <p className="text-xs text-slate-400 max-w-sm mx-auto leading-relaxed">
-              This sector contains high-authority administrative tools, real-time audit feeds, user record controls, and system parameters.
+              Sign in with your verified admin account (e.g. Google) or enter your authorized overseer credentials below.
             </p>
           </div>
         </div>
+
+        {/* Notice when not signed into Firebase yet */}
+        {!currentUser && (
+          <div className="p-3.5 rounded-xl bg-amber-500/10 border border-amber-500/30 text-amber-200 text-xs flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+            <span>
+              You are not currently signed in. Live database reads and moderation actions require a verified admin account session.
+            </span>
+            <button
+              type="button"
+              onClick={() => navigate('/login')}
+              className="px-3 py-1.5 rounded-lg bg-amber-500 hover:bg-amber-400 text-slate-950 font-black text-[11px] uppercase tracking-wider shrink-0 cursor-pointer"
+            >
+              Sign In
+            </button>
+          </div>
+        )}
 
         {/* Error Banner */}
         <AnimatePresence>

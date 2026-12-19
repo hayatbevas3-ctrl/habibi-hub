@@ -1677,6 +1677,15 @@ class SanctuaryDatabase {
     return merged;
   }
 
+  async deleteKhatamVideo(videoId: string): Promise<boolean> {
+    await this.execute(
+      'DELETE FROM khatam_videos WHERE id = $1',
+      'DELETE FROM khatam_videos WHERE id = ?',
+      [videoId]
+    );
+    return true;
+  }
+
   // ==================== GRATITUDE JOURNAL ====================
 
   async listGratitudeEntries(userId: string) {

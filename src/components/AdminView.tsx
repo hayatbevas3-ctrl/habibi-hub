@@ -105,7 +105,8 @@ import { auth, onAuthStateChanged } from '../lib/sanctuaryAuth.ts';
 import firebaseConfig from '../../firebase-applet-config.json';
 import { STARTER_MARKET_LISTINGS } from '../data/marketData.ts';
 import { Listing } from './MarketView.tsx';
-import { handleFirestoreError, OperationType } from '../lib/utils.ts';
+import { apiFetch } from '../lib/api.ts';
+import { getPublicBackendOrigin } from '../config/paymentLinks.ts';
 import { notificationService } from '../services/notificationService.ts';
 import { ActivityLoggerService, ActivityLogItem } from '../services/activityLoggerService.ts';
 import { AdminConfigService, AdminConfig, DEFAULT_ADMIN_CONFIG } from '../services/adminConfigService.ts';
@@ -146,6 +147,9 @@ export default function AdminView({ currentUser, addHasanat }: AdminViewProps) {
   const navigate = useNavigate();
   const [users, setUsers] = useState<SanctuaryUser[]>([]);
   const [loading, setLoading] = useState<boolean>(true);
+  const [usersError, setUsersError] = useState<string | null>(null);
+  const [authReady, setAuthReady] = useState<boolean>(false);
+  const [firebaseAdminStatus, setFirebaseAdminStatus] = useState<'checking' | 'verified' | 'unverified' | 'signed_out'>('checking');
   const [searchTerm, setSearchTerm] = useState<string>('');
   const [roleFilter, setRoleFilter] = useState<'all' | 'admin' | 'user' | 'banned' | 'fire' | 'premium' | 'king'>('all');
   const [activeTab, setActiveTab] = useState<AdminTabId>('users');
@@ -297,6 +301,10 @@ export default function AdminView({ currentUser, addHasanat }: AdminViewProps) {
     setFirestoreLoading(true);
     setFirestoreError(null);
     try {
+      if (typeof auth.authStateReady === 'function') {
+        await auth.authStateReady();
+      }
+      const fbUser = auth.currentUser;
       const collectionNames = [
         'users',
         'posts',
@@ -310,35 +318,112 @@ export default function AdminView({ currentUser, addHasanat }: AdminViewProps) {
         'redeemed_gate_passes'
       ];
 
-      const [countsEntries, usersSnap] = await Promise.all([
-        Promise.all(
-          collectionNames.map(async (colName) => {
-            try {
-              const countSnap = await getCountFromServer(collection(db, colName));
-              return [colName, countSnap.data().count] as const;
-            } catch {
-              return [colName, 0] as const;
-            }
-          })
-        ),
-        getDocs(query(collection(db, 'users'), orderBy('hasanat', 'desc'), limit(100)))
-      ]);
+      const failedCollections: string[] = [];
+      let statsMap: Record<string, number> = {};
+      let rows: SanctuaryUser[] = [];
 
-      setFirestoreStats(Object.fromEntries(countsEntries));
-      const rows: SanctuaryUser[] = usersSnap.docs.map((docSnap) => {
-        const d = docSnap.data();
-        return {
-          uid: docSnap.id,
-          id: docSnap.id,
-          displayName: d.displayName || 'Sanctuary Pilgrim',
-          photoURL: d.photoURL || '',
-          hasanat: Number(d.hasanat) || 0,
-          streak: Number(d.streak) || 0,
-          role: d.role || 'user',
-          status: d.status || 'active',
-          adminNotes: d.bio || ''
-        };
-      });
+      if (fbUser) {
+        const [countsEntries, usersResult] = await Promise.all([
+          Promise.all(
+            collectionNames.map(async (colName) => {
+              try {
+                const countSnap = await getCountFromServer(collection(db, colName));
+                return [colName, countSnap.data().count] as const;
+              } catch {
+                failedCollections.push(colName);
+                return [colName, 0] as const;
+              }
+            })
+          ),
+          getDocs(query(collection(db, 'users'), limit(200)))
+            .then((snap) => ({ ok: true as const, snap }))
+            .catch((err) => ({ ok: false as const, err }))
+        ]);
+
+        statsMap = Object.fromEntries(countsEntries);
+        if (usersResult.ok) {
+          rows = usersResult.snap.docs
+            .map((docSnap) => {
+              const d = docSnap.data();
+              return {
+                uid: docSnap.id,
+                id: docSnap.id,
+                displayName: d.displayName || 'Sanctuary Pilgrim',
+                photoURL: d.photoURL || '',
+                hasanat: Number(d.hasanat) || 0,
+                streak: Number(d.streak) || 0,
+                role: d.role || 'user',
+                status: d.status || 'active',
+                adminNotes: d.bio || ''
+              };
+            })
+            .sort((a, b) => (b.hasanat || 0) - (a.hasanat || 0));
+        } else {
+          setFirestoreError(('err' in usersResult && usersResult.err?.message) || 'Unable to query Cloud Firestore users collection.');
+        }
+
+        // Supplement / fall back with authenticated SQL admin stats & users
+        try {
+          const idToken = await fbUser.getIdToken();
+          const headers = { Authorization: `Bearer ${idToken}` };
+          const [sqlStatsRes, sqlUsersRes] = await Promise.all([
+            apiFetch('/api/db/admin/stats', { headers }),
+            apiFetch('/api/db/admin/users?limit=200', { headers })
+          ]);
+          if (sqlStatsRes.ok) {
+            const sqlStats = await sqlStatsRes.json().catch(() => null);
+            if (sqlStats && typeof sqlStats === 'object') {
+              const mapped: Record<string, number> = {
+                users: Number(sqlStats.totalUsers ?? sqlStats.users ?? 0),
+                posts: Number(sqlStats.totalPosts ?? sqlStats.posts ?? 0),
+                stories: Number(sqlStats.totalStories ?? sqlStats.stories ?? 0),
+                rooms: Number(sqlStats.totalRooms ?? sqlStats.rooms ?? 0),
+                listings: Number(sqlStats.totalListings ?? sqlStats.listings ?? 0),
+                khatam_videos: Number(sqlStats.totalKhatamVideos ?? sqlStats.khatam_videos ?? 0),
+              };
+              Object.entries(mapped).forEach(([k, v]) => {
+                if ((statsMap[k] || 0) === 0 && v > 0) {
+                  statsMap[k] = v;
+                }
+              });
+            }
+          }
+          if (sqlUsersRes.ok) {
+            const sqlData = await sqlUsersRes.json().catch(() => ({}));
+            const sqlUsers = Array.isArray(sqlData?.users) ? sqlData.users : [];
+            const emailByUid = new Map<string, string>();
+            sqlUsers.forEach((su: any) => {
+              if (su?.uid && su?.email) emailByUid.set(su.uid, su.email);
+            });
+            if (rows.length > 0) {
+              rows = rows.map((r) => ({ ...r, email: r.email || emailByUid.get(r.uid) || '' }));
+            } else if (sqlUsers.length > 0) {
+              rows = sqlUsers.map((su: any) => ({
+                uid: su.uid || su.id,
+                id: su.uid || su.id,
+                displayName: su.displayName || 'Sanctuary Pilgrim',
+                email: su.email || '',
+                photoURL: su.photoURL || '',
+                hasanat: Number(su.hasanat) || 0,
+                streak: Number(su.streak) || 0,
+                role: su.role || 'user',
+                status: su.status || 'active',
+                adminNotes: su.bio || ''
+              }));
+            }
+          }
+        } catch {}
+
+        if (failedCollections.length > 0 && rows.length === 0) {
+          setFirestoreError(
+            `Cloud Firestore denied access to: ${failedCollections.join(', ')}. Make sure you are signed in with a verified admin email.`
+          );
+        }
+      } else {
+        setFirestoreError('Sign in with your verified administrator account to inspect Cloud Firestore collections.');
+      }
+
+      setFirestoreStats(statsMap);
       setFirestoreUsers(rows);
     } catch (err: any) {
       setFirestoreError(err?.message || 'Unable to query Cloud Firestore collections.');
@@ -353,7 +438,7 @@ export default function AdminView({ currentUser, addHasanat }: AdminViewProps) {
     } else if (activeTab === 'database') {
       fetchFirestoreDatabaseSnapshot();
     }
-  }, [activeTab]);
+  }, [activeTab, authReady]);
 
   const handleGenerateNewVipPasses = (count: number = 3) => {
     const newCodes: string[] = [];
@@ -806,12 +891,13 @@ export default function AdminView({ currentUser, addHasanat }: AdminViewProps) {
           logActivity('admin', `Permanently deleted wisdom post: "${title}"`, currentUser?.displayName || 'Admin', 'WISDOM PURGED');
         }
       } else if (type === 'khatam_video') {
-        // 1. Delete video from service & Firestore
-        const success = await KhatamVideoService.deleteVideo(id);
+        const success = await KhatamVideoService.deleteVideo(id, currentUser);
         if (success) {
           setKhatamVideos(prev => prev.filter(v => v.id !== id));
           showActionFeedback(`🗑️ Video "${title}" permanently deleted from Khatam Journey.`);
           logActivity('admin', `Permanently deleted Khatam video: "${title}"`, currentUser?.displayName || 'Admin', 'VIDEO PURGED');
+        } else {
+          showActionFeedback(`Could not delete "${title}". Sign in with a verified admin account and try again.`);
         }
       } else if (type === 'haramain_video') {
         const res = await HaramainVideoService.deleteVideo(id, currentUser);
@@ -975,6 +1061,15 @@ export default function AdminView({ currentUser, addHasanat }: AdminViewProps) {
     });
     return () => unsub();
   }, []);
+
+  useEffect(() => {
+    if (AdminConfigService.isAdminUser(currentUser)) {
+      setIsUnlocked(true);
+    }
+    if (currentUser?.email && !adminInputId) {
+      setAdminInputId(currentUser.email);
+    }
+  }, [currentUser, adminInputId]);
 
   // Selected user for modal / deep-edit
   const [selectedUser, setSelectedUser] = useState<SanctuaryUser | null>(null);
@@ -1230,9 +1325,10 @@ export default function AdminView({ currentUser, addHasanat }: AdminViewProps) {
     setTimeout(() => setActionNotice(null), 4000);
   };
 
-  // Real-time Firestore users listener
+  // Real-time Firestore users listener + SQL email enrichment (never crashes on permission errors)
   useEffect(() => {
     setLoading(true);
+    setUsersError(null);
     const deletedUserKey = 'sanctuary_deleted_user_ids';
     let deletedUserIds = new Set<string>();
     try {
@@ -1244,15 +1340,83 @@ export default function AdminView({ currentUser, addHasanat }: AdminViewProps) {
     } catch (e) {}
 
     let unsubscribeSnapshot: (() => void) | null = null;
+    let sqlEmailsMap = new Map<string, string>();
+    let cancelled = false;
+
+    const enrichFromServer = async (fbUser: any) => {
+      try {
+        const idToken = await fbUser.getIdToken();
+        const headers = { Authorization: `Bearer ${idToken}` };
+        const [usersResp, payResp] = await Promise.all([
+          apiFetch('/api/db/admin/users?limit=200', { headers }).catch(() => null),
+          fetch(`${getPublicBackendOrigin()}/api/payments/admin/sessions`, { headers, cache: 'no-store' }).catch(() => null),
+        ]);
+        if (cancelled) return;
+
+        if (usersResp && usersResp.ok) {
+          const payload = await usersResp.json().catch(() => ({}));
+          const sqlUsers: any[] = Array.isArray(payload?.users) ? payload.users : [];
+          sqlUsers.forEach((su) => {
+            if (su?.uid && su?.email) sqlEmailsMap.set(su.uid, su.email);
+          });
+          setUsers((prev) => {
+            if (prev.length === 0 && sqlUsers.length > 0) {
+              return sqlUsers
+                .filter((su) => !deletedUserIds.has(su.uid || su.id))
+                .map((su) => ({
+                  uid: su.uid || su.id,
+                  id: su.uid || su.id,
+                  displayName: su.displayName || 'Sanctuary Pilgrim',
+                  email: su.email || '',
+                  photoURL: su.photoURL || `https://api.dicebear.com/7.x/avataaars/svg?seed=${su.uid || su.id}`,
+                  hasanat: Number(su.hasanat) || 0,
+                  streak: Number(su.streak) || 0,
+                  versesRead: Number(su.versesRead) || 0,
+                  duaCount: Number(su.duaCount) || 0,
+                  rank: su.rank || 'Seeker',
+                  level: Number(su.level) || 1,
+                  role: su.role || 'user',
+                  status: su.status || (su.isBanned ? 'banned' : 'active'),
+                  isBanned: !!su.isBanned,
+                  banReason: su.banReason || '',
+                  isPremium: !!su.isPremium,
+                  isHabibiKing: !!su.isHabibiKing,
+                  location: su.location || 'Holy Makkah',
+                  adminNotes: su.adminNotes || '',
+                }));
+            }
+            return prev.map((u) => ({
+              ...u,
+              email: u.email || sqlEmailsMap.get(u.uid) || '',
+            }));
+          });
+        }
+
+        if (payResp && payResp.ok) {
+          const payData = await payResp.json().catch(() => ({}));
+          if (typeof payData?.summary?.pending === 'number') {
+            setPendingPaytrustCount(payData.summary.pending);
+          }
+        }
+      } catch {}
+    };
+
     const unsubscribeAuth = onAuthStateChanged(auth, (fbUser) => {
       if (unsubscribeSnapshot) {
         unsubscribeSnapshot();
         unsubscribeSnapshot = null;
       }
+      setAuthReady(true);
+
       if (!fbUser) {
+        setFirebaseAdminStatus('signed_out');
+        setUsersError('Sign in with your verified administrator account to load live users and run admin actions.');
         setLoading(false);
         return;
       }
+
+      setFirebaseAdminStatus(AdminConfigService.isVerifiedFirebaseAdmin(fbUser) ? 'verified' : 'unverified');
+      void enrichFromServer(fbUser);
 
       const usersQuery = query(collection(db, 'users'), limit(200));
 
@@ -1271,7 +1435,7 @@ export default function AdminView({ currentUser, addHasanat }: AdminViewProps) {
             uid: docSnap.id,
             id: docSnap.id,
             displayName: data.displayName || data.name || 'Sanctuary Pilgrim',
-            email: '',
+            email: sqlEmailsMap.get(docSnap.id) || '',
             photoURL: data.photoURL || `https://api.dicebear.com/7.x/avataaars/svg?seed=${docSnap.id}`,
             hasanat: Number(data.hasanat) || 0,
             streak: Number(data.streak) || 0,
@@ -1298,14 +1462,17 @@ export default function AdminView({ currentUser, addHasanat }: AdminViewProps) {
         });
 
         setUsers(userList.filter(u => !deletedUserIds.has(u.uid)));
+        setUsersError(null);
         setLoading(false);
       }, (err) => {
-        handleFirestoreError(err, OperationType.LIST, 'users');
+        console.warn('Admin users Firestore listener error:', err);
+        setUsersError(err?.message || 'Unable to stream live users from Cloud Firestore.');
         setLoading(false);
       });
     });
 
     return () => {
+      cancelled = true;
       if (unsubscribeSnapshot) unsubscribeSnapshot();
       unsubscribeAuth();
     };
@@ -1344,6 +1511,8 @@ export default function AdminView({ currentUser, addHasanat }: AdminViewProps) {
       setNewAdminEmail('');
       showActionFeedback(`Added ${cleanEmail} to authorized overseers in Cloud Firestore.`);
       logActivity('admin', `Added ${cleanEmail} to authorized admin emails`, currentUser?.displayName || 'Super Admin', 'SECURITY');
+    } else {
+      showActionFeedback(AdminConfigService.lastError || 'Failed to save admin allowlist. Sign in with a verified admin account.');
     }
   };
 
@@ -1366,6 +1535,8 @@ export default function AdminView({ currentUser, addHasanat }: AdminViewProps) {
         if (success) {
           showActionFeedback(`Revoked administrative access from ${emailToRemove}.`);
           logActivity('admin', `Revoked admin privileges from ${emailToRemove}`, currentUser?.displayName || 'Super Admin', 'SECURITY');
+        } else {
+          showActionFeedback(AdminConfigService.lastError || 'Failed to revoke admin access. Check verified admin sign-in.');
         }
       },
     });
@@ -1387,6 +1558,8 @@ export default function AdminView({ currentUser, addHasanat }: AdminViewProps) {
       setNewPasscode('');
       showActionFeedback(`Successfully updated admin security passcode in Cloud Firestore.`);
       logActivity('admin', `Updated Admin security passcode`, currentUser?.displayName || 'Super Admin', 'SECURITY');
+    } else {
+      showActionFeedback(AdminConfigService.lastError || 'Failed to update passcode in Cloud Firestore. Check permissions.');
     }
   };
 
@@ -1407,13 +1580,21 @@ export default function AdminView({ currentUser, addHasanat }: AdminViewProps) {
       titleToUse = `${categoryLabel} - Video #${khatamVideos.length + 1}`;
     }
 
+    const parsedJuz = newVideoJuz.trim() ? Number(newVideoJuz.trim()) : undefined;
+    const validJuz = parsedJuz !== undefined && Number.isFinite(parsedJuz) && parsedJuz >= 1 && parsedJuz <= 30
+      ? Math.round(parsedJuz)
+      : undefined;
+
     const res = await KhatamVideoService.postKhatamAnnouncement({
       url: newVideoUrl.trim(),
       title: titleToUse,
       description: newVideoDescription.trim() || undefined,
       category: newVideoCategory,
-      speaker: newVideoSpeaker.trim() || 'Sanctuary Scholar'
-    }, currentUser?.displayName || currentUser?.email || 'Admin');
+      speaker: newVideoSpeaker.trim() || 'Sanctuary Scholar',
+      duration: newVideoDuration.trim() || undefined,
+      juzNumber: validJuz,
+      featured: newVideoFeatured
+    }, currentUser);
 
     setIsAddingVideo(false);
 
@@ -1426,7 +1607,11 @@ export default function AdminView({ currentUser, addHasanat }: AdminViewProps) {
       setNewVideoJuz('');
       setNewVideoFeatured(false);
 
-      showActionFeedback(`Broadcast & Announcement for "${titleToUse}" published to Cloud Firestore.`);
+      showActionFeedback(
+        res.warning
+          ? `Video "${titleToUse}" saved (${res.warning}).`
+          : `Broadcast & Announcement for "${titleToUse}" published successfully.`
+      );
       logActivity('admin', `Published Khatam video announcement: ${titleToUse}`, currentUser?.displayName || 'Admin', 'KHATAM ANNOUNCEMENT');
     } else {
       showActionFeedback(res.error || "Failed to add video announcement.");
@@ -1441,7 +1626,7 @@ export default function AdminView({ currentUser, addHasanat }: AdminViewProps) {
     const res = await KhatamVideoService.bulkAddVideos(
       bulkVideoText, 
       bulkCategory, 
-      currentUser?.displayName || 'Admin'
+      currentUser
     );
     setIsBulkSubmitting(false);
 
@@ -1468,13 +1653,22 @@ export default function AdminView({ currentUser, addHasanat }: AdminViewProps) {
   };
 
   const handleToggleFeaturedKhatamVideo = async (video: KhatamVideoItem) => {
-    await KhatamVideoService.toggleFeatured(video.id, !!video.featured);
-    showActionFeedback(`${video.featured ? 'Removed from' : 'Pinned to'} Khatam Journey Featured Hero!`);
+    const ok = await KhatamVideoService.toggleFeatured(video.id, !!video.featured, currentUser);
+    if (ok) {
+      setKhatamVideos(prev => prev.map(v => v.id === video.id ? { ...v, featured: !video.featured } : v));
+      showActionFeedback(`${video.featured ? 'Removed from' : 'Pinned to'} Khatam Journey Featured Hero!`);
+    } else {
+      showActionFeedback('Could not update featured status. Sign in with a verified admin account.');
+    }
   };
 
   const handleSeedDefaultKhatamVideos = async () => {
-    await KhatamVideoService.seedInitialVideosIfEmpty();
-    showActionFeedback("Seeded standard sacred Khatam videos.");
+    const res = await KhatamVideoService.seedInitialVideosIfEmpty(currentUser);
+    if (res.success) {
+      showActionFeedback(`Restored ${res.count} standard sacred Khatam videos.`);
+    } else {
+      showActionFeedback(res.error || 'Could not restore default Khatam videos.');
+    }
   };
 
   // HARAMAIN 4K LIVE VIDEO OPERATIONS
@@ -1546,12 +1740,12 @@ export default function AdminView({ currentUser, addHasanat }: AdminViewProps) {
       confirmLabel: 'Delete Custom Videos',
       variant: 'danger',
       onConfirm: async () => {
-        const res = await KhatamVideoService.deleteAllCustomVideos();
+        const res = await KhatamVideoService.deleteAllCustomVideos(currentUser);
         if (res.success) {
           showActionFeedback(`Cleared ${res.deletedCount} custom videos. Clean slate active!`);
           logActivity('admin', `Admin purged all custom Khatam videos (${res.deletedCount} items)`, currentUser?.displayName || 'Admin', 'VIDEOS PURGED');
         } else {
-          showActionFeedback('Failed to delete custom videos.');
+          showActionFeedback(res.error || 'Failed to delete custom videos.');
         }
       },
     });
@@ -1605,13 +1799,13 @@ export default function AdminView({ currentUser, addHasanat }: AdminViewProps) {
         const adminName = currentUser?.displayName || 'Admin';
         try {
           if (isListing && report.postId) {
-            await deleteDoc(doc(db, 'listings', report.postId)).catch(() => {});
+            await deleteDoc(doc(db, 'listings', report.postId));
             setAdminListings((prev) => prev.filter((l) => l.id !== report.postId));
           } else if (report.postId) {
-            await deleteDoc(doc(db, 'posts', report.postId)).catch(() => {});
+            await deleteDoc(doc(db, 'posts', report.postId));
           }
 
-          await ReportService.updateReportStatus(
+          const updatedOk = await ReportService.updateReportStatus(
             report.id,
             'actioned',
             `${isListing ? 'Listing' : 'Post'} permanently deleted by ${adminName}`,
@@ -1620,10 +1814,14 @@ export default function AdminView({ currentUser, addHasanat }: AdminViewProps) {
           );
 
           logActivity('admin', `Deleted reported ${isListing ? 'listing' : 'post'} #${report.postId} by ${report.postAuthor}`, adminName, 'CONTENT PURGED');
-          showActionFeedback(`Content by ${report.postAuthor || 'member'} deleted and report resolved.`);
-        } catch (err) {
+          showActionFeedback(
+            updatedOk
+              ? `Content by ${report.postAuthor || 'member'} deleted and report resolved.`
+              : `Content deleted, but report status could not sync to Firestore.`
+          );
+        } catch (err: any) {
           console.error('Error deleting reported content:', err);
-          showActionFeedback('Could not delete content from Firestore.');
+          showActionFeedback(err?.message || 'Could not delete content from Firestore. Verify admin permissions.');
         }
       },
     });
@@ -1785,6 +1983,8 @@ export default function AdminView({ currentUser, addHasanat }: AdminViewProps) {
 
     if (success) {
       showActionFeedback(`System Maintenance Mode ${nextVal ? 'ENABLED' : 'DISABLED'}.`);
+    } else {
+      showActionFeedback(AdminConfigService.lastError || 'Failed to update maintenance mode. Check verified admin sign-in.');
     }
   };
 
@@ -2272,6 +2472,16 @@ export default function AdminView({ currentUser, addHasanat }: AdminViewProps) {
       onConfirm: async () => {
         setDeletingUid(user.uid);
         try {
+          const userRef = doc(db, 'users', user.uid);
+          try {
+            await deleteDoc(userRef);
+          } catch (error: any) {
+            console.warn('Firestore user delete error:', error);
+            showActionFeedback(error?.message || `Could not delete "${user.displayName}" from Cloud Firestore.`);
+            setDeletingUid(null);
+            return;
+          }
+
           const deletedUserKey = 'sanctuary_deleted_user_ids';
           try {
             const stored = localStorage.getItem(deletedUserKey);
@@ -2286,13 +2496,6 @@ export default function AdminView({ currentUser, addHasanat }: AdminViewProps) {
           setSelectedUserUids(prev => prev.filter(id => id !== user.uid));
           if (selectedUser?.uid === user.uid) setSelectedUser(null);
 
-          const userRef = doc(db, 'users', user.uid);
-          try {
-            await deleteDoc(userRef);
-          } catch (error) {
-            handleFirestoreError(error, OperationType.DELETE, `users/${user.uid}`);
-          }
-
           localStorage.removeItem(`sanctuary_profile_${user.uid}`);
 
           await ActivityLoggerService.logUserDeletion({
@@ -2302,10 +2505,9 @@ export default function AdminView({ currentUser, addHasanat }: AdminViewProps) {
           }, currentUser?.displayName || 'Admin');
 
           showActionFeedback(`User "${user.displayName}" permanently deleted from Cloud Firestore.`);
-        } catch (err) {
-          console.warn("Delete user fallback:", err);
-          setUsers(prev => prev.filter(u => u.uid !== user.uid));
-          showActionFeedback(`User "${user.displayName}" removed.`);
+        } catch (err: any) {
+          console.warn("Delete user error:", err);
+          showActionFeedback(err?.message || `Failed to delete "${user.displayName}".`);
         } finally {
           setDeletingUid(null);
         }
@@ -2325,30 +2527,40 @@ export default function AdminView({ currentUser, addHasanat }: AdminViewProps) {
       onConfirm: async () => {
         const uidsToDelete = [...selectedUserUids];
         const deletedUserKey = 'sanctuary_deleted_user_ids';
-        try {
-          const stored = localStorage.getItem(deletedUserKey);
-          const parsed = stored ? JSON.parse(stored) : [];
-          const updated = Array.from(new Set([...parsed, ...uidsToDelete]));
-          localStorage.setItem(deletedUserKey, JSON.stringify(updated));
-        } catch {}
-
-        setUsers(prev => prev.filter(u => !uidsToDelete.includes(u.uid)));
-        setSelectedUserUids([]);
-        if (selectedUser && uidsToDelete.includes(selectedUser.uid)) {
-          setSelectedUser(null);
-        }
+        const deletedOk: string[] = [];
+        const failedIds: string[] = [];
 
         for (const uid of uidsToDelete) {
           try {
             await deleteDoc(doc(db, 'users', uid));
             localStorage.removeItem(`sanctuary_profile_${uid}`);
+            deletedOk.push(uid);
           } catch (error) {
-            handleFirestoreError(error, OperationType.DELETE, `users/${uid}`);
+            console.warn(`Firestore batch delete error for ${uid}:`, error);
+            failedIds.push(uid);
           }
         }
 
-        logActivity('admin', `Batch deleted ${uidsToDelete.length} user accounts`, currentUser?.displayName || 'Admin', 'BATCH DELETE');
-        showActionFeedback(`Permanently deleted ${uidsToDelete.length} user accounts from Cloud Firestore.`);
+        if (deletedOk.length > 0) {
+          try {
+            const stored = localStorage.getItem(deletedUserKey);
+            const parsed = stored ? JSON.parse(stored) : [];
+            const updated = Array.from(new Set([...parsed, ...deletedOk]));
+            localStorage.setItem(deletedUserKey, JSON.stringify(updated));
+          } catch {}
+          setUsers(prev => prev.filter(u => !deletedOk.includes(u.uid)));
+          if (selectedUser && deletedOk.includes(selectedUser.uid)) {
+            setSelectedUser(null);
+          }
+        }
+        setSelectedUserUids([]);
+
+        if (failedIds.length > 0) {
+          showActionFeedback(`Deleted ${deletedOk.length} account(s). ${failedIds.length} failed due to Firestore permissions.`);
+        } else {
+          logActivity('admin', `Batch deleted ${deletedOk.length} user accounts`, currentUser?.displayName || 'Admin', 'BATCH DELETE');
+          showActionFeedback(`Permanently deleted ${deletedOk.length} user accounts from Cloud Firestore.`);
+        }
       },
     });
   };
@@ -2450,16 +2662,15 @@ export default function AdminView({ currentUser, addHasanat }: AdminViewProps) {
       setBroadcastTitle('');
       setBroadcastMessage('');
       setTimeout(() => setBroadcastSuccess(false), 4000);
-    } catch (err) {
-      console.warn("Broadcast fallback:", err);
-      setBroadcastSuccess(true);
-      showActionFeedback('Broadcast dispatched locally to all connected views.');
+    } catch (err: any) {
+      console.warn("Broadcast error:", err);
+      showActionFeedback(err?.message || 'Could not send global broadcast. Verify you are signed in as an admin.');
     }
   };
 
   // ADMIN LOGOUT HANDLER
   const handleAdminLogout = () => {
-    localStorage.removeItem('sanctuary_admin_logged_in');
+    AdminConfigService.logoutAdmin();
     localStorage.removeItem('sanctuary_admin_auth_time');
     setIsUnlocked(false);
     setAdminInputPass('');
@@ -2894,6 +3105,40 @@ export default function AdminView({ currentUser, addHasanat }: AdminViewProps) {
         </header>
 
         <main className="p-4 sm:p-6 lg:p-8 max-w-7xl w-full mx-auto space-y-8 flex-1">
+
+      {(firebaseAdminStatus === 'signed_out' || firebaseAdminStatus === 'unverified') && (
+        <div className="p-4 rounded-2xl bg-amber-500/10 border border-amber-500/30 text-amber-100 text-xs flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+          <div className="flex items-start gap-2.5">
+            <AlertTriangle size={16} className="text-amber-400 shrink-0 mt-0.5" />
+            <div className="space-y-0.5">
+              <p className="font-bold text-amber-300">
+                {firebaseAdminStatus === 'signed_out'
+                  ? 'Not signed in to a Firebase Admin session'
+                  : 'Signed-in account email is not verified as an Admin in Cloud Firestore'}
+              </p>
+              <p className="text-amber-100/80">
+                {firebaseAdminStatus === 'signed_out'
+                  ? 'The console was unlocked locally, so Cloud Firestore and protected admin APIs cannot load or save data until you sign in with an authorized admin account.'
+                  : 'Database rules require an email-verified administrator account (such as Google Sign-In) for live reads and writes across all admin pages.'}
+              </p>
+            </div>
+          </div>
+          <button
+            type="button"
+            onClick={() => navigate('/login')}
+            className="px-3.5 py-2 rounded-xl bg-amber-500 hover:bg-amber-400 text-slate-950 font-black text-[11px] uppercase tracking-wider shrink-0 cursor-pointer self-start sm:self-center"
+          >
+            Sign In
+          </button>
+        </div>
+      )}
+
+      {activeTab === 'users' && usersError && (
+        <div className="p-3.5 rounded-xl bg-rose-500/10 border border-rose-500/30 text-rose-200 text-xs flex items-center gap-2">
+          <AlertTriangle size={15} className="text-rose-400 shrink-0" />
+          <span>{usersError}</span>
+        </div>
+      )}
 
       {/* TAB: PAYTRUST PAYMENT CONFIRMATION & DENIAL CONSOLE */}
       {activeTab === 'paytrust_payments' && (
@@ -5495,11 +5740,7 @@ export default function AdminView({ currentUser, addHasanat }: AdminViewProps) {
                     type="url"
                     value={newVideoUrl}
                     onChange={(e) => {
-                      const val = e.target.value;
-                      setNewVideoUrl(val);
-                      if (!newVideoTitle && (val.includes('youtube.com') || val.includes('youtu.be'))) {
-                        setNewVideoTitle(`Sacred Reflection #${khatamVideos.length + 1}`);
-                      }
+                      setNewVideoUrl(e.target.value);
                     }}
                     placeholder="e.g. https://www.youtube.com/watch?v=kYvj7f6V7R0 or https://youtu.be/kYvj7f6V7R0"
                     className="w-full bg-black/50 border border-amber-500/30 focus:border-amber-400 rounded-2xl py-3.5 pl-11 pr-4 text-white text-xs font-mono outline-none transition-all"

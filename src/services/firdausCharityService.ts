@@ -676,7 +676,7 @@ export const firdausCharityService = {
         : []
     );
 
-    if (!auth.currentUser && (!userId || userId.startsWith('local_'))) {
+    if (!auth.currentUser) {
       return () => {};
     }
 

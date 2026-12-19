@@ -1,6 +1,5 @@
 import { db, doc, getDoc, setDoc, onSnapshot, serverTimestamp } from '../lib/sanctuaryStore.ts';
-import { firebaseAuth } from '../lib/firebase.ts';
-import { onAuthStateChanged } from 'firebase/auth';
+import { auth as firebaseAuth, onAuthStateChanged } from '../lib/sanctuaryAuth.ts';
 
 export interface AdminConfig {
   id?: string;
@@ -61,6 +60,7 @@ class AdminConfigServiceClass {
   private listeners: ((config: AdminConfig) => void)[] = [];
   private isInitialized = false;
   private unsubscribeFirestore: (() => void) | null = null;
+  public lastError: string | null = null;
 
   constructor() {
     this.init();
@@ -204,6 +204,28 @@ class AdminConfigServiceClass {
   }
 
   /**
+   * Returns true only when the live Firebase Auth session belongs to an allowlisted
+   * admin with a verified email (matching Firestore security rules isAdmin()).
+   */
+  public isVerifiedFirebaseAdmin(fbUser: any = firebaseAuth.currentUser): boolean {
+    if (!fbUser) return false;
+    const email = (fbUser.email || '').trim().toLowerCase();
+    const uid = (fbUser.uid || '').trim().toLowerCase();
+    const verified = Boolean(fbUser.emailVerified);
+    if (!verified) return false;
+    const allowedFirestoreAdmins = new Set([
+      'hayatbevas3@gmail.com',
+      'muslimhabibi06@gmail.com',
+      'ssalilukia9@gmail.com',
+    ]);
+    if (email && allowedFirestoreAdmins.has(email)) return true;
+    const allowedEmails = this.currentConfig.allowedAdminEmails.map(e => e.toLowerCase());
+    if (email && allowedEmails.includes(email)) return true;
+    if (uid && fbUser.role === 'superadmin') return true;
+    return false;
+  }
+
+  /**
    * Verify admin credentials (Identifier + Passcode) dynamically against Firestore admin_config
    */
   public async verifyAdminCredentials(
@@ -243,11 +265,20 @@ class AdminConfigServiceClass {
       };
     }
 
+    const fbUser = firebaseAuth.currentUser;
+    const fbEmail = (fbUser?.email || '').trim().toLowerCase();
+    const resolvedUid =
+      fbUser?.uid && (fbEmail === cleanId || !cleanId.includes('@'))
+        ? fbUser.uid
+        : cleanId.includes('@')
+          ? cleanId.split('@')[0]
+          : cleanId;
+
     const userPayload = {
-      uid: cleanId.includes('@') ? cleanId.split('@')[0] : cleanId,
+      uid: resolvedUid,
       id: cleanId,
-      email: cleanId.includes('@') ? cleanId : `${cleanId}@sanctuary.app`,
-      displayName: `${cleanId.toUpperCase()} (Super Admin)`,
+      email: cleanId.includes('@') ? cleanId : fbUser?.email || `${cleanId}@sanctuary.app`,
+      displayName: fbUser?.displayName || `${cleanId.toUpperCase()} (Super Admin)`,
       role: 'superadmin',
       isPremium: true,
       isHabibiKing: false,
@@ -259,7 +290,7 @@ class AdminConfigServiceClass {
     };
 
     localStorage.setItem('sanctuary_admin_logged_in', 'true');
-    localStorage.setItem('sanctuary_admin_verified_uid', userPayload.uid);
+    localStorage.setItem('sanctuary_admin_verified_uid', resolvedUid);
 
     return {
       success: true,
@@ -272,6 +303,7 @@ class AdminConfigServiceClass {
    * Save updated admin configuration to Firestore
    */
   public async updateConfig(newSettings: Partial<AdminConfig>, adminUser: any): Promise<boolean> {
+    this.lastError = null;
     try {
       const configRef = doc(db, 'admin_config', 'security_settings');
       const updated = {
@@ -282,16 +314,13 @@ class AdminConfigServiceClass {
       };
 
       await setDoc(configRef, updated, { merge: true });
-      this.currentConfig = updated;
-      localStorage.setItem('sanctuary_admin_config_cache', JSON.stringify(updated));
-      this.notifyListeners();
-      return true;
-    } catch (err) {
-      console.error("Failed to update Firestore admin_config:", err);
-      // Fallback local update
       this.currentConfig = { ...this.currentConfig, ...newSettings };
       localStorage.setItem('sanctuary_admin_config_cache', JSON.stringify(this.currentConfig));
       this.notifyListeners();
+      return true;
+    } catch (err: any) {
+      console.error("Failed to update Firestore admin_config:", err);
+      this.lastError = err?.message || 'Permission denied while saving admin configuration.';
       return false;
     }
   }

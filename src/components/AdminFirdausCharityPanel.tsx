@@ -29,8 +29,9 @@ import {
   Users,
 } from 'lucide-react';
 import { apiFetch } from '../lib/api.ts';
-import { auth } from '../lib/sanctuaryAuth.ts';
+import { auth, onAuthStateChanged } from '../lib/sanctuaryAuth.ts';
 import { doc, updateDoc, serverTimestamp, db } from '../lib/sanctuaryStore.ts';
+import { AdminConfigService } from '../services/adminConfigService.ts';
 import {
   firdausCharityService,
   FirdausAuditEntry,
@@ -87,6 +88,7 @@ export default function AdminFirdausCharityPanel({
   const [moderationCounts, setModerationCounts] = useState({ muted: 0, banned: 0 });
   const [credentialSource, setCredentialSource] = useState<string>('unknown');
   const [loadingAccess, setLoadingAccess] = useState(false);
+  const [accessError, setAccessError] = useState<string | null>(null);
   const [copiedPortalLink, setCopiedPortalLink] = useState(false);
   const [userSearch, setUserSearch] = useState('');
   const [manualEmail, setManualEmail] = useState('');
@@ -126,9 +128,16 @@ export default function AdminFirdausCharityPanel({
   }, []);
 
   const loadServerAdminData = useCallback(async () => {
-    if (!auth.currentUser) return;
     setLoadingAccess(true);
+    setAccessError(null);
     try {
+      if (typeof auth.authStateReady === 'function') {
+        await auth.authStateReady();
+      }
+      if (!auth.currentUser) {
+        setAccessError('Sign in with your verified admin account to manage Firdaus group admins and server donations.');
+        return;
+      }
       const idToken = await auth.currentUser.getIdToken();
       const headers = { Authorization: `Bearer ${idToken}` };
       const [accessRes, donRes] = await Promise.all([
@@ -144,13 +153,16 @@ export default function AdminFirdausCharityPanel({
           banned: Array.isArray(data.moderation?.bannedMembers) ? data.moderation.bannedMembers.length : 0,
         });
         setCredentialSource(String(data.credentialSource || 'unset'));
+      } else {
+        const errData = await accessRes.json().catch(() => ({}));
+        setAccessError(errData?.error || `Could not load Firdaus team access (${accessRes.status}).`);
       }
       if (donRes.ok) {
         const data = await donRes.json();
         setServerDonations(Array.isArray(data.donations) ? data.donations : []);
       }
     } catch {
-      // non-fatal
+      setAccessError('Network error while loading Firdaus admin data.');
     } finally {
       setLoadingAccess(false);
     }
@@ -159,12 +171,25 @@ export default function AdminFirdausCharityPanel({
   useEffect(() => {
     const unsubCfg = firdausCharityService.subscribeConfig(setConfig);
     const unsubCamp = firdausCharityService.subscribeCampaigns(setCampaigns);
-    const unsubDon = firdausCharityService.subscribeDonations(currentUser?.uid, true, setFirestoreDonations);
-    void loadServerAdminData();
+    let unsubDon: (() => void) | null = null;
+    const unsubAuth = onAuthStateChanged(auth, (fbUser) => {
+      if (unsubDon) {
+        unsubDon();
+        unsubDon = null;
+      }
+      const isVerifiedAdmin = Boolean(fbUser && AdminConfigService.isAdminUser(fbUser));
+      unsubDon = firdausCharityService.subscribeDonations(fbUser?.uid || currentUser?.uid, isVerifiedAdmin, setFirestoreDonations);
+      if (fbUser) {
+        void loadServerAdminData();
+      } else {
+        setAccessError('Sign in with your verified admin account to manage Firdaus group admins and server donations.');
+      }
+    });
     return () => {
       unsubCfg();
       unsubCamp();
-      unsubDon();
+      unsubAuth();
+      if (unsubDon) unsubDon();
     };
   }, [currentUser?.uid, loadServerAdminData]);
 
@@ -189,7 +214,7 @@ export default function AdminFirdausCharityPanel({
 
   const matchingUsers = useMemo(() => {
     const q = userSearch.trim().toLowerCase();
-    if (!q) return users.filter((u) => Boolean(u.email)).slice(0, 6);
+    if (!q) return users.filter((u) => Boolean(u.email || u.displayName || u.uid)).slice(0, 6);
     return users
       .filter((u) => {
         const email = (u.email || '').toLowerCase();
@@ -197,7 +222,6 @@ export default function AdminFirdausCharityPanel({
         const uid = (u.uid || u.id || '').toLowerCase();
         return email.includes(q) || name.includes(q) || uid.includes(q);
       })
-      .filter((u) => Boolean(u.email))
       .slice(0, 8);
   }, [users, userSearch]);
 
@@ -681,6 +705,19 @@ export default function AdminFirdausCharityPanel({
             Make any Sanctuary member a <strong className="text-white">Firdaus Group Admin</strong> to grant them direct access to the standalone Firdaus portal with their own account. They remain blocked from the main Admin Panel.
           </p>
 
+          {accessError && (
+            <div className="p-3 rounded-xl bg-amber-500/10 border border-amber-500/30 text-amber-200 text-xs flex items-center justify-between gap-3">
+              <span>{accessError}</span>
+              <button
+                type="button"
+                onClick={() => void loadServerAdminData()}
+                className="px-2.5 py-1 rounded-lg bg-amber-500/20 hover:bg-amber-500/30 text-amber-200 font-bold text-[11px] shrink-0 cursor-pointer"
+              >
+                Retry
+              </button>
+            </div>
+          )}
+
           {/* Active Group Admins List */}
           {groupAdmins.length > 0 && (
             <div className="divide-y divide-white/10 border-y border-white/10">
@@ -756,18 +793,18 @@ export default function AdminFirdausCharityPanel({
                 {matchingUsers.map((u) => {
                   const email = String(u.email || '').trim().toLowerCase();
                   const uid = String(u.uid || u.id || '').trim();
-                  const displayName = u.displayName || u.name || email.split('@')[0];
-                  const isAssigned = groupAdminEmailSet.has(email) || (uid && groupAdminUidSet.has(uid));
+                  const displayName = u.displayName || u.name || (email ? email.split('@')[0] : uid);
+                  const isAssigned = (Boolean(email) && groupAdminEmailSet.has(email)) || (Boolean(uid) && groupAdminUidSet.has(uid));
                   return (
                     <div key={uid || email} className="px-3 py-2 flex items-center justify-between gap-2">
                       <div className="min-w-0">
                         <p className="text-xs font-semibold text-white truncate">{displayName}</p>
-                        <p className="text-[11px] text-slate-400 truncate">{email}</p>
+                        <p className="text-[11px] text-slate-400 truncate">{email || `UID: ${uid} (email needed)`}</p>
                       </div>
                       {isAssigned ? (
                         <button
                           type="button"
-                          disabled={busyAdminKey === email}
+                          disabled={Boolean(email) && busyAdminKey === email}
                           onClick={() => void handleRemoveGroupAdmin({ uid, email })}
                           className="min-h-[30px] px-2.5 rounded-lg border border-rose-500/30 text-rose-300 text-[11px] font-bold whitespace-nowrap shrink-0 cursor-pointer"
                         >
@@ -776,12 +813,19 @@ export default function AdminFirdausCharityPanel({
                       ) : (
                         <button
                           type="button"
-                          disabled={busyAdminKey === email}
-                          onClick={() => void handleAssignGroupAdmin({ uid, email, displayName })}
+                          disabled={Boolean(email) && busyAdminKey === email}
+                          onClick={() => {
+                            if (!email) {
+                              setManualName(displayName);
+                              showActionFeedback(`Enter ${displayName}'s email address below to complete appointment.`);
+                              return;
+                            }
+                            void handleAssignGroupAdmin({ uid, email, displayName });
+                          }}
                           className="min-h-[30px] px-2.5 rounded-lg bg-emerald-500/20 border border-emerald-500/40 text-emerald-300 hover:bg-emerald-500/30 text-[11px] font-bold inline-flex items-center gap-1 whitespace-nowrap shrink-0 cursor-pointer"
                         >
                           <UserPlus size={12} />
-                          <span>Make Group Admin</span>
+                          <span>{email ? 'Make Group Admin' : 'Add Email'}</span>
                         </button>
                       )}
                     </div>

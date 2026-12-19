@@ -42,6 +42,8 @@ public class SanctuaryPushSyncReceiver extends BroadcastReceiver {
     private static final String KEY_SEEN_TAGS = "seen_tags";
     private static final String KEY_LAST_ALERT_MS = "last_alert_ms";
     private static final String KEY_PENDING_QUEUE = "pending_paced_queue";
+    private static final String KEY_LAST_SYNC_STATUS = "last_sync_status";
+    private static final String KEY_LAST_SYNC_ERROR = "last_sync_error";
 
     private static final String ACTION_SYNC_PUSH = "com.habibisanctuary.app.ACTION_SYNC_PUSH";
     private static final int SYNC_REQUEST_CODE = 94821;
@@ -99,6 +101,27 @@ public class SanctuaryPushSyncReceiver extends BroadcastReceiver {
                 prefs.edit().putLong(KEY_LAST_SEQ, candidateSeq).apply();
             }
         }
+    }
+
+    public static void recordSyncStatus(Context context, String status, String error) {
+        if (context == null) return;
+        SharedPreferences prefs = context.getApplicationContext().getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE);
+        prefs.edit()
+            .putString(KEY_LAST_SYNC_STATUS, status != null ? status : "unknown")
+            .putString(KEY_LAST_SYNC_ERROR, error != null ? error : "")
+            .apply();
+    }
+
+    public static String getLastSyncStatus(Context context) {
+        if (context == null) return "idle";
+        SharedPreferences prefs = context.getApplicationContext().getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE);
+        return prefs.getString(KEY_LAST_SYNC_STATUS, "idle");
+    }
+
+    public static String getLastSyncError(Context context) {
+        if (context == null) return "";
+        SharedPreferences prefs = context.getApplicationContext().getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE);
+        return prefs.getString(KEY_LAST_SYNC_ERROR, "");
     }
 
     public static void saveConfigAndStart(Context context, String backendUrl, String deviceToken, long initialSeq) {
@@ -524,15 +547,18 @@ public class SanctuaryPushSyncReceiver extends BroadcastReceiver {
             int status = conn.getResponseCode();
             if (status == HttpURLConnection.HTTP_UNAUTHORIZED) {
                 Log.w(TAG, "Push sync unauthorized (401); clearing saved token");
+                recordSyncStatus(context, "unauthorized", "Device push token expired (HTTP 401). Re-open app while signed in.");
                 clearConfigAndCancel(context);
                 return false;
             }
             if (status >= 300 && status < 400) {
                 Log.w(TAG, "Push sync redirected (HTTP " + status + ") from " + backendUrl + " — check backend URL/auth wall");
+                recordSyncStatus(context, "redirect_blocked", "Backend URL redirected (HTTP " + status + ") to a login wall.");
                 return true;
             }
             if (status < 200 || status >= 300) {
                 Log.w(TAG, "Push sync returned HTTP " + status);
+                recordSyncStatus(context, "http_error", "Backend returned HTTP " + status);
                 return true;
             }
 
@@ -547,6 +573,7 @@ public class SanctuaryPushSyncReceiver extends BroadcastReceiver {
             }
 
             JSONObject response = new JSONObject(sb.toString());
+            recordSyncStatus(context, "ok", "");
             JSONArray items = response.optJSONArray("items");
             long latestSeq = response.optLong("latestSeq", lastSeq);
             boolean hadFailure = false;
@@ -576,7 +603,8 @@ public class SanctuaryPushSyncReceiver extends BroadcastReceiver {
                 updateLastSeqIfHigher(context, highestDeliveredSeq);
             }
             return true;
-        } catch (Exception ignored) {
+        } catch (Exception e) {
+            recordSyncStatus(context, "network_error", e.getMessage() != null ? e.getMessage() : "Network error");
             return true;
         } finally {
             if (conn != null) {

@@ -665,6 +665,7 @@ service cloud.firestore {
         );
 
       allow delete: if isSignedIn() && isValidId(postId) && (
+        isAdmin() ||
         ('userId' in existing() && existing().userId == request.auth.uid) ||
         ('authorId' in existing() && existing().authorId == request.auth.uid)
       );
@@ -689,7 +690,7 @@ service cloud.firestore {
           incoming().diff(existing()).affectedKeys().hasOnly(['likes', 'views', 'likedBy', 'commentsCount'])
         );
 
-      allow delete: if isSignedIn() && isValidId(storyId) && existing().userId == request.auth.uid;
+      allow delete: if isSignedIn() && isValidId(storyId) && (isAdmin() || existing().userId == request.auth.uid);
 
       match /comments/{commentId} {
         allow get: if isSignedIn() && isValidId(storyId) && isValidId(commentId);
@@ -709,7 +710,7 @@ service cloud.firestore {
             (existing().userId == request.auth.uid && incoming().diff(existing()).affectedKeys().hasOnly(['text'])) ||
             incoming().diff(existing()).affectedKeys().hasOnly(['likes', 'likesCount', 'ameensCount', 'duaCount', 'likedBy', 'ameenedBy'])
           );
-        allow delete: if isSignedIn() && isValidId(storyId) && isValidId(commentId) && existing().userId == request.auth.uid;
+        allow delete: if isSignedIn() && isValidId(storyId) && isValidId(commentId) && (isAdmin() || existing().userId == request.auth.uid);
       }
     }
 

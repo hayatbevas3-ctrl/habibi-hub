@@ -582,8 +582,18 @@ export class YoutubeBroadcastService {
 
     const handleRealtimeWindowUpdate = (ev: Event) => {
       const detail = (ev as CustomEvent)?.detail;
-      if (detail?.video?.id) {
+      if (detail?.reset) {
+        serverVideosRaw = [];
+        firestoreDeletedIds = this.getDeletedVideoIds();
+        emitMergedList();
+        void loadServerVideos();
+      } else if (detail?.deletedId) {
+        serverVideosRaw = serverVideosRaw.filter((v) => v.id !== detail.deletedId);
+        firestoreDeletedIds = new Set([...firestoreDeletedIds, detail.deletedId]);
+        emitMergedList();
+      } else if (detail?.video?.id) {
         serverVideosRaw = [detail.video, ...serverVideosRaw.filter((v) => v.id !== detail.video.id)];
+        firestoreDeletedIds.delete(detail.video.id);
         emitMergedList();
       } else {
         void loadServerVideos();
@@ -736,19 +746,26 @@ export class YoutubeBroadcastService {
     return false;
   }
 
+  private static async getAuthToken(): Promise<string | null> {
+    try {
+      if (auth.currentUser) {
+        return await auth.currentUser.getIdToken();
+      }
+      if (typeof window !== 'undefined') {
+        return localStorage.getItem('auth_token');
+      }
+    } catch {}
+    return null;
+  }
+
   private static async syncVideoToServer(
     video: YoutubeBroadcastVideoItem,
     notifyAllUsers: boolean,
     isUpdate: boolean = false
-  ): Promise<void> {
+  ): Promise<{ ok: boolean; status?: number; error?: string }> {
     try {
-      let authToken: string | null = null;
-      if (auth.currentUser) {
-        authToken = await auth.currentUser.getIdToken();
-      } else if (typeof window !== 'undefined') {
-        authToken = localStorage.getItem('auth_token');
-      }
-      await apiFetch(`/api/db/khatam/videos/${encodeURIComponent(video.id)}`, {
+      const authToken = await this.getAuthToken();
+      const res = await apiFetch(`/api/db/khatam/videos/${encodeURIComponent(video.id)}`, {
         method: 'POST',
         headers: {
           'Content-Type': 'application/json',
@@ -760,28 +777,70 @@ export class YoutubeBroadcastService {
           isUpdate
         })
       });
-    } catch (err) {
+      const contentType = (res.headers.get('content-type') || '').toLowerCase();
+      if (!res.ok) {
+        let serverErr = `Server returned HTTP ${res.status}`;
+        if (contentType.includes('application/json')) {
+          const data = await res.json().catch(() => ({}));
+          if (data?.error) serverErr = data.error;
+        } else if (res.redirected || contentType.includes('text/html')) {
+          serverErr = 'Server URL redirected to login wall (preview link cannot be used from external APK).';
+        }
+        return { ok: false, status: res.status, error: serverErr };
+      }
+      if (res.redirected || contentType.includes('text/html')) {
+        return { ok: false, status: res.status, error: 'Server returned HTML instead of JSON.' };
+      }
+      return { ok: true, status: res.status };
+    } catch (err: any) {
       console.warn('Server Khatam video & Web Push broadcast sync warning:', err);
+      return { ok: false, error: err?.message || 'Could not reach server backend.' };
+    }
+  }
+
+  private static async deleteVideoFromServer(
+    videoId: string
+  ): Promise<{ ok: boolean; status?: number; error?: string }> {
+    try {
+      const authToken = await this.getAuthToken();
+      const res = await apiFetch(`/api/db/khatam/videos/${encodeURIComponent(videoId)}`, {
+        method: 'DELETE',
+        headers: {
+          ...(authToken ? { Authorization: `Bearer ${authToken}` } : {})
+        }
+      });
+      const contentType = (res.headers.get('content-type') || '').toLowerCase();
+      if (!res.ok || res.redirected || contentType.includes('text/html')) {
+        return { ok: false, status: res.status, error: `Server delete returned HTTP ${res.status}` };
+      }
+      return { ok: true, status: res.status };
+    } catch (err: any) {
+      return { ok: false, error: err?.message || 'Could not reach server backend.' };
     }
   }
 
   /**
    * Delete ALL custom/admin-posted videos from Firestore and reset to defaults
    */
-  static async deleteAllCustomVideos(): Promise<{ success: boolean; deletedCount: number }> {
-    if (!this.isCallerAdmin()) {
-      return { success: false, deletedCount: 0 };
+  static async deleteAllCustomVideos(
+    adminUser?: any
+  ): Promise<{ success: boolean; deletedCount: number; error?: string }> {
+    if (!this.isCallerAdmin(adminUser)) {
+      return { success: false, deletedCount: 0, error: 'Only verified administrators can reset Khatam videos.' };
     }
     let count = 0;
     try {
       const colRef = collection(db, 'khatam_videos');
       const snapshot = await getDocs(colRef);
+      const ids: string[] = [];
       const deletePromises: Promise<any>[] = [];
 
       snapshot.forEach(d => {
         count++;
+        ids.push(d.id);
         this.markVideoAsDeleted(d.id);
         deletePromises.push(deleteDoc(doc(db, 'khatam_videos', d.id)));
+        deletePromises.push(this.deleteVideoFromServer(d.id));
       });
 
       await Promise.allSettled(deletePromises);
@@ -789,11 +848,14 @@ export class YoutubeBroadcastService {
       // Clear local storage and reset to default broadcasts
       localStorage.removeItem(LOCAL_STORAGE_KEY);
       this.saveLocalVideos(DEFAULT_YOUTUBE_BROADCASTS);
+      if (typeof window !== 'undefined') {
+        window.dispatchEvent(new CustomEvent('khatam_videos_updated', { detail: { reset: true, ids } }));
+      }
 
       return { success: true, deletedCount: count };
-    } catch (e) {
+    } catch (e: any) {
       console.error("Error deleting all custom videos:", e);
-      return { success: false, deletedCount: count };
+      return { success: false, deletedCount: count, error: e?.message || 'Failed to clear custom videos.' };
     }
   }
 
@@ -863,37 +925,51 @@ export class YoutubeBroadcastService {
       };
 
       // 1. Save document to Firestore collection 'khatam_videos'
+      let firestoreSaved = false;
+      let firestoreError = '';
       try {
         await setDoc(doc(db, 'khatam_videos', videoId), {
           ...newVideo,
           createdAt: serverTimestamp(),
           updatedAt: serverTimestamp()
         });
-      } catch (err) {
-        console.warn("Firestore setDoc fallback to local cache:", err);
+        firestoreSaved = true;
+      } catch (err: any) {
+        firestoreError = err?.message || 'Firestore write failed.';
+        console.warn("Firestore setDoc khatam_videos failed:", err);
       }
 
-      // 2. Dispatch cross-platform announcement so all users receive the broadcast notification
-      try {
-        await addDoc(collection(db, 'announcements'), {
-          title: `🎬 New Khatam Broadcast: ${title}`,
-          message: `${newVideo.speaker} published a new ${categoryLabel} video for the Khatam Journey. Watch now!`,
-          type: 'khatam_video',
-          videoId,
-          targetUrl: `/khatam?video=${encodeURIComponent(videoId)}`,
-          mediaUrl: newVideo.url,
-          thumbnailUrl: newVideo.thumbnailUrl,
-          sender: adminName,
-          createdAt: serverTimestamp()
-        });
-      } catch (e) {
-        console.warn("Announcement broadcast notice fallback:", e);
+      // 2. Sync to REST backend + dispatch Web Push & SSE lock-screen broadcast to ALL users
+      const serverRes = await this.syncVideoToServer(newVideo, true, false);
+      const serverSaved = serverRes.ok;
+
+      if (!firestoreSaved && !serverSaved) {
+        return {
+          success: false,
+          error: `Could not publish video. ${firestoreError || serverRes.error || 'Sign in with a verified admin account and check your connection.'}`
+        };
       }
 
-      // 2b. Sync to REST backend + dispatch Web Push & SSE lock-screen broadcast to ALL users
-      await this.syncVideoToServer(newVideo, true, false);
+      // 3. Dispatch cross-platform announcement so all users receive the broadcast notification
+      if (firestoreSaved) {
+        try {
+          await addDoc(collection(db, 'announcements'), {
+            title: `🎬 New Khatam Broadcast: ${title}`,
+            message: `${newVideo.speaker} published a new ${categoryLabel} video for the Khatam Journey. Watch now!`,
+            type: 'khatam_video',
+            videoId,
+            targetUrl: `/khatam?video=${encodeURIComponent(videoId)}`,
+            mediaUrl: newVideo.url,
+            thumbnailUrl: newVideo.thumbnailUrl,
+            sender: adminName,
+            createdAt: serverTimestamp()
+          });
+        } catch (e) {
+          console.warn("Announcement broadcast notice fallback:", e);
+        }
+      }
 
-      // 3. Trigger immediate local & lock-screen notification
+      // 4. Trigger immediate local & lock-screen notification
       await notificationService.notifyNewKhatamVideo(
         title,
         newVideo.speaker,
@@ -904,10 +980,15 @@ export class YoutubeBroadcastService {
         }
       );
 
-      // 4. Update local cache
+      // 5. Update local cache & broadcast same-session update
       const local = this.getLocalVideos();
       const nextList = [newVideo, ...local.filter(v => v.id !== videoId)];
       this.saveLocalVideos(nextList);
+      try {
+        window.dispatchEvent(new CustomEvent('khatam_videos_updated', {
+          detail: { video: newVideo }
+        }));
+      } catch {}
 
       return { success: true, id: videoId, video: newVideo };
     } catch (e: any) {
@@ -935,7 +1016,7 @@ export class YoutubeBroadcastService {
       notifyAllUsers?: boolean;
     },
     adminUser?: { uid?: string; displayName?: string; email?: string } | string
-  ): Promise<{ success: boolean; video?: YoutubeBroadcastVideoItem; error?: string }> {
+  ): Promise<{ success: boolean; video?: YoutubeBroadcastVideoItem; error?: string; warning?: string }> {
     if (!this.isCallerAdmin(adminUser)) {
       return { success: false, error: 'Only administrators can edit shared Khatam broadcasts.' };
     }
@@ -988,46 +1069,62 @@ export class YoutubeBroadcastService {
       } as YoutubeBroadcastVideoItem;
 
       // 1. Save updated document to Firestore 'khatam_videos' collection and REST server
+      let firestoreSaved = false;
+      let firestoreError = '';
       try {
         await setDoc(doc(db, 'khatam_videos', videoId), {
           ...updatedVideo,
           updatedAt: serverTimestamp(),
           updatedBy: adminName
         }, { merge: true });
-      } catch (err) {
-        console.warn("Firestore setDoc update fallback to local cache:", err);
+        firestoreSaved = true;
+      } catch (err: any) {
+        firestoreError = err?.message || 'Firestore write failed.';
+        console.warn("Firestore setDoc update khatam_videos failed:", err);
       }
 
       const shouldNotify = updatedData.notifyAllUsers !== false;
 
       // 1b. Redundant cloud REST persistence + Web Push & SSE broadcast to ALL users
-      await this.syncVideoToServer(updatedVideo, shouldNotify, true);
+      const serverRes = await this.syncVideoToServer(updatedVideo, shouldNotify, true);
+      const serverSaved = serverRes.ok;
+
+      if (!firestoreSaved && !serverSaved) {
+        return {
+          success: false,
+          error: `Could not save video changes. ${firestoreError || serverRes.error || 'Sign in with a verified admin account and check your connection.'}`
+        };
+      }
+
+      const warnings: string[] = [];
+      if (!firestoreSaved) warnings.push('saved to server only (Firestore denied)');
+      if (!serverSaved && shouldNotify) warnings.push('saved to cloud, but background push broadcast could not reach server');
 
       // 2. DISPATCH NOTIFICATION TO ALL USERS:
-      // Writes an announcement document in Firestore 'announcements' collection.
-      // NotificationService's real-time watcher will fire on all connected users' devices.
       if (shouldNotify) {
-        try {
-          await addDoc(collection(db, 'announcements'), {
-            title: `🎬 Khatam Video Updated: ${title}`,
-            message: `"${title}" (${speaker}) was updated in Khatam Journey. Watch the revised broadcast & reflection now!`,
-            body: `"${title}" (${speaker}) was updated in Khatam Journey. Watch the revised broadcast & reflection now!`,
-            type: 'khatam_video',
-            targetUrl: `/khatam?video=${encodeURIComponent(videoId)}`,
-            mediaUrl: updatedVideo.url,
-            youtubeUrl: updatedVideo.url,
-            youtubeId: parsed.youtubeId || '',
-            thumbnailUrl: updatedVideo.thumbnailUrl,
-            embedUrl: updatedVideo.embedUrl,
-            videoId: videoId,
-            sender: adminName,
-            category,
-            speaker,
-            isKhatamJourney: true,
-            createdAt: serverTimestamp()
-          });
-        } catch (annErr) {
-          console.warn("Firestore announcements broadcast fallback:", annErr);
+        if (firestoreSaved) {
+          try {
+            await addDoc(collection(db, 'announcements'), {
+              title: `🎬 Khatam Video Updated: ${title}`,
+              message: `"${title}" (${speaker}) was updated in Khatam Journey. Watch the revised broadcast & reflection now!`,
+              body: `"${title}" (${speaker}) was updated in Khatam Journey. Watch the revised broadcast & reflection now!`,
+              type: 'khatam_video',
+              targetUrl: `/khatam?video=${encodeURIComponent(videoId)}`,
+              mediaUrl: updatedVideo.url,
+              youtubeUrl: updatedVideo.url,
+              youtubeId: parsed.youtubeId || '',
+              thumbnailUrl: updatedVideo.thumbnailUrl,
+              embedUrl: updatedVideo.embedUrl,
+              videoId: videoId,
+              sender: adminName,
+              category,
+              speaker,
+              isKhatamJourney: true,
+              createdAt: serverTimestamp()
+            });
+          } catch (annErr) {
+            console.warn("Firestore announcements broadcast fallback:", annErr);
+          }
         }
 
         // Trigger local notification service
@@ -1061,7 +1158,11 @@ export class YoutubeBroadcastService {
         }));
       } catch (e) {}
 
-      return { success: true, video: updatedVideo };
+      return {
+        success: true,
+        video: updatedVideo,
+        ...(warnings.length > 0 ? { warning: warnings.join('; ') } : {})
+      };
     } catch (e: any) {
       console.error("Error updating broadcast video:", e);
       return { success: false, error: e?.message || 'Failed to update video.' };
@@ -1102,7 +1203,7 @@ export class YoutubeBroadcastService {
       duration?: string;
     }>,
     defaultCategory: any = 'tafsir',
-    adminUser: string = 'Admin'
+    adminUser: { uid?: string; displayName?: string; email?: string } | string = 'Admin'
   ): Promise<{ success: boolean; addedCount: number; errors: string[] }> {
     const errorList: string[] = [];
     let addedCount = 0;
@@ -1162,7 +1263,7 @@ export class YoutubeBroadcastService {
   }
 
   /**
-   * Delete an admin-posted video from Firestore and local cache
+   * Delete an admin-posted video from Firestore, SQL server, and local cache
    */
   static async deleteBroadcastVideo(
     videoId: string,
@@ -1175,28 +1276,38 @@ export class YoutubeBroadcastService {
       ? adminUser
       : (adminUser?.displayName || adminUser?.email || 'Admin');
     try {
-      this.markVideoAsDeleted(videoId);
-      
-      // 1. Delete document from khatam_videos collection
+      let firestoreDeleted = false;
       try {
         await deleteDoc(doc(db, 'khatam_videos', videoId));
+        firestoreDeleted = true;
       } catch (e) {
-        console.warn("Firestore deleteDoc fallback:", e);
+        console.warn("Firestore deleteDoc failed:", e);
       }
 
-      // 2. Write tombstone to deleted_khatam_videos for real-time cross-device deletion syncing
       try {
         await setDoc(doc(db, 'deleted_khatam_videos', videoId), {
           id: videoId,
           deletedAt: serverTimestamp(),
           deletedBy: deletedByName
         });
+        firestoreDeleted = true;
       } catch (e) {
-        console.warn("Firestore deleted_khatam_videos setDoc fallback:", e);
+        console.warn("Firestore deleted_khatam_videos setDoc failed:", e);
       }
 
+      const serverDel = await this.deleteVideoFromServer(videoId);
+      if (!firestoreDeleted && !serverDel.ok) {
+        return false;
+      }
+
+      this.markVideoAsDeleted(videoId);
       const local = this.getLocalVideos().filter(v => v.id !== videoId);
       this.saveLocalVideos(local);
+      try {
+        window.dispatchEvent(new CustomEvent('khatam_videos_updated', {
+          detail: { deletedId: videoId }
+        }));
+      } catch {}
       return true;
     } catch (e) {
       console.error("Error deleting video:", e);
@@ -1226,17 +1337,33 @@ export class YoutubeBroadcastService {
       return false;
     }
     try {
+      const nextFeatured = !currentFeatured;
+      const existing = this.getLocalVideos().find(v => v.id === videoId) ||
+        DEFAULT_YOUTUBE_BROADCASTS.find(v => v.id === videoId);
+      let firestoreUpdated = false;
       try {
-        await updateDoc(doc(db, 'khatam_videos', videoId), {
-          featured: !currentFeatured,
+        await setDoc(doc(db, 'khatam_videos', videoId), {
+          ...(existing || { id: videoId }),
+          featured: nextFeatured,
           updatedAt: serverTimestamp()
-        });
+        }, { merge: true });
+        firestoreUpdated = true;
       } catch (e) {
-        console.warn("Firestore updateDoc toggleFeatured fallback:", e);
+        console.warn("Firestore toggleFeatured failed:", e);
       }
 
-      const local = this.getLocalVideos().map(v => 
-        v.id === videoId ? { ...v, featured: !currentFeatured } : v
+      let serverUpdated = false;
+      if (existing) {
+        const sRes = await this.syncVideoToServer({ ...existing, featured: nextFeatured }, false, true);
+        serverUpdated = sRes.ok;
+      }
+
+      if (!firestoreUpdated && !serverUpdated) {
+        return false;
+      }
+
+      const local = this.getLocalVideos().map(v =>
+        v.id === videoId ? { ...v, featured: nextFeatured } : v
       );
       this.saveLocalVideos(local);
       return true;
@@ -1405,9 +1532,15 @@ export class YoutubeBroadcastService {
       title?: string;
       category?: 'tafsir' | 'motivation' | 'dua' | 'tajweed' | 'juz_guide' | 'general';
       speaker?: string;
+      duration?: string;
+      juzNumber?: number;
+      featured?: boolean;
     },
     adminUser?: { uid?: string; displayName?: string; email?: string } | string
-  ): Promise<{ success: boolean; id?: string; announcementId?: string; error?: string; video?: YoutubeBroadcastVideoItem }> {
+  ): Promise<{ success: boolean; id?: string; announcementId?: string; error?: string; warning?: string; video?: YoutubeBroadcastVideoItem }> {
+    if (!this.isCallerAdmin(adminUser)) {
+      return { success: false, error: 'Only verified administrators can publish Khatam videos.' };
+    }
     try {
       const parsed = this.parseVideoUrl(data.url);
       if (!parsed.isValid) {
@@ -1422,9 +1555,17 @@ export class YoutubeBroadcastService {
       const categoryLabel = this.getCategoryLabel(category);
       const title = data.title?.trim() || `Sacred Reflection: ${categoryLabel}`;
       const description = data.description?.trim() || 'Sacred Quranic reflection and guidance for the Khatam Journey.';
+      const validJuz = data.juzNumber !== undefined && Number.isFinite(data.juzNumber) && data.juzNumber >= 1 && data.juzNumber <= 30
+        ? Math.round(data.juzNumber)
+        : undefined;
 
       const videoId = parsed.youtubeId ? `yt_${parsed.youtubeId}` : `video_${Date.now()}`;
       this.unmarkVideoAsDeleted(videoId);
+
+      // Clear any stale tombstone so published video stays visible across devices
+      try {
+        await deleteDoc(doc(db, 'deleted_khatam_videos', videoId));
+      } catch {}
 
       const newVideo: YoutubeBroadcastVideoItem = {
         id: videoId,
@@ -1437,8 +1578,9 @@ export class YoutubeBroadcastService {
         categoryLabel,
         speaker: data.speaker?.trim() || 'Sanctuary Scholar',
         description,
-        duration: '15:00',
-        featured: true,
+        duration: data.duration?.trim() || '15:00',
+        ...(validJuz !== undefined ? { juzNumber: validJuz } : {}),
+        featured: data.featured !== undefined ? !!data.featured : true,
         views: 0,
         likes: 0,
         shares: 0,
@@ -1448,33 +1590,10 @@ export class YoutubeBroadcastService {
         tags: [category, 'khatam', 'announcement']
       };
 
-      // 1. Create document in Firestore 'announcements' collection
+      // 1. Save document to 'khatam_videos' collection
+      let firestoreSaved = false;
+      let firestoreError = '';
       let announcementId = `ann_${Date.now()}`;
-      try {
-        const annDocRef = await addDoc(collection(db, 'announcements'), {
-          title: `🎬 ${title}`,
-          message: description,
-          description,
-          type: 'khatam_video',
-          videoId,
-          targetUrl: `/khatam?video=${encodeURIComponent(videoId)}`,
-          mediaUrl: newVideo.url,
-          youtubeUrl: newVideo.url,
-          youtubeId: parsed.youtubeId || '',
-          thumbnailUrl: newVideo.thumbnailUrl,
-          embedUrl: newVideo.embedUrl,
-          sender: adminName,
-          category,
-          speaker: newVideo.speaker,
-          isKhatamJourney: true,
-          createdAt: serverTimestamp()
-        });
-        announcementId = annDocRef.id;
-      } catch (err) {
-        console.warn("Firestore announcements addDoc fallback:", err);
-      }
-
-      // 2. Save document to 'khatam_videos' collection
       try {
         await setDoc(doc(db, 'khatam_videos', videoId), {
           ...newVideo,
@@ -1482,14 +1601,55 @@ export class YoutubeBroadcastService {
           createdAt: serverTimestamp(),
           updatedAt: serverTimestamp()
         });
-      } catch (err) {
-        console.warn("Firestore khatam_videos setDoc fallback:", err);
+        firestoreSaved = true;
+      } catch (err: any) {
+        firestoreError = err?.message || 'Firestore write failed.';
+        console.warn("Firestore khatam_videos setDoc failed:", err);
       }
 
-      // 2b. Sync to REST backend + dispatch Web Push & SSE lock-screen broadcast to ALL users
-      await this.syncVideoToServer(newVideo, true, false);
+      // 2. Sync to REST backend + dispatch Web Push & SSE lock-screen broadcast to ALL users
+      const serverRes = await this.syncVideoToServer(newVideo, true, false);
+      const serverSaved = serverRes.ok;
 
-      // 3. Trigger immediate local & lock-screen notification
+      if (!firestoreSaved && !serverSaved) {
+        return {
+          success: false,
+          error: `Could not publish video. ${firestoreError || serverRes.error || 'Sign in with a verified admin account and check your connection.'}`
+        };
+      }
+
+      const warnings: string[] = [];
+      if (!firestoreSaved) warnings.push('saved to server only (Firestore denied)');
+      if (!serverSaved) warnings.push('saved to cloud, but background push broadcast could not reach server');
+
+      // 3. Create document in Firestore 'announcements' collection when Firestore write succeeded
+      if (firestoreSaved) {
+        try {
+          const annDocRef = await addDoc(collection(db, 'announcements'), {
+            title: `🎬 ${title}`,
+            message: description,
+            description,
+            type: 'khatam_video',
+            videoId,
+            targetUrl: `/khatam?video=${encodeURIComponent(videoId)}`,
+            mediaUrl: newVideo.url,
+            youtubeUrl: newVideo.url,
+            youtubeId: parsed.youtubeId || '',
+            thumbnailUrl: newVideo.thumbnailUrl,
+            embedUrl: newVideo.embedUrl,
+            sender: adminName,
+            category,
+            speaker: newVideo.speaker,
+            isKhatamJourney: true,
+            createdAt: serverTimestamp()
+          });
+          announcementId = annDocRef.id;
+        } catch (err) {
+          console.warn("Firestore announcements addDoc fallback:", err);
+        }
+      }
+
+      // 4. Trigger immediate local & lock-screen notification
       await notificationService.notifyNewKhatamVideo(
         title,
         newVideo.speaker,
@@ -1500,12 +1660,23 @@ export class YoutubeBroadcastService {
         }
       );
 
-      // 4. Update local cache
+      // 5. Update local cache & emit same-session update event
       const local = this.getLocalVideos();
       const nextList = [newVideo, ...local.filter(v => v.id !== videoId)];
       this.saveLocalVideos(nextList);
+      try {
+        window.dispatchEvent(new CustomEvent('khatam_videos_updated', {
+          detail: { video: newVideo }
+        }));
+      } catch {}
 
-      return { success: true, id: videoId, announcementId, video: newVideo };
+      return {
+        success: true,
+        id: videoId,
+        announcementId,
+        video: newVideo,
+        ...(warnings.length > 0 ? { warning: warnings.join('; ') } : {})
+      };
     } catch (e: any) {
       console.error("Error creating Khatam announcement:", e);
       return { success: false, error: e?.message || 'Failed to publish video announcement.' };
@@ -1547,7 +1718,12 @@ export class YoutubeBroadcastService {
   /**
    * Re-seed default starter video collection and clear deletion tombstones
    */
-  static async seedDefaultVideos(): Promise<void> {
+  static async seedDefaultVideos(
+    adminUser?: any
+  ): Promise<{ success: boolean; count: number; error?: string }> {
+    if (!this.isCallerAdmin(adminUser)) {
+      return { success: false, count: 0, error: 'Only verified administrators can restore default Khatam videos.' };
+    }
     try {
       localStorage.removeItem(DELETED_VIDEOS_KEY);
 
@@ -1556,10 +1732,9 @@ export class YoutubeBroadcastService {
         const delSnap = await getDocs(collection(db, 'deleted_khatam_videos'));
         const delPromises = delSnap.docs.map(d => deleteDoc(doc(db, 'deleted_khatam_videos', d.id)));
         await Promise.allSettled(delPromises);
-      } catch (e) {}
+      } catch {}
 
-      this.saveLocalVideos(DEFAULT_YOUTUBE_BROADCASTS);
-
+      let syncedCount = 0;
       for (const v of DEFAULT_YOUTUBE_BROADCASTS) {
         try {
           await setDoc(doc(db, 'khatam_videos', v.id), {
@@ -1567,16 +1742,28 @@ export class YoutubeBroadcastService {
             createdAt: serverTimestamp(),
             updatedAt: serverTimestamp()
           });
-        } catch (e) {}
+          syncedCount++;
+        } catch {}
+        await this.syncVideoToServer(v, false, true);
       }
-    } catch (e) {}
+
+      this.saveLocalVideos(DEFAULT_YOUTUBE_BROADCASTS);
+      try {
+        window.dispatchEvent(new CustomEvent('khatam_videos_updated', { detail: { reset: true } }));
+      } catch {}
+      return { success: true, count: syncedCount || DEFAULT_YOUTUBE_BROADCASTS.length };
+    } catch (e: any) {
+      return { success: false, count: 0, error: e?.message || 'Failed to restore default videos.' };
+    }
   }
 
   /**
    * Compatibility alias for seedInitialVideosIfEmpty
    */
-  static async seedInitialVideosIfEmpty(): Promise<void> {
-    return this.seedDefaultVideos();
+  static async seedInitialVideosIfEmpty(
+    adminUser?: any
+  ): Promise<{ success: boolean; count: number; error?: string }> {
+    return this.seedDefaultVideos(adminUser);
   }
 
   private static getCommentsStorageKey(videoId: string): string {
