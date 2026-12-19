@@ -34,8 +34,12 @@ interface AndroidAudioBridgeInterface {
   setUrlVolume?: (volume: number) => void;
   stopUrl: () => void;
   playNotificationSound: () => void;
-  scheduleNativeAlarms?: (alarmsJson: string) => void;
+  scheduleNativeAlarms?: (alarmsJson: string) => number | void;
+  scheduleTestAlarm?: (title: string, body: string, channelId: string, delaySeconds: number) => boolean;
+  ensureNotificationChannels?: () => void;
+  getNotificationDiagnostics?: () => string;
   cancelNativeAlarmsByPrefix?: (prefix: string) => void;
+  recordAppActivity?: () => void;
   showImmediateNotification?: (
     title: string,
     body: string,
@@ -812,6 +816,17 @@ export class NativeAudioBridge {
     }
   }
 
+  static ensureNotificationChannels(): boolean {
+    const bridge = this.getAndroidBridge();
+    if (!bridge?.ensureNotificationChannels) return false;
+    try {
+      bridge.ensureNotificationChannels();
+      return true;
+    } catch {
+      return false;
+    }
+  }
+
   static scheduleNativeAlarms(
     alarms: Array<{
       key: string;
@@ -825,6 +840,7 @@ export class NativeAudioBridge {
       prayerTime?: string;
       isExactPrayerAdhan?: boolean;
       adhanUrl?: string;
+      skipGap?: boolean;
     }>
   ): boolean {
     const bridge = this.getAndroidBridge();
@@ -832,10 +848,51 @@ export class NativeAudioBridge {
       return false;
     }
     try {
-      bridge.scheduleNativeAlarms(JSON.stringify(alarms));
+      const result = bridge.scheduleNativeAlarms(JSON.stringify(alarms));
+      // Older APK builds return void/undefined; newer builds return the count scheduled.
+      if (typeof result === 'number') {
+        return result > 0;
+      }
       return true;
     } catch {
       return false;
+    }
+  }
+
+  static scheduleTestAlarm(
+    title: string,
+    body: string,
+    channelId: string = 'community_v4',
+    delaySeconds: number = 5
+  ): boolean {
+    const bridge = this.getAndroidBridge();
+    if (!bridge?.scheduleTestAlarm) return false;
+    try {
+      return Boolean(bridge.scheduleTestAlarm(title, body, channelId, delaySeconds));
+    } catch {
+      return false;
+    }
+  }
+
+  static getNotificationDiagnostics(): {
+    sdkInt: number;
+    postNotifGranted: boolean;
+    areNotificationsEnabled: boolean;
+    exactAlarmsGranted: boolean;
+    batteryIgnored: boolean;
+    livePushRunning: boolean;
+    pushConfigured: boolean;
+    savedAlarmsCount: number;
+    channels?: Record<string, { importance: number; hasSound: boolean; soundUri: string }>;
+  } | null {
+    const bridge = this.getAndroidBridge();
+    if (!bridge?.getNotificationDiagnostics) return null;
+    try {
+      const raw = bridge.getNotificationDiagnostics();
+      if (!raw) return null;
+      return JSON.parse(raw);
+    } catch {
+      return null;
     }
   }
 
@@ -844,6 +901,17 @@ export class NativeAudioBridge {
     if (!bridge?.cancelNativeAlarmsByPrefix || !prefix) return false;
     try {
       bridge.cancelNativeAlarmsByPrefix(prefix);
+      return true;
+    } catch {
+      return false;
+    }
+  }
+
+  static recordAppActivity(): boolean {
+    const bridge = this.getAndroidBridge();
+    if (!bridge?.recordAppActivity) return false;
+    try {
+      bridge.recordAppActivity();
       return true;
     } catch {
       return false;

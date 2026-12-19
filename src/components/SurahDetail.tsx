@@ -297,15 +297,16 @@ export default function SurahDetail({
         loadedSurahKeyRef.current === surahTransKey && ayahsRef.current.length > 0;
 
       if (isReciterOnlyUpdate) {
-        const cachedAyahs = await offlineService.getAyahs(surah.number, selectedReciter);
+        const cachedMatch = await offlineService.getBestCachedAyahs(surah.number, selectedReciter);
         if (controller.signal.aborted) return;
+        const exactCached = cachedMatch?.exactReciterMatch ? cachedMatch.ayahs : null;
         setAyahs(prev =>
           prev.map((a) => {
             const ayahAudio = getAyahAudioUrl(selectedReciter, surah.number, a.numberInSurah, a.number);
-            const cached = Array.isArray(cachedAyahs) ? cachedAyahs.find(ca => ca && ca.number === a?.number) : undefined;
+            const cached = Array.isArray(exactCached) ? exactCached.find(ca => ca && ca.number === a?.number) : undefined;
             return {
               ...a,
-              audio: ayahAudio,
+              audio: cached?.audio || ayahAudio,
               audioBlob: cached?.audioBlob ? cached.audioBlob : undefined
             };
           })
@@ -315,12 +316,29 @@ export default function SurahDetail({
 
       setIsLoading(true);
       const isOfflineMode = localStorage.getItem('offline-mode') === 'true';
-      const cachedAyahs = await offlineService.getAyahs(surah.number, selectedReciter);
-      
-      if (isOfflineMode && cachedAyahs) {
+      const isDeviceOffline = typeof navigator !== 'undefined' && navigator.onLine === false;
+      const cachedMatch = await offlineService.getBestCachedAyahs(surah.number, selectedReciter);
+      const cachedAyahs = cachedMatch?.ayahs || null;
+      const exactCached = cachedMatch?.exactReciterMatch ? cachedMatch.ayahs : null;
+
+      // Always serve downloaded surahs directly from local storage with zero internet required!
+      if (cachedAyahs && cachedAyahs.length > 0) {
+        const translationMatches = !cachedMatch?.translationId || cachedMatch.translationId === selectedTranslation;
+        const readyOffline =
+          isOfflineMode ||
+          isDeviceOffline ||
+          (cachedMatch?.exactReciterMatch && cachedMatch?.hasAllAudio && translationMatches);
+
         setAyahs(cachedAyahs);
         loadedSurahKeyRef.current = surahTransKey;
         setIsLoading(false);
+        if (readyOffline) {
+          return;
+        }
+      }
+
+      if (isDeviceOffline && !cachedAyahs) {
+        if (!controller.signal.aborted) setIsLoading(false);
         return;
       }
 
@@ -336,10 +354,10 @@ export default function SurahDetail({
         if (dataArabic?.data?.ayahs && Array.isArray(dataArabic.data.ayahs) && dataTrans?.data) {
           const combined = dataArabic.data.ayahs.map((a: any, idx: number) => {
             const ayahAudio = getAyahAudioUrl(selectedReciter, surah.number, a.numberInSurah, a.number);
-            const cached = Array.isArray(cachedAyahs) ? cachedAyahs.find(ca => ca && ca.number === a?.number) : undefined;
+            const cached = Array.isArray(exactCached) ? exactCached.find(ca => ca && ca.number === a?.number) : undefined;
             return {
               ...a,
-              audio: ayahAudio,
+              audio: cached?.audio || ayahAudio,
               translation: dataTrans.data?.ayahs?.[idx]?.text || "",
               audioBlob: (cached && cached.audioBlob) ? cached.audioBlob : undefined
             };
@@ -398,8 +416,9 @@ export default function SurahDetail({
 
     const activeReciterObj = resolveReciterInfo(selectedReciter);
     if (isFullSurahReciter(selectedReciter)) {
+      const firstAyah = ayahs[0];
       const fullUrl = getFullSurahAudioUrl(selectedReciter, surah.number);
-      if (!fullUrl) {
+      if (!fullUrl && !firstAyah?.audioBlob) {
         notificationService.notify(
           'Surah Recording Unavailable',
           `${activeReciterObj.name}'s official archive does not include Surah ${surah.englishName}. Try another Surah or switch to a per-verse reciter.`,
@@ -408,7 +427,6 @@ export default function SurahDetail({
         return;
       }
 
-      const firstAyah = ayahs[0];
       const fullTrack: QuranTrack = {
         number: firstAyah.number,
         numberInSurah: 1,
@@ -418,7 +436,7 @@ export default function SurahDetail({
         textArabic: firstAyah.text,
         textTranslation: firstAyah.translation,
         audioUrl: firstAyah.audioBlob ? URL.createObjectURL(firstAyah.audioBlob) : getAudioStreamUrl(fullUrl),
-        fallbackUrls: firstAyah.audioBlob ? undefined : [fullUrl],
+        fallbackUrls: firstAyah.audioBlob ? undefined : (fullUrl ? [fullUrl] : undefined),
         isFullSurahStream: true
       };
 
@@ -859,6 +877,12 @@ export default function SurahDetail({
   const [isDownloadingAll, setIsDownloadingAll] = useState(false);
   const [downloadProgress, setDownloadProgress] = useState(0);
 
+  const isCurrentSurahDownloaded =
+    ayahs.length > 0 &&
+    (isFullSurahReciter(selectedReciter)
+      ? Boolean(ayahs[0]?.audioBlob)
+      : ayahs.every((a) => Boolean(a?.audioBlob)));
+
   const downloadFullSurah = async () => {
     if (isDownloadingAll) return;
     const activeReciterObj = resolveReciterInfo(selectedReciter);
@@ -883,10 +907,9 @@ export default function SurahDetail({
           idx === 0 ? { ...a, audio: fullUrl, audioBlob: blob } : { ...a, audio: fullUrl }
         );
         setAyahs(updatedAyahs);
-        await offlineService.saveAyahs(surah.number, updatedAyahs, selectedReciter);
-        localStorage.setItem('offline-mode', 'true');
+        await offlineService.saveAyahs(surah.number, updatedAyahs, selectedReciter, selectedTranslation);
         setDownloadProgress(100);
-        notificationService.notify('Surah Downloaded', `${surah.englishName} (${activeReciterObj.name}) is available offline.`, 'system');
+        notificationService.notify('Surah Downloaded', `${surah.englishName} (${activeReciterObj.name}) is saved on your device and plays without internet.`, 'system');
       } catch (error) {
         console.error('Full surah download failed', error);
         notificationService.notify('Download Failed', 'Could not download full surah audio right now.', 'system');
@@ -901,9 +924,12 @@ export default function SurahDetail({
 
     try {
       const updatedAyahs = [...ayahs];
+      let downloadedAudioCount = 0;
       for (let i = 0; i < updatedAyahs.length; i++) {
         const ayah = updatedAyahs[i];
-        if (!ayah.audioBlob) {
+        if (ayah.audioBlob) {
+          downloadedAudioCount++;
+        } else {
           const candidates = Array.from(new Set([
             ...(ayah.audio ? [ayah.audio] : []),
             ...getAyahAudioFallbackUrls(selectedReciter, surah.number, ayah.numberInSurah, ayah.number)
@@ -919,6 +945,7 @@ export default function SurahDetail({
                   audio: candidate,
                   audioBlob: blob
                 };
+                downloadedAudioCount++;
                 break;
               }
             } catch {}
@@ -926,12 +953,22 @@ export default function SurahDetail({
         }
         setDownloadProgress(Math.round(((i + 1) / updatedAyahs.length) * 100));
       }
+
+      if (downloadedAudioCount === 0 && updatedAyahs.length > 0) {
+        notificationService.notify('Download Failed', 'Could not save audio right now. Check your connection and try again.', 'system');
+        return;
+      }
+
       setAyahs(updatedAyahs);
-      await offlineService.saveAyahs(surah.number, updatedAyahs, selectedReciter);
-      localStorage.setItem('offline-mode', 'true');
-      notificationService.notify('Surah Downloaded', `${surah.englishName} is now fully available offline.`, 'system');
+      await offlineService.saveAyahs(surah.number, updatedAyahs, selectedReciter, selectedTranslation);
+      if (downloadedAudioCount === updatedAyahs.length) {
+        notificationService.notify('Surah Downloaded', `${surah.englishName} is saved on your device and works with no internet.`, 'system');
+      } else {
+        notificationService.notify('Partially Downloaded', `${downloadedAudioCount}/${updatedAyahs.length} verses of ${surah.englishName} saved offline.`, 'system');
+      }
     } catch (error) {
       console.error("Download failed", error);
+      notificationService.notify('Download Failed', 'Could not save this surah offline right now.', 'system');
     } finally {
       setIsDownloadingAll(false);
     }
@@ -1062,11 +1099,15 @@ export default function SurahDetail({
                <button 
                  onClick={downloadFullSurah}
                  disabled={isDownloadingAll}
-                 className={`min-h-[32px] py-1 text-[11px] sm:text-xs font-bold uppercase tracking-wider flex items-center gap-1 transition-colors ${isDownloadingAll ? 'text-brand-primary' : 'text-slate-200 hover:text-brand-primary'}`}
+                 className={`min-h-[32px] py-1 text-[11px] sm:text-xs font-bold uppercase tracking-wider flex items-center gap-1 transition-colors cursor-pointer ${isDownloadingAll || isCurrentSurahDownloaded ? 'text-emerald-400' : 'text-slate-200 hover:text-brand-primary'}`}
                >
                  {isDownloadingAll ? (
                    <>
                      <Loader2 size={12} className="animate-spin" /> {downloadProgress}%
+                   </>
+                 ) : isCurrentSurahDownloaded ? (
+                   <>
+                     <Check size={12} /> Saved Offline
                    </>
                  ) : (
                    <>
@@ -1088,11 +1129,11 @@ export default function SurahDetail({
                >
                  <Languages className="w-3.5 h-3.5" /> {TRANSLATIONS.find(t => t.id === selectedTranslation)?.name}
                </button>
-               {localStorage.getItem('offline-mode') === 'true' && (
+               {isCurrentSurahDownloaded && (
                  <>
                    <div className="w-1 h-1 bg-slate-600 rounded-full" />
-                   <div className="flex items-center gap-1 text-[11px] sm:text-xs text-emerald-500 font-bold uppercase tracking-wider">
-                     <WifiOff size={12} /> Offline Sanctuary
+                   <div className="flex items-center gap-1 text-[11px] sm:text-xs text-emerald-400 font-bold uppercase tracking-wider">
+                     <Check size={12} /> No Internet Needed
                    </div>
                  </>
                )}

@@ -154,7 +154,11 @@ export function onAuthStateChanged(
     const prevUid = getActiveStorageUid();
     const nextUid = fbUser?.uid || '';
     if (prevUid !== nextUid) {
-      clearCrossAccountSessionKeys();
+      // Only clear cross-account session keys when actively switching from one signed-in user to another.
+      // Explicit signOut() and deleteUser() handle full session clearing on logout/deletion.
+      if (prevUid && nextUid) {
+        clearCrossAccountSessionKeys();
+      }
       setActiveStorageUid(nextUid);
       if (typeof window !== 'undefined') {
         window.dispatchEvent(new CustomEvent('sanctuary_account_switched', { detail: { prevUid, nextUid } }));
@@ -418,6 +422,7 @@ export async function signInWithGoogle(): Promise<{ user: SanctuaryUser; isNewUs
   }
 
   // 2. Desktop / Web Preview fallback: Firebase signInWithPopup (never signInWithRedirect)
+  await ensurePersistentAuthSession();
   const userCred = await signInWithPopup(firebaseAuth, googleAuthProvider);
   const freshAccount = isFreshFirebaseAccount(userCred.user);
   if (freshAccount) queueNewUserTourIfEligible(userCred.user.uid);

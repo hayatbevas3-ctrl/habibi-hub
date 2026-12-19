@@ -54,12 +54,16 @@ export default function NotificationsView() {
     exactAlarmsGranted: boolean;
     batteryOptimizationIgnored: boolean;
     livePushActive: boolean;
+    savedAlarmsCount?: number;
+    hasSilentChannel?: boolean;
   }>({
     isNative: false,
     notificationGranted: true,
     exactAlarmsGranted: true,
     batteryOptimizationIgnored: true,
-    livePushActive: false
+    livePushActive: false,
+    savedAlarmsCount: 0,
+    hasSilentChannel: false
   });
   const [closedAppTestFeedback, setClosedAppTestFeedback] = useState<string | null>(null);
   const [dailyToggles, setDailyToggles] = useState<{ khatam: boolean; premium: boolean; noortalk: boolean }>(() =>
@@ -312,12 +316,13 @@ export default function NotificationsView() {
             type="button"
             onClick={async () => {
               const ok = await notificationService.triggerTestClosedAppLoudNotification(5);
+              await refreshNativeReadiness();
               if (ok) {
                 setClosedAppTestFeedback('Scheduled! Lock your phone or close the app now — a loud alert will ring in 5 seconds.');
                 setTimeout(() => setClosedAppTestFeedback(null), 8000);
               } else {
-                setClosedAppTestFeedback('Please tap "Allow Alerts" first so closed-app notifications can ring.');
-                setTimeout(() => setClosedAppTestFeedback(null), 5000);
+                setClosedAppTestFeedback('Notifications are blocked on this device. Tap "Allow Alerts" or open Sound Settings to enable them.');
+                setTimeout(() => setClosedAppTestFeedback(null), 7000);
               }
             }}
             className="min-h-[44px] px-4 py-2 rounded-xl bg-emerald-500/15 border border-emerald-400/35 text-emerald-200 hover:bg-emerald-500/25 font-semibold text-xs sm:text-sm transition-all flex items-center gap-2 cursor-pointer whitespace-nowrap shrink-0"
@@ -389,12 +394,23 @@ export default function NotificationsView() {
       )}
 
       {/* Native Android APK Exact Alarm & Background Execution Strip */}
-      {nativeReadiness.isNative && (!nativeReadiness.exactAlarmsGranted || !nativeReadiness.batteryOptimizationIgnored) && (
+      {nativeReadiness.isNative && (!nativeReadiness.exactAlarmsGranted || !nativeReadiness.batteryOptimizationIgnored || nativeReadiness.hasSilentChannel) && (
         <div className="bg-emerald-500/10 border border-emerald-500/25 px-4 py-3.5 rounded-2xl flex flex-col sm:flex-row sm:items-center justify-between gap-3">
           <p className="text-xs sm:text-sm text-emerald-100 font-medium">
-            Allow exact background alarms &amp; unrestricted battery mode so chat messages, NoorTalk, and prayer alerts ring loud and clear even when the app is closed.
+            {nativeReadiness.hasSilentChannel
+              ? 'One or more notification channels are muted in Android Settings. Open Sound Settings to enable sound and pop-up alerts.'
+              : 'Allow exact background alarms & unrestricted battery mode so chat messages, NoorTalk, and prayer alerts ring loud and clear even when the app is closed.'}
           </p>
           <div className="flex flex-wrap items-center gap-2 shrink-0">
+            {nativeReadiness.hasSilentChannel && (
+              <button
+                type="button"
+                onClick={() => NativeAudioBridge.openAppNotificationSettings()}
+                className="min-h-[44px] px-4 py-2 bg-amber-400 text-slate-950 font-semibold text-xs rounded-xl hover:brightness-105 transition-all cursor-pointer whitespace-nowrap"
+              >
+                Fix Channel Sound
+              </button>
+            )}
             {!nativeReadiness.exactAlarmsGranted && (
               <button
                 type="button"
@@ -420,6 +436,17 @@ export default function NotificationsView() {
               </button>
             )}
           </div>
+        </div>
+      )}
+
+      {nativeReadiness.isNative && (
+        <div className="flex flex-wrap items-center justify-between gap-2 px-4 py-2.5 rounded-2xl bg-white/[0.03] border border-white/10 text-[11px] text-slate-300">
+          <span className="tabular-nums">
+            Android alarms armed: <strong className="text-white">{nativeReadiness.savedAlarmsCount ?? 0}</strong>
+          </span>
+          <span className="tabular-nums text-slate-400">
+            Alerts: {nativeReadiness.notificationGranted ? 'Allowed' : 'Blocked'} · Exact: {nativeReadiness.exactAlarmsGranted ? 'On' : 'Off'} · Battery: {nativeReadiness.batteryOptimizationIgnored ? 'Unrestricted' : 'Optimized'}
+          </span>
         </div>
       )}
 

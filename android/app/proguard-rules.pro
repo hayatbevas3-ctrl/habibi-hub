@@ -18,6 +18,10 @@
 -keep class com.habibisanctuary.app.SanctuaryAlarmReceiver { *; }
 -keep class com.habibisanctuary.app.SanctuaryBootReceiver { *; }
 -keep class com.habibisanctuary.app.SanctuaryAdhanService { *; }
+-keep class com.habibisanctuary.app.SanctuaryPushSyncReceiver { *; }
+-keep class com.habibisanctuary.app.SanctuaryLivePushService { *; }
+-keep class com.habibisanctuary.app.SanctuaryTaskWatchdogService { *; }
+-keep class com.habibisanctuary.app.SanctuaryMediaPlaybackService { *; }
 
 -keep class com.google.android.gms.auth.** { *; }
 -keep class com.google.android.gms.common.** { *; }

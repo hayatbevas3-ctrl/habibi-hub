@@ -426,8 +426,9 @@ class QuranAudioEngine {
     }
 
     const startTrack = this.playlist[startIndex];
-    const isOfflineDevice = typeof navigator !== 'undefined' && navigator.onLine === false;
-    if (isOfflineDevice && startTrack?.audioUrl?.startsWith('blob:')) {
+    if (startTrack?.audioUrl?.startsWith('blob:') || startTrack?.audioUrl?.startsWith('data:')) {
+      // Downloaded local audio must ALWAYS play directly from the offline blob with zero internet usage,
+      // even when the device currently has an internet connection.
       return false;
     }
 
@@ -524,7 +525,13 @@ class QuranAudioEngine {
   }
 
   private tryNextFallbackOrNative(track: QuranTrack): boolean {
-    const candidates = this.getTrackCandidateUrls(track);
+    const isLocalBlob = track?.audioUrl?.startsWith('blob:') || track?.audioUrl?.startsWith('data:');
+    if (isLocalBlob && typeof navigator !== 'undefined' && navigator.onLine === false) {
+      return false;
+    }
+    const candidates = this.getTrackCandidateUrls(track).filter(
+      (u) => !(typeof navigator !== 'undefined' && navigator.onLine === false && !u.startsWith('blob:') && !u.startsWith('data:'))
+    );
     const nextIdx = this.activeFallbackIndex + 1;
     if (nextIdx < candidates.length && this.audio) {
       this.activeFallbackIndex = nextIdx;

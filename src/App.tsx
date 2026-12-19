@@ -3051,13 +3051,47 @@ export default function App() {
           if (!isCancelled) setAuthLoading(false);
         }
       });
+
+      // Ensure Firebase finishes restoring IndexedDB persistence before releasing any waiting gate
+      if (typeof (auth as any).authStateReady === 'function') {
+        try {
+          await (auth as any).authStateReady();
+        } catch {}
+      }
+      if (!isCancelled && !auth.currentUser) {
+        setAuthLoading(false);
+      }
     };
 
     initializeAuth();
 
+    // Silently refresh auth token when returning to the app or regaining connectivity (never logs user out on failure)
+    const refreshSessionSilently = () => {
+      const active = auth.currentUser;
+      if (!active) return;
+      if (typeof navigator !== 'undefined' && navigator.onLine === false) return;
+      void active.getIdToken(false).catch(() => {});
+      void notificationService.syncAndroidBackgroundPush(active, false);
+    };
+    const handleVisibilityRefresh = () => {
+      if (typeof document !== 'undefined' && document.visibilityState === 'visible') {
+        refreshSessionSilently();
+      }
+    };
+    if (typeof window !== 'undefined') {
+      window.addEventListener('online', refreshSessionSilently);
+      window.addEventListener('focus', refreshSessionSilently);
+      document.addEventListener('visibilitychange', handleVisibilityRefresh);
+    }
+
     return () => {
       isCancelled = true;
       if (unsubscribe) unsubscribe();
+      if (typeof window !== 'undefined') {
+        window.removeEventListener('online', refreshSessionSilently);
+        window.removeEventListener('focus', refreshSessionSilently);
+        document.removeEventListener('visibilitychange', handleVisibilityRefresh);
+      }
     };
   }, []);
 

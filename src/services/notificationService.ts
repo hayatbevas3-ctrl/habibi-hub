@@ -90,7 +90,7 @@ class NotificationService {
   private lastSyncedPushUserId: string | undefined = undefined;
   private lastResyncMs = 0;
   private activeNotifUid: string = '';
-  private static readonly NOTIFICATION_PACE_MS = 10 * 60 * 1000;
+  private static readonly NOTIFICATION_PACE_MS = 2500;
   private static readonly LAST_ALERT_STORAGE_KEY = 'sanctuary_last_system_alert_at';
   private static readonly PACED_QUEUE_STORAGE_KEY = 'sanctuary_paced_notif_queue';
   private static readonly MAX_PACED_QUEUE = 30;
@@ -119,6 +119,7 @@ class NotificationService {
         void this.drainPacedNotificationQueue();
         void this.checkMissedOrDueNotifications();
         void this.resyncNativeSchedules();
+        void this.scheduleInactivityReminders();
       }, 1800);
       // 3-minute daily background watchdog: drains one paced notification every 10 min, catches due alerts & rolls schedules forward at midnight
       this.watchdogTimer = setInterval(() => {
@@ -160,23 +161,39 @@ class NotificationService {
       if (document.visibilityState === 'visible') {
         void this.checkMissedOrDueNotifications();
         void this.resyncNativeSchedules();
+        void this.scheduleInactivityReminders();
       }
     };
     document.addEventListener('visibilitychange', runCatchup);
     window.addEventListener('focus', () => {
       void this.checkMissedOrDueNotifications();
       void this.resyncNativeSchedules();
+      void this.scheduleInactivityReminders();
     });
     window.addEventListener('online', () => {
       void this.checkMissedOrDueNotifications();
       this.initGlobalBroadcastStream();
     });
     NativeAudioBridge.onAppResume(() => {
+      NativeAudioBridge.ensureNotificationChannels();
       void this.checkMissedOrDueNotifications();
       void this.resyncNativeSchedules();
+      void this.scheduleInactivityReminders();
       void this.syncAndroidBackgroundPush(undefined, false);
       this.initGlobalBroadcastStream();
     });
+    const prevPermCb = (window as any).__onAndroidNotifPermission;
+    (window as any).__onAndroidNotifPermission = (state: string) => {
+      if (typeof prevPermCb === 'function') {
+        try { prevPermCb(state); } catch {}
+      }
+      if (state === 'granted') {
+        void this.initChannels();
+        void this.syncAndroidBackgroundPush(auth.currentUser, true);
+        void this.syncPrayerProfileToServer();
+        void this.resyncNativeSchedules();
+      }
+    };
   }
 
   private async registerNativeActionTypes() {
@@ -245,6 +262,8 @@ class NotificationService {
     exactAlarmsGranted: boolean;
     batteryOptimizationIgnored: boolean;
     livePushActive: boolean;
+    savedAlarmsCount?: number;
+    hasSilentChannel?: boolean;
   }> {
     if (!Capacitor.isNativePlatform()) {
       const granted = typeof Notification !== 'undefined' && Notification.permission === 'granted';
@@ -253,7 +272,9 @@ class NotificationService {
         notificationGranted: granted,
         exactAlarmsGranted: true,
         batteryOptimizationIgnored: true,
-        livePushActive: false
+        livePushActive: false,
+        savedAlarmsCount: 0,
+        hasSilentChannel: false
       };
     }
 
@@ -261,17 +282,12 @@ class NotificationService {
     let exactAlarmsGranted = true;
     let batteryOptimizationIgnored = true;
     let livePushActive = false;
+    let savedAlarmsCount = 0;
+    let hasSilentChannel = false;
 
     try {
       const perms = await LocalNotifications.checkPermissions();
       notificationGranted = perms.display === 'granted';
-    } catch {}
-
-    try {
-      const bridge = (window as any).AndroidAudioBridge;
-      if (bridge && typeof bridge.hasNotificationPermission === 'function') {
-        notificationGranted = Boolean(bridge.hasNotificationPermission());
-      }
     } catch {}
 
     try {
@@ -280,15 +296,32 @@ class NotificationService {
     } catch {}
 
     try {
-      const bridge = (window as any).AndroidAudioBridge;
-      if (bridge && typeof bridge.canScheduleExactAlarms === 'function') {
-        exactAlarmsGranted = Boolean(bridge.canScheduleExactAlarms());
-      }
-      if (bridge && typeof bridge.isBatteryOptimizationIgnored === 'function') {
-        batteryOptimizationIgnored = Boolean(bridge.isBatteryOptimizationIgnored());
-      }
-      if (bridge && typeof bridge.isLivePushServiceActive === 'function') {
-        livePushActive = Boolean(bridge.isLivePushServiceActive());
+      const diag = NativeAudioBridge.getNotificationDiagnostics();
+      if (diag) {
+        notificationGranted = Boolean(diag.postNotifGranted && diag.areNotificationsEnabled);
+        exactAlarmsGranted = Boolean(diag.exactAlarmsGranted);
+        batteryOptimizationIgnored = Boolean(diag.batteryIgnored);
+        livePushActive = Boolean(diag.livePushRunning);
+        savedAlarmsCount = Number(diag.savedAlarmsCount) || 0;
+        if (diag.channels) {
+          hasSilentChannel = Object.values(diag.channels).some(
+            (ch) => ch && (ch.importance <= 1 || !ch.hasSound)
+          );
+        }
+      } else {
+        const bridge = (window as any).AndroidAudioBridge;
+        if (bridge && typeof bridge.hasNotificationPermission === 'function') {
+          notificationGranted = Boolean(bridge.hasNotificationPermission());
+        }
+        if (bridge && typeof bridge.canScheduleExactAlarms === 'function') {
+          exactAlarmsGranted = Boolean(bridge.canScheduleExactAlarms());
+        }
+        if (bridge && typeof bridge.isBatteryOptimizationIgnored === 'function') {
+          batteryOptimizationIgnored = Boolean(bridge.isBatteryOptimizationIgnored());
+        }
+        if (bridge && typeof bridge.isLivePushServiceActive === 'function') {
+          livePushActive = Boolean(bridge.isLivePushServiceActive());
+        }
       }
     } catch {}
 
@@ -297,7 +330,9 @@ class NotificationService {
       notificationGranted,
       exactAlarmsGranted,
       batteryOptimizationIgnored,
-      livePushActive
+      livePushActive,
+      savedAlarmsCount,
+      hasSilentChannel
     };
   }
 
@@ -379,6 +414,8 @@ class NotificationService {
     if (!Capacitor.isNativePlatform() || !NativeAudioBridge.isAndroidNative()) {
       return false;
     }
+    const isImmediateOrTestPrefix =
+      prefix.includes('test') || prefix.includes('snooze');
     NativeAudioBridge.cancelNativeAlarmsByPrefix(prefix);
     const payload = notifications
       .map((n) => {
@@ -395,29 +432,32 @@ class NotificationService {
           prayerName: n.extra?.prayerName || '',
           prayerTime: n.extra?.prayerTime || '',
           isExactPrayerAdhan: Boolean(n.extra?.isExactPrayerAdhan),
-          adhanUrl: typeof n.extra?.adhanUrl === 'string' ? n.extra.adhanUrl : ''
+          adhanUrl: typeof n.extra?.adhanUrl === 'string' ? n.extra.adhanUrl : '',
+          skipGap: isImmediateOrTestPrefix || prefix === 'prayer-' || Boolean(n.extra?.isExactPrayerAdhan)
         };
       })
       .filter((x): x is NonNullable<typeof x> => x !== null);
 
     if (payload.length === 0) return true;
-    // Stagger non-exact-prayer scheduled alarms by at least 10 minutes so alarms never fire in a burst
-    payload.sort((a, b) => a.triggerAtMs - b.triggerAtMs);
-    const placedTimes: number[] = [];
-    for (const item of payload) {
-      if (!item.isExactPrayerAdhan) {
-        let adjusted = item.triggerAtMs;
-        let guard = 0;
-        while (
-          guard < 24 &&
-          placedTimes.some((t) => Math.abs(adjusted - t) < NotificationService.NOTIFICATION_PACE_MS)
-        ) {
-          adjusted += NotificationService.NOTIFICATION_PACE_MS;
-          guard++;
+    // Only stagger non-exact, non-prayer, non-test scheduled alarms so prayer & 15-min advance alerts fire on time
+    if (!isImmediateOrTestPrefix && prefix !== 'prayer-') {
+      payload.sort((a, b) => a.triggerAtMs - b.triggerAtMs);
+      const placedTimes: number[] = [];
+      for (const item of payload) {
+        if (!item.isExactPrayerAdhan) {
+          let adjusted = item.triggerAtMs;
+          let guard = 0;
+          while (
+            guard < 4 &&
+            placedTimes.some((t) => Math.abs(adjusted - t) < 5 * 60 * 1000)
+          ) {
+            adjusted += 5 * 60 * 1000;
+            guard++;
+          }
+          item.triggerAtMs = adjusted;
         }
-        item.triggerAtMs = adjusted;
+        placedTimes.push(item.triggerAtMs);
       }
-      placedTimes.push(item.triggerAtMs);
     }
     return NativeAudioBridge.scheduleNativeAlarms(payload);
   }
@@ -1109,6 +1149,13 @@ class NotificationService {
 
   async initChannels() {
     if (Capacitor.isNativePlatform()) {
+      // On Android native, SanctuaryAlarmReceiver owns all 13 notification channels
+      // (with USAGE_ALARM, bundled R.raw.adhan_sanctuary, bypassDnd, and lock-screen visibility).
+      // Calling LocalNotifications.createChannel() without a sound permanently locks channels silent/non-alarm!
+      if (Capacitor.getPlatform() === 'android' || NativeAudioBridge.isAndroidNative()) {
+        NativeAudioBridge.ensureNotificationChannels();
+        return;
+      }
       try {
         const loudChannels = [
           {
@@ -1233,9 +1280,154 @@ class NotificationService {
         this.scheduleDailyKhatamNotifications(),
         this.schedulePremiumPaymentNotifications(),
         this.scheduleDailyNoorTalkNotifications(),
+        this.scheduleInactivityReminders(),
       ]);
     } catch (e) {
       console.warn("[NotificationService] Schedule resync warning:", e);
+    }
+  }
+
+  private lastInactivityScheduleMs = 0;
+  private prayerScheduleQueue: Promise<void> = Promise.resolve();
+
+  async scheduleInactivityReminders() {
+    const nowMs = Date.now();
+    // Avoid hammering AlarmManager repeatedly within a single minute of rapid focus/resume events
+    if (nowMs - this.lastInactivityScheduleMs < 60 * 1000) return;
+    this.lastInactivityScheduleMs = nowMs;
+
+    try {
+      localStorage.setItem('sanctuary_last_active_at', String(nowMs));
+    } catch {}
+
+    // On Android native APK/AAB, SanctuaryAlarmReceiver owns the full 2/4/7/14/21/30-day AlarmManager chain
+    if (NativeAudioBridge.isAndroidNative()) {
+      const resetOk = NativeAudioBridge.recordAppActivity();
+      if (resetOk) return;
+    }
+
+    const adjustToDaytime = (rawMs: number): Date => {
+      const d = new Date(rawMs);
+      const h = d.getHours();
+      if (h < 10) {
+        d.setHours(10, 30, 0, 0);
+      } else if (h >= 20) {
+        d.setDate(d.getDate() + 1);
+        d.setHours(10, 30, 0, 0);
+      }
+      return d;
+    };
+
+    const dayMs = 24 * 60 * 60 * 1000;
+    const tiers = [
+      {
+        id: 88002,
+        days: 2,
+        title: 'We Miss You in Habibi Sanctuary 💚',
+        body: 'Assalamu Alaikum! It has been a couple of days — come take a peaceful 2-minute pause for Quran, Adhkar, and daily reminders.',
+        channelId: 'system_v4',
+        type: 'system',
+        actionUrl: '/#/home',
+      },
+      {
+        id: 88004,
+        days: 4,
+        title: 'Come Join the Ummah Today 🤝',
+        body: 'Your brothers and sisters are sharing reflections, du\'as, and inspiration on NoorTalk right now. Drop by and say Salam!',
+        channelId: 'community_v4',
+        type: 'community',
+        actionUrl: '/#/feed',
+      },
+      {
+        id: 88007,
+        days: 7,
+        title: 'Your Sanctuary Is Missing You 🌙',
+        body: 'It has been a week! Even one verse of Quran or a quick Istighfar brings light to the heart. Come home to the Ummah.',
+        channelId: 'community_v4',
+        type: 'community',
+        actionUrl: '/#/quran',
+      },
+      {
+        id: 88014,
+        days: 14,
+        title: 'Assalamu Alaikum — We Still Miss You 🕊️',
+        body: 'Our doors are always open. Rejoin your Ummah circle for daily prayers, Khatam videos, and uplifting reminders.',
+        channelId: 'system_v4',
+        type: 'system',
+        actionUrl: '/#/home',
+      },
+      {
+        id: 88021,
+        days: 21,
+        title: 'A Gentle Salam From Your Ummah ✨',
+        body: 'Whenever you are ready for peace, prayer reminders, and inspiring reflections, Habibi Sanctuary is right here for you.',
+        channelId: 'community_v4',
+        type: 'community',
+        actionUrl: '/#/feed',
+      },
+      {
+        id: 88030,
+        days: 30,
+        title: 'We Saved Your Seat in the Sanctuary 💚',
+        body: 'It has been a month — reconnect with the Quran, daily Adhkar, and the global Muslim community today.',
+        channelId: 'community_v4',
+        type: 'community',
+        actionUrl: '/#/home',
+      },
+    ];
+
+    const nativeNotifications = tiers
+      .map((t) => {
+        const at = adjustToDaytime(nowMs + t.days * dayMs);
+        if (at.getTime() <= nowMs + 60 * 1000) return null;
+        return {
+          id: t.id,
+          title: t.title,
+          body: t.body,
+          channelId: t.channelId,
+          smallIcon: 'ic_stat_sanctuary',
+          iconColor: '#10b981',
+          autoCancel: true,
+          schedule: { at, allowWhileIdle: true },
+          extra: {
+            actionUrl: t.actionUrl,
+            type: t.type,
+            isInactivityReminder: true,
+          },
+        };
+      })
+      .filter((x): x is NonNullable<typeof x> => x !== null);
+
+    try {
+      localStorage.setItem(
+        'sanctuary_scheduled_inactivity',
+        JSON.stringify(
+          nativeNotifications.map((n) => ({
+            id: `inactivity-d${n.id}`,
+            title: n.title,
+            body: n.body,
+            type: n.extra.type,
+            actionUrl: n.extra.actionUrl,
+            time: n.schedule.at.toISOString(),
+          }))
+        )
+      );
+    } catch {}
+
+    if (Capacitor.isNativePlatform()) {
+      try {
+        const handledByAlarmManager = this.scheduleAndroidAlarmManager('inactivity-d', nativeNotifications);
+        if (!handledByAlarmManager) {
+          await LocalNotifications.cancel({
+            notifications: tiers.map((t) => ({ id: t.id })),
+          }).catch(() => {});
+          if (nativeNotifications.length > 0) {
+            await LocalNotifications.schedule({ notifications: nativeNotifications });
+          }
+        }
+      } catch (e) {
+        console.warn('[NotificationService] Inactivity reminder scheduling failed:', e);
+      }
     }
   }
 
@@ -2941,17 +3133,36 @@ class NotificationService {
   }
 
   async schedulePrayerNotifications(prayerTimes: Record<string, string>, isFallbackTimes = false) {
+    const run = this.prayerScheduleQueue.then(() =>
+      this.schedulePrayerNotificationsInternal(prayerTimes, isFallbackTimes)
+    );
+    this.prayerScheduleQueue = run.catch(() => {});
+    return run;
+  }
+
+  private async schedulePrayerNotificationsInternal(prayerTimes: Record<string, string>, isFallbackTimes = false) {
     try {
       if (!isFallbackTimes && prayerTimes && Object.keys(prayerTimes).length > 0) {
         localStorage.setItem('sanctuary_last_prayer_times', JSON.stringify(prayerTimes));
       }
     } catch {}
 
-    // 1. Read user reminder preferences
-    const savedReminders = localStorage.getItem('prayer-reminders');
-    const settings = savedReminders ? JSON.parse(savedReminders) : { 
+    // 1. Read user reminder preferences safely (malformed JSON must never abort prayer scheduling)
+    const defaultSettings = {
       Global: true, Fajr: true, Dhuhr: true, Asr: true, Maghrib: true, Isha: true, Adhan: true
     };
+    let settings: Record<string, any> = { ...defaultSettings };
+    try {
+      const savedReminders = localStorage.getItem('prayer-reminders');
+      if (savedReminders) {
+        const parsed = JSON.parse(savedReminders);
+        if (parsed && typeof parsed === 'object') {
+          settings = { ...defaultSettings, ...parsed };
+        }
+      }
+    } catch {
+      settings = { ...defaultSettings };
+    }
 
     if (settings.Global === false) {
       localStorage.setItem('sanctuary_scheduled_prayers', JSON.stringify({ updatedAt: Date.now(), schedule: [], nextSchedule: [] }));
@@ -3169,7 +3380,7 @@ class NotificationService {
       }
 
       const now = Date.now();
-      const catchupWindowMs = 60 * 60 * 1000;
+      const catchupWindowMs = 20 * 60 * 1000;
       const firedRaw = localStorage.getItem('sanctuary_fired_alarm_ids') || '[]';
       const firedIds = new Set<string>(JSON.parse(firedRaw));
       let changed = false;
@@ -3364,19 +3575,49 @@ class NotificationService {
     const title = '💬 Closed-App Loud Alert Verified';
     const body = 'Alhamdulillah! Even with Habibi Sanctuary closed or locked, loud WhatsApp-style alerts ring right on time.';
 
-    // 1. Schedule exact Android AlarmManager alarm so it rings even if user immediately swipes the app away
+    // 1. Schedule exact Android AlarmManager alarm so it rings right on time even if user immediately swipes the app away
+    let scheduledNatively = false;
     if (NativeAudioBridge.isAndroidNative()) {
+      NativeAudioBridge.ensureNotificationChannels();
       NativeAudioBridge.restartLivePushService();
-      NativeAudioBridge.scheduleNativeAlarms([
-        {
-          key: `test-closed-app-${triggerAtMs}`,
-          triggerAtMs,
-          title,
-          body,
-          channelId: 'community_v4',
-          actionUrl: '/#/notifications',
-        },
-      ]);
+      scheduledNatively = NativeAudioBridge.scheduleTestAlarm(
+        title,
+        body,
+        'community_v4',
+        clampedSec
+      );
+      if (!scheduledNatively) {
+        scheduledNatively = NativeAudioBridge.scheduleNativeAlarms([
+          {
+            key: `test-closed-app-${triggerAtMs}`,
+            triggerAtMs,
+            title,
+            body,
+            channelId: 'community_v4',
+            actionUrl: '/#/notifications',
+            skipGap: true,
+          },
+        ]);
+      }
+    }
+    if (!scheduledNatively && Capacitor.isNativePlatform()) {
+      try {
+        await LocalNotifications.schedule({
+          notifications: [{
+            id: Math.floor(50000 + Math.random() * 40000),
+            title,
+            body,
+            channelId: 'community_v4',
+            smallIcon: 'ic_stat_sanctuary',
+            iconColor: '#10b981',
+            schedule: { at: new Date(triggerAtMs), allowWhileIdle: true },
+            extra: { actionUrl: '/#/notifications', type: 'community' }
+          }]
+        });
+        scheduledNatively = true;
+      } catch (e) {
+        console.warn('Capacitor closed-app test notification failed:', e);
+      }
     }
 
     // 2. Also schedule delayed server push over the live closed-app SSE stream
@@ -3889,11 +4130,24 @@ class NotificationService {
   ) {
     const now = Date.now();
     const lastAt = this.getLastSystemAlertAt();
-    const isExactPrayer = type === 'prayer';
-    const shouldBypassPace = Boolean(options?.immediate) || isExactPrayer;
+    const isImmediateType =
+      type === 'prayer' ||
+      type === 'prayers' ||
+      type === 'community' ||
+      type === 'feed' ||
+      type === 'market' ||
+      type === 'khatam' ||
+      type === 'video' ||
+      type === 'premium' ||
+      type === 'tahajjud' ||
+      type === 'ramadan' ||
+      type === 'adhkar' ||
+      type === 'islamicdays' ||
+      type === 'whitedays';
+    const shouldBypassPace = Boolean(options?.immediate) || isImmediateType;
 
     if (!shouldBypassPace && lastAt > 0 && now - lastAt < NotificationService.NOTIFICATION_PACE_MS) {
-      // Queue for one-at-a-time delivery after the 10-minute spacing window
+      // Short burst guard only so notifications arrive immediately like a normal app
       const queue = this.loadPacedQueue();
       const dedupKey = `${type}|${title}|${actionUrl || ''}|${meta?.firestoreDocId || meta?.videoId || meta?.postId || ''}`;
       const alreadyQueued = queue.some(
@@ -3919,8 +4173,7 @@ class NotificationService {
     type: AppNotification['type'],
     actionUrl?: string,
     meta?: Partial<Pick<AppNotification, 'firestoreDocId' | 'postId' | 'videoId' | 'productId' | 'resId' | 'prayerName' | 'prayerTime' | 'imageUrl'>>
-  ) {
-    this.setLastSystemAlertAt(Date.now());
+  ): Promise<boolean> {
     const id = Math.random().toString(36).substring(7);
     const notification: AppNotification = {
       id,
@@ -3991,6 +4244,7 @@ class NotificationService {
 
     // Native Capacitor & Android APK delivery
     let deliveredViaNative = false;
+    let deliveredViaWeb = false;
     if (Capacitor.isNativePlatform()) {
       // On Android native, dispatch through SanctuaryAlarmReceiver first so every
       // notification includes VISIBILITY_PUBLIC, explicit publicVersion, and brief screen wake.
@@ -4109,14 +4363,20 @@ class NotificationService {
         } else {
           showWindowFallbackNotification();
         }
+        deliveredViaWeb = true;
       } catch (e) {
         console.error("Notification trigger failed", e);
         showWindowFallbackNotification();
       }
     }
 
+    if (deliveredViaNative || deliveredViaWeb) {
+      this.setLastSystemAlertAt(Date.now());
+    }
+
     // Custom Event for UI update
     window.dispatchEvent(new CustomEvent('notification_received', { detail: notification }));
+    return deliveredViaNative || deliveredViaWeb;
   }
 
   private playNotificationSound() {
@@ -4209,6 +4469,7 @@ class NotificationService {
       ? `${cleanName} followed you back! You now follow each other and receive updates on new reflections.`
       : `${cleanName} started following your reflections on NoorTalk. Tap to follow back!`;
     const actionUrl = '/feed?tab=followers';
+    const pushTag = `${notifType}-${followerId}-${recipientId}`;
 
     try {
       await addDoc(collection(db, 'notifications'), {
@@ -4218,6 +4479,7 @@ class NotificationService {
         senderName: cleanName,
         title,
         body,
+        pushTag,
         createdAt: serverTimestamp(),
         read: false,
         actionUrl,
@@ -4228,7 +4490,7 @@ class NotificationService {
         body,
         type: notifType,
         actionUrl: '/#/feed?tab=followers',
-        tag: `${notifType}-${followerId}-${recipientId}`,
+        tag: pushTag,
       });
     } catch (e) {
       console.warn('[NotificationService] Failed to dispatch follow notification:', e);
@@ -4248,6 +4510,7 @@ class NotificationService {
     const title = 'New Chat Request';
     const body = `${cleanName} sent you a new chat request. Tap to accept or decline.`;
     const actionUrl = '/chat?tab=requests';
+    const pushTag = requestId ? `chat-req-${requestId}` : `chat-req-${senderId}-${recipientId}`;
 
     try {
       await addDoc(collection(db, 'notifications'), {
@@ -4257,6 +4520,7 @@ class NotificationService {
         senderName: cleanName,
         title,
         body,
+        pushTag,
         createdAt: serverTimestamp(),
         read: false,
         actionUrl,
@@ -4267,7 +4531,7 @@ class NotificationService {
         body,
         type: 'chat_request',
         actionUrl: '/#/chat?tab=requests',
-        tag: requestId ? `chat-req-${requestId}` : `chat-req-${senderId}-${recipientId}`,
+        tag: pushTag,
       });
     } catch (e) {
       console.warn('[NotificationService] Failed to dispatch chat request notification:', e);
@@ -4287,6 +4551,7 @@ class NotificationService {
     const title = 'Chat Request Accepted';
     const body = `${cleanName} accepted your chat request. Start messaging now in Habibi Chat.`;
     const actionUrl = '/chat';
+    const pushTag = roomId ? `chat-acc-${roomId}` : `chat-acc-${accepterId}-${recipientId}`;
 
     try {
       await addDoc(collection(db, 'notifications'), {
@@ -4296,6 +4561,7 @@ class NotificationService {
         senderName: cleanName,
         title,
         body,
+        pushTag,
         createdAt: serverTimestamp(),
         read: false,
         actionUrl,
@@ -4306,7 +4572,7 @@ class NotificationService {
         body,
         type: 'chat_request_accepted',
         actionUrl: '/#/chat',
-        tag: roomId ? `chat-acc-${roomId}` : `chat-acc-${accepterId}-${recipientId}`,
+        tag: pushTag,
       });
     } catch (e) {
       console.warn('[NotificationService] Failed to dispatch chat request accepted notification:', e);
@@ -4414,9 +4680,11 @@ class NotificationService {
     roomId: string;
     roomName?: string;
     isGroup?: boolean;
+    tag?: string;
+    actionUrl?: string;
   }) {
     try {
-      const { recipientIds, senderId, senderName, text, roomId, roomName, isGroup } = params;
+      const { recipientIds, senderId, senderName, text, roomId, roomName, isGroup, tag, actionUrl } = params;
       if (!Array.isArray(recipientIds) || recipientIds.length === 0) return;
       const targets = Array.from(new Set(recipientIds.filter((id) => id && id !== senderId)));
       if (targets.length === 0) return;
@@ -4428,8 +4696,8 @@ class NotificationService {
         title,
         body,
         type: 'chat_message',
-        actionUrl: '/#/chat',
-        tag: `chat-msg-${roomId}-${Date.now()}`,
+        actionUrl: actionUrl || `/#/chat?room=${encodeURIComponent(roomId)}`,
+        tag: tag || `chat-msg-${roomId}-${Date.now()}`,
       });
     } catch {}
   }
@@ -4449,6 +4717,7 @@ class NotificationService {
     const title = '❤️ New like on your reflection';
     const body = `${cleanName} liked your reflection "${preview}..."`;
     const actionUrl = `/feed?post=${encodeURIComponent(postId)}#post-${postId}`;
+    const pushTag = `post-like-${postId}-${likerId}`;
 
     try {
       await addDoc(collection(db, 'notifications'), {
@@ -4459,6 +4728,7 @@ class NotificationService {
         title,
         body,
         postId,
+        pushTag,
         text: `liked your reflection "${preview}..."`,
         createdAt: serverTimestamp(),
         read: false,
@@ -4471,7 +4741,7 @@ class NotificationService {
         type: 'post_like',
         actionUrl: `/#/feed?post=${encodeURIComponent(postId)}`,
         postId,
-        tag: `post-like-${postId}-${likerId}`,
+        tag: pushTag,
       });
     } catch (e) {
       console.warn('[NotificationService] Failed to dispatch post like notification:', e);
@@ -4501,6 +4771,7 @@ class NotificationService {
       : `💬 New comment on your reflection`;
     const body = `${commenterName || 'A community member'} commented: "${cleanSnippet}"`;
     const actionUrl = `/feed?post=${encodeURIComponent(postId)}&expand=true#post-${postId}`;
+    const pushTag = `${notifType}-${postId}-${commenterId}-${Date.now()}`;
 
     try {
       await addDoc(collection(db, 'notifications'), {
@@ -4511,6 +4782,7 @@ class NotificationService {
         title,
         body,
         postId,
+        pushTag,
         parentCommentId: parentCommentId || null,
         text: commentText,
         createdAt: serverTimestamp(),
@@ -4523,7 +4795,7 @@ class NotificationService {
         type: notifType,
         actionUrl: `/#/feed?post=${encodeURIComponent(postId)}&expand=true`,
         postId,
-        tag: `${notifType}-${postId}-${commenterId}-${Date.now()}`,
+        tag: pushTag,
       });
       console.log(`[NotificationService] Exclusive comment notification sent to post creator ${postCreatorId}`);
     } catch (e) {
@@ -4572,6 +4844,7 @@ class NotificationService {
       const followerIds = Array.from(followerIdSet);
       if (followerIds.length === 0) return;
 
+      const pushTag = `feed-post-${postId}`;
       const notifyPromises = followerIds.map((followerId) =>
         addDoc(collection(db, 'notifications'), {
           type: 'feed_new_post',
@@ -4581,6 +4854,7 @@ class NotificationService {
           title,
           body,
           postId,
+          pushTag,
           category: category || 'General',
           createdAt: serverTimestamp(),
           read: false,
@@ -4595,7 +4869,7 @@ class NotificationService {
         type: 'feed_new_post',
         actionUrl: `/#/feed?post=${encodeURIComponent(postId)}`,
         postId,
-        tag: `feed-post-${postId}`,
+        tag: pushTag,
       });
       console.log(`[NotificationService] Notified ${followerIds.length} followers of new post ${postId}`);
     } catch (e) {
@@ -4664,6 +4938,7 @@ class NotificationService {
         : `${cleanAuthor} just posted a new 24h spiritual story on NoorTalk.`;
       const actionUrl = '/feed';
 
+      const pushTag = `feed-story-${storyId}`;
       await Promise.allSettled(
         followerIds.map((recipientId) =>
           addDoc(collection(db, 'notifications'), {
@@ -4673,6 +4948,7 @@ class NotificationService {
             senderName: cleanAuthor,
             title,
             body,
+            pushTag,
             createdAt: serverTimestamp(),
             read: false,
             actionUrl,
@@ -4685,7 +4961,7 @@ class NotificationService {
         body,
         type: 'feed_new_story',
         actionUrl: '/#/feed',
-        tag: `feed-story-${storyId}`,
+        tag: pushTag,
       });
     } catch (e) {
       console.warn('[NotificationService] Failed to notify followers of new story:', e);
@@ -4710,6 +4986,7 @@ class NotificationService {
       ? `${cleanName} appreciated your story: "${shortSnippet}"`
       : `${cleanName} liked your spiritual story on NoorTalk.`;
     const actionUrl = '/feed';
+    const pushTag = `story-like-${storyId}-${likerId}`;
 
     try {
       await addDoc(collection(db, 'notifications'), {
@@ -4719,6 +4996,7 @@ class NotificationService {
         senderName: cleanName,
         title,
         body,
+        pushTag,
         createdAt: serverTimestamp(),
         read: false,
         actionUrl,
@@ -4729,7 +5007,7 @@ class NotificationService {
         body,
         type: 'story_like',
         actionUrl: '/#/feed',
-        tag: `story-like-${storyId}-${likerId}`,
+        tag: pushTag,
       });
     } catch (e) {
       console.warn('[NotificationService] Failed to dispatch story like notification:', e);
@@ -4752,6 +5030,7 @@ class NotificationService {
     const title = `💬 ${cleanName} replied to your Story`;
     const body = snippet ? `"${snippet}"` : `${cleanName} left a reply on your NoorTalk story.`;
     const actionUrl = '/feed';
+    const pushTag = `story-comment-${storyId}-${Date.now()}`;
 
     try {
       await addDoc(collection(db, 'notifications'), {
@@ -4761,6 +5040,7 @@ class NotificationService {
         senderName: cleanName,
         title,
         body,
+        pushTag,
         createdAt: serverTimestamp(),
         read: false,
         actionUrl,
@@ -4771,7 +5051,7 @@ class NotificationService {
         body,
         type: 'story_comment',
         actionUrl: '/#/feed',
-        tag: `story-comment-${storyId}-${Date.now()}`,
+        tag: pushTag,
       });
     } catch (e) {
       console.warn('[NotificationService] Failed to dispatch story comment notification:', e);
@@ -4793,6 +5073,7 @@ class NotificationService {
     const title = `🛍️ New Halal Suq Inquiry from ${cleanBuyer}`;
     const body = `${cleanBuyer} started a chat about "${cleanTitle}". Tap to reply now.`;
     const actionUrl = '/chat';
+    const pushTag = `market-inquiry-${listingId || 'item'}-${buyerId}`;
 
     try {
       await addDoc(collection(db, 'notifications'), {
@@ -4802,6 +5083,7 @@ class NotificationService {
         senderName: cleanBuyer,
         title,
         body,
+        pushTag,
         createdAt: serverTimestamp(),
         read: false,
         actionUrl,
@@ -4812,7 +5094,7 @@ class NotificationService {
         body,
         type: 'market_inquiry',
         actionUrl: '/#/chat',
-        tag: `market-inquiry-${listingId || 'item'}-${buyerId}`,
+        tag: pushTag,
       });
     } catch (e) {
       console.warn('[NotificationService] Failed to dispatch market inquiry notification:', e);

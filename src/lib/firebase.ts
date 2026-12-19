@@ -1,10 +1,13 @@
 import { initializeApp, getApps, getApp } from 'firebase/app';
 import {
   getAuth,
+  initializeAuth,
   indexedDBLocalPersistence,
   browserLocalPersistence,
+  browserPopupRedirectResolver,
   setPersistence,
   GoogleAuthProvider,
+  type Auth,
 } from 'firebase/auth';
 import { getFirestore, doc, getDocFromServer } from 'firebase/firestore';
 import firebaseConfig from '../../firebase-applet-config.json';
@@ -13,7 +16,22 @@ export const FIREBASE_CONFIG = firebaseConfig;
 
 export const firebaseApp = getApps().length > 0 ? getApp() : initializeApp(firebaseConfig);
 export const firebaseDb = getFirestore(firebaseApp, firebaseConfig.firestoreDatabaseId);
-export const firebaseAuth = getAuth(firebaseApp);
+
+function createPersistentAuth(): Auth {
+  if (typeof window === 'undefined') {
+    return getAuth(firebaseApp);
+  }
+  try {
+    return initializeAuth(firebaseApp, {
+      persistence: [indexedDBLocalPersistence, browserLocalPersistence],
+      popupRedirectResolver: browserPopupRedirectResolver,
+    });
+  } catch {
+    return getAuth(firebaseApp);
+  }
+}
+
+export const firebaseAuth: Auth = createPersistentAuth();
 
 export async function ensurePersistentAuthSession(): Promise<void> {
   if (typeof window === 'undefined') return;
@@ -24,6 +42,10 @@ export async function ensurePersistentAuthSession(): Promise<void> {
       await setPersistence(firebaseAuth, browserLocalPersistence);
     } catch {}
   }
+}
+
+if (typeof window !== 'undefined') {
+  void ensurePersistentAuthSession();
 }
 
 export const googleAuthProvider = new GoogleAuthProvider();

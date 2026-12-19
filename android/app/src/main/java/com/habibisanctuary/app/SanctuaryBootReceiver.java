@@ -5,8 +5,12 @@ import android.content.BroadcastReceiver;
 import android.content.Context;
 import android.content.Intent;
 import android.os.Build;
+import android.os.UserManager;
+import android.util.Log;
 
 public class SanctuaryBootReceiver extends BroadcastReceiver {
+    private static final String TAG = "SanctuaryBoot";
+
     @Override
     public void onReceive(Context context, Intent intent) {
         if (context == null || intent == null) return;
@@ -25,20 +29,31 @@ public class SanctuaryBootReceiver extends BroadcastReceiver {
             "com.htc.intent.action.QUICKBOOT_POWERON".equals(action) ||
             isExactAlarmStateChanged
         ) {
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.N) {
+                UserManager um = (UserManager) context.getSystemService(Context.USER_SERVICE);
+                if (um != null && !um.isUserUnlocked()) {
+                    Log.i(TAG, "Device still locked during " + action + "; waiting for BOOT_COMPLETED after unlock");
+                    return;
+                }
+            }
+            Log.i(TAG, "Rescheduling native alarms & push sync after " + action);
             try {
                 SanctuaryAlarmReceiver.ensureAllChannels(context);
                 SanctuaryAlarmReceiver.rescheduleSavedAlarms(context);
-            } catch (IllegalStateException ignored) {
-                // Device is still in direct-boot locked state; BOOT_COMPLETED will reschedule right after unlock.
-            } catch (Exception ignored) {}
+                SanctuaryAlarmReceiver.ensureInactivityChainIfMissing(context);
+            } catch (Exception e) {
+                Log.w(TAG, "Failed rescheduling saved alarms on " + action, e);
+            }
             try {
                 SanctuaryPushSyncReceiver.scheduleNext(context, 8_000L);
-            } catch (IllegalStateException ignored) {
-                // Wait until device is unlocked on direct boot.
-            } catch (Exception ignored) {}
+            } catch (Exception e) {
+                Log.w(TAG, "Failed scheduling push sync on " + action, e);
+            }
             try {
                 SanctuaryLivePushService.startIfConfigured(context);
-            } catch (Exception ignored) {}
+            } catch (Exception e) {
+                Log.w(TAG, "Failed starting live push service on " + action, e);
+            }
         }
     }
 }

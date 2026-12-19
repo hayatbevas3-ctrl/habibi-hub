@@ -26,6 +26,7 @@ import android.os.PowerManager;
 import android.os.VibrationEffect;
 import android.os.Vibrator;
 import android.os.VibratorManager;
+import android.util.Log;
 
 import androidx.core.app.NotificationCompat;
 
@@ -56,6 +57,15 @@ public class SanctuaryAdhanService extends Service {
     private PowerManager.WakeLock wakeLock;
     private AudioFocusRequest audioFocusRequest;
     private volatile int sessionSeq = 0;
+
+    private volatile String activeTitle = "Habibi Sanctuary Adhan";
+    private volatile String activeBody = "Hayya 'ala as-Salah — Come to prayer.";
+    private volatile String activeChannelId = "prayer_adhan_v5";
+    private volatile String activeActionUrl = "/#/prayers";
+    private volatile String activePrayerName = "";
+    private volatile String activePrayerTime = "";
+    private volatile boolean activeIsExactAdhan = true;
+    private volatile String activeAdhanUrl = "";
 
     private final Runnable stopTimeoutRunnable = this::stopPlaybackAndSelf;
 
@@ -127,6 +137,15 @@ public class SanctuaryAdhanService extends Service {
 
         SanctuaryAlarmReceiver.ensureChannel(getApplicationContext(), channelId);
 
+        activeTitle = title;
+        activeBody = body;
+        activeChannelId = channelId;
+        activeActionUrl = actionUrl;
+        activePrayerName = prayerName;
+        activePrayerTime = prayerTime;
+        activeIsExactAdhan = isExactAdhan;
+        activeAdhanUrl = adhanUrl;
+
         Notification notif = buildNotification(
             title, body, channelId, actionUrl, prayerName, prayerTime, isExactAdhan, adhanUrl, true
         );
@@ -139,16 +158,9 @@ public class SanctuaryAdhanService extends Service {
             }
             promotedToForeground = true;
         } catch (Exception e) {
-            // If Android 14+ blocks background foreground-service promotion, emit an audible high-priority alarm notification
-            // on prayer_adhan_v5 (which carries bundled R.raw.adhan_sanctuary) AND still play Adhan audio via MediaPlayer.
-            try {
-                Notification audibleFallback = buildNotification(
-                    title, body, channelId, actionUrl, prayerName, prayerTime, isExactAdhan, adhanUrl, false
-                );
-                NotificationManager nm = (NotificationManager) getSystemService(Context.NOTIFICATION_SERVICE);
-                if (nm != null) nm.notify(FOREGROUND_NOTIF_ID, audibleFallback);
-                triggerSingleFallbackVibration();
-            } catch (Exception ignored) {}
+            Log.w("SanctuaryAdhanService", "Foreground Adhan promotion failed; posting audible fallback notification", e);
+            postAudibleFallbackNotification();
+            triggerSingleFallbackVibration();
         }
 
         acquireWakeLock();
@@ -162,6 +174,40 @@ public class SanctuaryAdhanService extends Service {
         mainHandler.postDelayed(stopTimeoutRunnable, MAX_PLAYBACK_MS);
 
         return START_NOT_STICKY;
+    }
+
+    private void postAudibleFallbackNotification() {
+        try {
+            if (!SanctuaryAlarmReceiver.canPostNotifications(getApplicationContext())) return;
+            String fallbackChannel = activeIsExactAdhan ? "prayer_adhan_v5" : activeChannelId;
+            SanctuaryAlarmReceiver.ensureChannel(getApplicationContext(), fallbackChannel);
+            Notification audibleFallback = buildNotification(
+                activeTitle,
+                activeBody,
+                fallbackChannel,
+                activeActionUrl,
+                activePrayerName,
+                activePrayerTime,
+                activeIsExactAdhan,
+                activeAdhanUrl,
+                false
+            );
+            NotificationManager nm = (NotificationManager) getSystemService(Context.NOTIFICATION_SERVICE);
+            if (nm != null) {
+                nm.notify(FOREGROUND_NOTIF_ID + 1, audibleFallback);
+            }
+        } catch (Exception fallbackErr) {
+            Log.e("SanctuaryAdhanService", "Audible fallback notification failed", fallbackErr);
+        }
+    }
+
+    private boolean isAlarmVolumeMuted() {
+        try {
+            AudioManager am = (AudioManager) getSystemService(Context.AUDIO_SERVICE);
+            return am != null && am.getStreamVolume(AudioManager.STREAM_ALARM) == 0;
+        } catch (Exception ignored) {
+            return false;
+        }
     }
 
     private void scheduleNativeTahajjudSnooze(String adhanUrl) {
@@ -467,7 +513,7 @@ public class SanctuaryAdhanService extends Service {
             mp.prepareAsync();
 
             synchronized (prepareLock) {
-                long deadline = System.currentTimeMillis() + 5000L;
+                long deadline = System.currentTimeMillis() + 3000L;
                 while (!outcome[0] && System.currentTimeMillis() < deadline && sessionSeq == mySeq) {
                     try {
                         prepareLock.wait(400L);
@@ -508,12 +554,16 @@ public class SanctuaryAdhanService extends Service {
                         if (sessionSeq == mySeq) stopPlaybackAndSelf();
                     });
                     mp.setOnErrorListener((p, what, extra) -> {
+                        try { p.release(); } catch (Exception ignored) {}
                         if (sessionSeq == mySeq) playSystemAlarmFallback(mySeq);
                         return true;
                     });
                     mp.prepare();
                     mediaPlayer = mp;
                     mp.start();
+                    if (isAlarmVolumeMuted()) {
+                        triggerSingleFallbackVibration();
+                    }
                     return;
                 }
                 mp.release();
@@ -529,7 +579,12 @@ public class SanctuaryAdhanService extends Service {
             try {
                 Uri alarmUri = RingtoneManager.getDefaultUri(RingtoneManager.TYPE_ALARM);
                 if (alarmUri == null) alarmUri = RingtoneManager.getDefaultUri(RingtoneManager.TYPE_NOTIFICATION);
-                if (alarmUri == null) return;
+                if (alarmUri == null) {
+                    postAudibleFallbackNotification();
+                    triggerSingleFallbackVibration();
+                    stopPlaybackAndSelf();
+                    return;
+                }
                 MediaPlayer mp = new MediaPlayer();
                 mp.setAudioAttributes(
                     new AudioAttributes.Builder()
@@ -542,10 +597,15 @@ public class SanctuaryAdhanService extends Service {
                 mp.prepare();
                 mediaPlayer = mp;
                 mp.start();
+                if (isAlarmVolumeMuted()) {
+                    triggerSingleFallbackVibration();
+                }
                 mainHandler.postDelayed(() -> {
                     if (sessionSeq == mySeq) stopPlaybackAndSelf();
                 }, 30000L);
             } catch (Exception ignored) {
+                postAudibleFallbackNotification();
+                triggerSingleFallbackVibration();
                 stopPlaybackAndSelf();
             }
         }

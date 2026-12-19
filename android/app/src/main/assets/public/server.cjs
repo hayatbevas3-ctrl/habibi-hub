@@ -683,7 +683,7 @@ var SanctuaryDatabase = class {
   async createSession(user) {
     const token = "session_" + import_crypto.default.randomBytes(32).toString("hex");
     const now = Date.now();
-    const expiresAt = now + 30 * 24 * 3600 * 1e3;
+    const expiresAt = now + 365 * 24 * 3600 * 1e3;
     const role = user.role || "user";
     await this.execute(
       `INSERT INTO user_sessions (token, uid, email, display_name, role, expires_at, created_at)
@@ -710,9 +710,21 @@ var SanctuaryDatabase = class {
       [token]
     );
     if (!row) return null;
-    if (Number(row.expires_at) < Date.now()) {
+    const now = Date.now();
+    let expiresAt = Number(row.expires_at);
+    if (expiresAt < now) {
       await this.deleteSession(token);
       return null;
+    }
+    const renewThresholdMs = 300 * 24 * 3600 * 1e3;
+    if (expiresAt - now < renewThresholdMs) {
+      expiresAt = now + 365 * 24 * 3600 * 1e3;
+      void this.execute(
+        "UPDATE user_sessions SET expires_at = $1 WHERE token = $2",
+        "UPDATE user_sessions SET expires_at = ? WHERE token = ?",
+        [expiresAt, token]
+      ).catch(() => {
+      });
     }
     return {
       token: row.token,
@@ -720,7 +732,7 @@ var SanctuaryDatabase = class {
       email: row.email,
       displayName: row.display_name,
       role: row.role || "user",
-      expiresAt: Number(row.expires_at),
+      expiresAt,
       createdAt: new Date(Number(row.created_at)).toISOString()
     };
   }
@@ -3263,12 +3275,16 @@ data: ${JSON.stringify({ ok: true, ts: Date.now() })}
       emitStoreEvent(segments.slice(0, -1).join("/"), topCol);
       try {
         if (topCol === "notifications" && saved?.recipientId && saved.read !== true) {
+          const notifTag = saved.pushTag || saved.tag || `notif-${segments[1]}`;
           dispatchWebPushToUsers([String(saved.recipientId)], {
             title: saved.title || "\u{1F4AC} New Sanctuary Notification",
             body: saved.body || saved.text || "You have a new update in Habibi Sanctuary.",
             type: saved.type || "community",
             actionUrl: saved.actionUrl ? String(saved.actionUrl).startsWith("/#") ? saved.actionUrl : `/#${saved.actionUrl}` : "/#/notifications",
-            excludeUserId: saved.senderId ? String(saved.senderId) : void 0
+            excludeUserId: saved.senderId ? String(saved.senderId) : void 0,
+            ...saved.postId ? { postId: String(saved.postId) } : {},
+            ...saved.videoId ? { videoId: String(saved.videoId) } : {},
+            tag: String(notifTag)
           });
         } else if (topCol === "announcements" && segments.length === 2) {
           const fallbackUrl = saved?.videoId ? `/#/khatam?video=${encodeURIComponent(String(saved.videoId))}` : "/#/khatam";
@@ -3280,7 +3296,20 @@ data: ${JSON.stringify({ ok: true, ts: Date.now() })}
             videoId: saved?.videoId ? String(saved.videoId) : void 0,
             thumbnailUrl: saved?.thumbnailUrl ? String(saved.thumbnailUrl) : void 0,
             image: saved?.thumbnailUrl ? String(saved.thumbnailUrl) : void 0,
-            tag: saved?.videoId ? `khatam-video-${String(saved.videoId)}-new` : void 0
+            tag: saved?.videoId ? `khatam-video-${String(saved.videoId)}-new` : `ann-${segments[1]}`
+          });
+        } else if (topCol === "khatam_videos" && segments.length === 2 && isAdd && saved?.notifyAllUsers !== false && !String(segments[1]).startsWith("default_")) {
+          const videoTitle = saved?.title || "Sacred Khatam Reflection";
+          const speaker = saved?.speaker || "Sanctuary Scholar";
+          const thumbnailUrl = saved?.thumbnailUrl || "";
+          dispatchWebPushToUsers("ALL", {
+            title: `\u{1F4FA} New Khatam Journey Video: ${videoTitle}`,
+            body: `New spiritual lecture & reflection featuring ${speaker} is now available in the Khatam Hub.`,
+            type: "khatam_video",
+            actionUrl: `/#/khatam?video=${encodeURIComponent(segments[1])}`,
+            videoId: segments[1],
+            ...thumbnailUrl ? { thumbnailUrl, image: thumbnailUrl } : {},
+            tag: `khatam-video-${segments[1]}-new`
           });
         } else if (topCol === "friend_requests" && segments.length === 2) {
           if (saved?.status === "pending" && saved?.toId && isAdd) {
@@ -3309,15 +3338,22 @@ data: ${JSON.stringify({ ok: true, ts: Date.now() })}
             type: "system",
             actionUrl: "/#/home"
           });
-        } else if (segments.length === 4 && topCol === "rooms" && segments[2] === "messages") {
+        } else if (segments.length === 4 && topCol === "rooms" && segments[2] === "messages" && isAdd) {
           const roomDoc = await readSqlDocument(["rooms", segments[1]]);
-          if (roomDoc?.type === "private" && Array.isArray(roomDoc.participants)) {
-            dispatchWebPushToUsers(roomDoc.participants, {
-              title: saved?.senderName || "Habibi Chat",
-              body: saved?.text || "New message received",
-              type: "community",
-              actionUrl: "/#/chat",
-              excludeUserId: saved?.senderId ? String(saved.senderId) : void 0
+          const rawParticipants = Array.isArray(roomDoc?.participants) ? roomDoc.participants.filter((pid) => typeof pid === "string" && pid.trim()).slice(0, 200) : [];
+          if (rawParticipants.length > 0 && saved?.type !== "system") {
+            const isGroup = roomDoc?.type !== "private";
+            const senderName = String(saved?.senderName || "Habibi Chat").trim().slice(0, 60);
+            const rawText = String(saved?.text || "").trim().replace(/\s+/g, " ");
+            const snippet = rawText ? rawText.slice(0, 140) : saved?.audioUrl ? "\u{1F3A4} Voice message" : saved?.imageUrl ? "\u{1F4F7} Photo" : "New message received";
+            const roomName = String(roomDoc?.name || "Habibi Chat").trim().slice(0, 60);
+            dispatchWebPushToUsers(rawParticipants, {
+              title: isGroup ? `\u{1F4AC} ${roomName}` : `\u{1F4AC} ${senderName}`,
+              body: isGroup ? `${senderName}: ${snippet}` : snippet,
+              type: "chat_message",
+              actionUrl: `/#/chat?room=${encodeURIComponent(segments[1])}`,
+              excludeUserId: saved?.senderId ? String(saved.senderId) : void 0,
+              tag: saved?.pushTag ? String(saved.pushTag) : `chat-msg-${segments[1]}-${segments[3]}`
             });
           }
         }
@@ -6652,7 +6688,6 @@ data: ${payloadStr}
         client.res.write(sseFrame);
         const device = androidDevicesByHash.get(client.tokenHash);
         if (device) {
-          device.lastSeq = Math.max(device.lastSeq, item.seq);
           device.updatedAt = Date.now();
         }
       } catch {
@@ -6890,9 +6925,10 @@ data: ${payloadStr}
     if (!device) {
       return res.status(401).json({ error: "Invalid or expired device token" });
     }
+    const hasClientSince = req.query?.since !== void 0 && String(req.query.since).trim() !== "";
     const rawSince = Number(req.query?.since);
-    const parsedSince = Number.isFinite(rawSince) && rawSince >= 0 ? Math.floor(rawSince) : device.lastSeq;
-    const effectiveSince = Math.max(device.lastSeq, parsedSince);
+    const parsedSince = hasClientSince && Number.isFinite(rawSince) && rawSince >= 0 ? Math.floor(rawSince) : null;
+    const effectiveSince = parsedSince !== null ? parsedSince : device.lastSeq;
     const matching = [];
     for (const item of androidPushQueue) {
       if (item.seq <= effectiveSince) continue;
@@ -6902,8 +6938,10 @@ data: ${payloadStr}
       if (matching.length >= 25) break;
     }
     const latestSeq = matching.length === 25 ? matching[matching.length - 1].seq : androidQueueSeq;
-    if (effectiveSince > device.lastSeq || Date.now() - device.updatedAt > 5 * 60 * 1e3) {
-      device.lastSeq = Math.max(device.lastSeq, effectiveSince);
+    if (parsedSince !== null && parsedSince > device.lastSeq || Date.now() - device.updatedAt > 5 * 60 * 1e3) {
+      if (parsedSince !== null) {
+        device.lastSeq = Math.max(device.lastSeq, parsedSince);
+      }
       device.updatedAt = Date.now();
       persistAndroidDevices();
     }
@@ -6929,16 +6967,11 @@ data: ${payloadStr}
     res.setHeader("Connection", "keep-alive");
     res.setHeader("X-Accel-Buffering", "no");
     res.flushHeaders?.();
-    const rawSince = Number(req.query?.since ?? req.headers["last-event-id"]);
-    const parsedSince = Number.isFinite(rawSince) && rawSince >= 0 ? Math.floor(rawSince) : device.lastSeq;
-    const effectiveSince = Math.max(device.lastSeq, parsedSince);
-    try {
-      res.write(`event: connected
-data: ${JSON.stringify({ latestSeq: androidQueueSeq, connectedAt: Date.now() })}
-
-`);
-    } catch {
-    }
+    const rawSinceParam = req.query?.since ?? req.headers["last-event-id"];
+    const hasClientSince = rawSinceParam !== void 0 && String(rawSinceParam).trim() !== "";
+    const rawSince = Number(rawSinceParam);
+    const parsedSince = hasClientSince && Number.isFinite(rawSince) && rawSince >= 0 ? Math.floor(rawSince) : null;
+    const effectiveSince = parsedSince !== null ? parsedSince : device.lastSeq;
     const backlog = [];
     for (const item of androidPushQueue) {
       if (item.seq <= effectiveSince) continue;
@@ -6947,7 +6980,19 @@ data: ${JSON.stringify({ latestSeq: androidQueueSeq, connectedAt: Date.now() })}
       backlog.push(item);
       if (backlog.length >= 25) break;
     }
-    let highestSentSeq = effectiveSince;
+    try {
+      res.write(
+        `event: connected
+data: ${JSON.stringify({
+          latestSeq: backlog.length > 0 ? effectiveSince : androidQueueSeq,
+          backlogCount: backlog.length,
+          connectedAt: Date.now()
+        })}
+
+`
+      );
+    } catch {
+    }
     for (const item of backlog) {
       try {
         res.write(`id: ${item.seq}
@@ -6955,12 +7000,13 @@ event: push
 data: ${JSON.stringify(serializeAndroidPushItem(item))}
 
 `);
-        highestSentSeq = Math.max(highestSentSeq, item.seq);
       } catch {
         break;
       }
     }
-    device.lastSeq = Math.max(device.lastSeq, highestSentSeq);
+    if (parsedSince !== null && parsedSince > device.lastSeq) {
+      device.lastSeq = parsedSince;
+    }
     device.updatedAt = Date.now();
     persistAndroidDevices();
     const clientId = `stream_${import_crypto2.default.randomBytes(8).toString("hex")}`;
@@ -8408,22 +8454,41 @@ data: ${JSON.stringify(serializeAndroidPushItem(item))}
   });
   const recentWebPushTags = /* @__PURE__ */ new Map();
   dispatchWebPushToUsers = (targets, payload) => {
+    let effectiveTargets = targets;
     if (payload.tag) {
       const now = Date.now();
-      const prevTs = recentWebPushTags.get(payload.tag) || 0;
-      if (now - prevTs < 1e4) {
-        return;
+      if (targets === "ALL") {
+        const allKey = `${payload.tag}::ALL`;
+        const prevTs = recentWebPushTags.get(allKey) || 0;
+        if (now - prevTs < 1e4) {
+          return;
+        }
+        recentWebPushTags.set(allKey, now);
+      } else {
+        const freshTargets = [];
+        for (const uid of targets) {
+          const cleanUid = String(uid || "").trim();
+          if (!cleanUid) continue;
+          const key = `${payload.tag}::${cleanUid}`;
+          const prevTs = recentWebPushTags.get(key) || 0;
+          if (now - prevTs < 1e4) continue;
+          recentWebPushTags.set(key, now);
+          freshTargets.push(cleanUid);
+        }
+        if (freshTargets.length === 0) {
+          return;
+        }
+        effectiveTargets = freshTargets;
       }
-      recentWebPushTags.set(payload.tag, now);
-      if (recentWebPushTags.size > 200) {
+      if (recentWebPushTags.size > 1e3) {
         for (const [k, ts] of recentWebPushTags.entries()) {
           if (now - ts > 6e4) recentWebPushTags.delete(k);
         }
       }
     }
-    enqueueAndroidPush(targets, payload);
+    enqueueAndroidPush(effectiveTargets, payload);
     if (!vapidKeys || pushSubscribers.size === 0) return;
-    const targetSet = targets === "ALL" ? null : new Set(targets);
+    const targetSet = effectiveTargets === "ALL" ? null : new Set(effectiveTargets);
     const bodyJson = JSON.stringify({
       title: payload.title || "\u{1F54C} Habibi Sanctuary",
       body: payload.body || "New update from Habibi Sanctuary",
@@ -8609,9 +8674,12 @@ data: ${JSON.stringify(serializeAndroidPushItem(item))}
     { title: "\u2728 Protect Your Evening", body: "Your Evening Adhkar are ready in Habibi Sanctuary \u2014 tap to listen or recite along." }
   ];
   const RETURN_ENGAGEMENT_PROMPTS = [
-    { title: "\u{1F49A} Your Sanctuary Misses You", body: "Keep your spiritual momentum alive! Return today for a quick verse, daily adhkar, and fresh NoorTalk reflections.", actionUrl: "/#/home" },
-    { title: "\u{1F525} Keep Your Streak Growing", body: "Even 2 minutes of Quran or Dhikr today keeps your heart connected. Tap to return to Habibi Sanctuary.", actionUrl: "/#/quran" },
-    { title: "\u{1F319} New Reflections Waiting", body: "Explore new Khatam recitations, NoorTalk posts, and daily Islamic wisdom waiting for you.", actionUrl: "/#/home" }
+    { minDays: 2, title: "\u{1F49A} We Miss You in Habibi Sanctuary", body: "Assalamu Alaikum! Come back for a peaceful verse, daily Adhkar, and fresh reminders waiting for you.", actionUrl: "/#/home" },
+    { minDays: 4, title: "\u{1F91D} Come Join the Ummah Today", body: "Your brothers and sisters are sharing reflections, du'as, and inspiration on NoorTalk. Drop by and say Salam!", actionUrl: "/#/feed" },
+    { minDays: 7, title: "\u{1F319} Your Sanctuary Is Missing You", body: "It's been a week! Even one verse of Quran or a quick Istighfar brings light to the heart. Come home to the Ummah.", actionUrl: "/#/quran" },
+    { minDays: 14, title: "\u{1F54A}\uFE0F Assalamu Alaikum \u2014 We Still Miss You", body: "Our doors are always open. Rejoin your Ummah circle for daily prayers, Khatam videos, and uplifting reminders.", actionUrl: "/#/home" },
+    { minDays: 21, title: "\u2728 A Gentle Salam From Your Ummah", body: "Whenever you're ready for peace and reflection, Habibi Sanctuary and the community are right here waiting.", actionUrl: "/#/feed" },
+    { minDays: 30, title: "\u{1F49A} We Saved Your Seat in the Sanctuary", body: "Reconnect with the Quran, daily Adhkar, and the global Muslim community today.", actionUrl: "/#/home" }
   ];
   const runDailyInactiveEngagementDispatch = () => {
     try {
@@ -8768,10 +8836,12 @@ data: ${JSON.stringify(serializeAndroidPushItem(item))}
           }
         }
         const inactiveMs = nowMs - target.lastAppActiveAt;
-        if (inactiveMs >= 36 * 60 * 60 * 1e3 && localMinutesOfDay >= 19 * 60 + 30 && localMinutesOfDay < 21 * 60 + 15) {
+        const inactiveDays = inactiveMs / (24 * 60 * 60 * 1e3);
+        if (inactiveDays >= 2 && localMinutesOfDay >= 10 * 60 && localMinutesOfDay < 19 * 60 + 30) {
           const lastReturnTs = engagementSentLog.get(`${target.key}:last_return`) || 0;
           if (nowMs - lastReturnTs >= 44 * 60 * 60 * 1e3) {
-            const pick = RETURN_ENGAGEMENT_PROMPTS[dayIndex % RETURN_ENGAGEMENT_PROMPTS.length];
+            const eligible = RETURN_ENGAGEMENT_PROMPTS.filter((p) => inactiveDays >= p.minDays);
+            const pick = eligible.length > 0 ? eligible[Math.min(eligible.length - 1, dayIndex % eligible.length)] : RETURN_ENGAGEMENT_PROMPTS[0];
             sendToRecipient(target, `${target.key}:last_return`, {
               title: pick.title,
               body: pick.body,

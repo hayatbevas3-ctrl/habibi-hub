@@ -767,7 +767,7 @@ class SanctuaryDatabase {
   async createSession(user: { uid: string; email: string; displayName: string; role?: string }): Promise<DbSessionRecord> {
     const token = 'session_' + crypto.randomBytes(32).toString('hex');
     const now = Date.now();
-    const expiresAt = now + 30 * 24 * 3600 * 1000;
+    const expiresAt = now + 365 * 24 * 3600 * 1000;
     const role = user.role || 'user';
 
     await this.execute(
@@ -797,9 +797,21 @@ class SanctuaryDatabase {
       [token]
     );
     if (!row) return null;
-    if (Number(row.expires_at) < Date.now()) {
+    const now = Date.now();
+    let expiresAt = Number(row.expires_at);
+    if (expiresAt < now) {
       await this.deleteSession(token);
       return null;
+    }
+    // Sliding renewal: keep active users signed in persistently (extend back to 365 days)
+    const renewThresholdMs = 300 * 24 * 3600 * 1000;
+    if (expiresAt - now < renewThresholdMs) {
+      expiresAt = now + 365 * 24 * 3600 * 1000;
+      void this.execute(
+        'UPDATE user_sessions SET expires_at = $1 WHERE token = $2',
+        'UPDATE user_sessions SET expires_at = ? WHERE token = ?',
+        [expiresAt, token]
+      ).catch(() => {});
     }
     return {
       token: row.token,
@@ -807,7 +819,7 @@ class SanctuaryDatabase {
       email: row.email,
       displayName: row.display_name,
       role: row.role || 'user',
-      expiresAt: Number(row.expires_at),
+      expiresAt,
       createdAt: new Date(Number(row.created_at)).toISOString(),
     };
   }

@@ -209,10 +209,19 @@ export default function QuranView({
   }, [location.state]);
 
   useEffect(() => {
-    offlineService.getAllDownloadedSurahs().then(metadata => {
-      const nums = new Set(Object.keys(metadata).map(k => Number(k.split('_')[0])));
-      setDownloadedSurahs(nums);
-    });
+    const loadDownloaded = () => {
+      offlineService.getAllDownloadedSurahs().then(metadata => {
+        const nums = new Set(
+          Object.entries(metadata)
+            .filter(([, meta]: any) => meta && (meta.isFullyCached || meta.hasAnyAudio || meta.ayahCount > 0))
+            .map(([k]) => Number(k.split('_')[0]))
+        );
+        setDownloadedSurahs(nums);
+      });
+    };
+    loadDownloaded();
+    window.addEventListener('sanctuary_surah_downloaded', loadDownloaded);
+    return () => window.removeEventListener('sanctuary_surah_downloaded', loadDownloaded);
   }, [selectedSurah, selectedJuz]);
 
   const handleReciterSelect = (id: number) => {

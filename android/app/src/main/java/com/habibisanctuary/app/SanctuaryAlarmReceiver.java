@@ -17,18 +17,23 @@ import android.net.Uri;
 import android.os.Build;
 import android.os.PowerManager;
 
+import android.util.Log;
+
 import androidx.core.app.NotificationCompat;
+import androidx.core.app.NotificationManagerCompat;
 import androidx.core.content.ContextCompat;
 
 import org.json.JSONArray;
 import org.json.JSONObject;
 
 import java.util.ArrayList;
+import java.util.Calendar;
 import java.util.Iterator;
 import java.util.List;
 
 public class SanctuaryAlarmReceiver extends BroadcastReceiver {
 
+    private static final String TAG = "SanctuaryAlarm";
     private static final String PREFS_NAME = "sanctuary_native_alarms";
     private static final String KEY_MAP = "alarms_map";
 
@@ -270,10 +275,18 @@ public class SanctuaryAlarmReceiver extends BroadcastReceiver {
     }
 
     public static synchronized boolean markAndCheckPrayerAdhanRecentlyFired(Context context, String prayerName) {
+        return markAndCheckPrayerAdhanRecentlyFired(context, prayerName, null);
+    }
+
+    public static synchronized boolean markAndCheckPrayerAdhanRecentlyFired(Context context, String prayerName, String prayerTime) {
         if (context == null || prayerName == null || prayerName.trim().isEmpty()) return false;
         try {
             SharedPreferences prefs = context.getApplicationContext().getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE);
-            String key = "adhan_fired_" + prayerName.trim().toLowerCase();
+            String cleanName = prayerName.trim().toLowerCase().replaceAll("[^a-z0-9]", "");
+            String cleanTime = (prayerTime != null && !prayerTime.trim().isEmpty())
+                ? "_" + prayerTime.trim().toLowerCase().replaceAll("[^a-z0-9]", "")
+                : "";
+            String key = "adhan_fired_" + cleanName + cleanTime;
             long now = System.currentTimeMillis();
             long last = prefs.getLong(key, 0L);
             if (last > 0L && (now - last) < 20L * 60L * 1000L) {
@@ -282,6 +295,109 @@ public class SanctuaryAlarmReceiver extends BroadcastReceiver {
             prefs.edit().putLong(key, now).apply();
         } catch (Exception ignored) {}
         return false;
+    }
+
+    private static boolean isExactPrayerAlarmSlot(String alarmKey, int requestCode) {
+        if (alarmKey == null || alarmKey.isEmpty() || isTestOrImmediateKey(alarmKey)) {
+            return false;
+        }
+        if (alarmKey.startsWith("prayer-auto-")) {
+            return true;
+        }
+        return alarmKey.startsWith("prayer-") && requestCode >= 2000 && requestCode < 2500;
+    }
+
+    private static void rollForwardPrayerAlarmIfLow(
+        Context context,
+        String firedKey,
+        int requestCode,
+        String title,
+        String body,
+        String channelId,
+        String actionUrl,
+        String prayerName,
+        String prayerTime,
+        boolean isExactAdhan,
+        String adhanUrl
+    ) {
+        if (context == null || !isExactPrayerAlarmSlot(firedKey, requestCode)) return;
+        try {
+            Context appCtx = context.getApplicationContext();
+            SharedPreferences prefs = appCtx.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE);
+            JSONObject map = loadMap(prefs);
+            long now = System.currentTimeMillis();
+            int futureExactCount = 0;
+            Iterator<String> keys = map.keys();
+            while (keys.hasNext()) {
+                String k = keys.next();
+                if (k.equals(firedKey)) continue;
+                JSONObject existing = map.optJSONObject(k);
+                if (existing == null) continue;
+                long t = existing.optLong("triggerAtMs", 0L);
+                int rc = existing.optInt("requestCode", 0);
+                if (t > now + 60_000L && isExactPrayerAlarmSlot(k, rc)) {
+                    futureExactCount++;
+                }
+            }
+            if (futureExactCount >= 10) {
+                return;
+            }
+
+            long nextTriggerMs = now + (24L * 60L * 60L * 1000L);
+            if (prayerTime != null && prayerTime.matches(".*\\d{1,2}:\\d{2}.*")) {
+                try {
+                    String digits = prayerTime.replaceAll("[^0-9:]", "");
+                    String[] parts = digits.split(":");
+                    if (parts.length >= 2) {
+                        int h = Integer.parseInt(parts[0]);
+                        int m = Integer.parseInt(parts[1]);
+                        if (h >= 0 && h <= 23 && m >= 0 && m <= 59) {
+                            Calendar cal = Calendar.getInstance();
+                            cal.setTimeInMillis(now);
+                            cal.add(Calendar.DAY_OF_YEAR, 1);
+                            cal.set(Calendar.HOUR_OF_DAY, h);
+                            cal.set(Calendar.MINUTE, m);
+                            cal.set(Calendar.SECOND, 0);
+                            cal.set(Calendar.MILLISECOND, 0);
+                            if (cal.getTimeInMillis() > now + 60_000L) {
+                                nextTriggerMs = cal.getTimeInMillis();
+                            }
+                        }
+                    }
+                } catch (Exception ignored) {}
+            }
+
+            String safeName = (prayerName != null && !prayerName.trim().isEmpty())
+                ? prayerName.trim().toLowerCase().replaceAll("[^a-z0-9]", "")
+                : String.valueOf(requestCode);
+            long dayBucket = nextTriggerMs / (24L * 60L * 60L * 1000L);
+            String autoKey = "prayer-auto-" + safeName + "-" + dayBucket;
+            if (map.has(autoKey)) {
+                return;
+            }
+            int autoReqCode = 70000 + Math.abs(autoKey.hashCode() % 9000);
+
+            JSONObject clone = new JSONObject();
+            clone.put("key", autoKey);
+            clone.put("requestCode", autoReqCode);
+            clone.put("triggerAtMs", nextTriggerMs);
+            clone.put("title", title);
+            clone.put("body", body);
+            clone.put("channelId", channelId);
+            clone.put("actionUrl", actionUrl != null ? actionUrl : "/#/prayers");
+            clone.put("prayerName", prayerName != null ? prayerName : "");
+            clone.put("prayerTime", prayerTime != null ? prayerTime : "");
+            clone.put("isExactPrayerAdhan", isExactAdhan);
+            clone.put("adhanUrl", adhanUrl != null ? adhanUrl : "");
+            clone.put("skipGap", true);
+
+            JSONArray arr = new JSONArray();
+            arr.put(clone);
+            scheduleAlarmList(appCtx, arr);
+            Log.i(TAG, "Auto-rolled exact prayer alarm key=" + autoKey + " prayer=" + prayerName + " remaining=" + futureExactCount);
+        } catch (Exception e) {
+            Log.w(TAG, "Failed rolling forward prayer alarm key=" + firedKey, e);
+        }
     }
 
     public static void ensureAllChannels(Context context) {
@@ -346,14 +462,27 @@ public class SanctuaryAlarmReceiver extends BroadcastReceiver {
                 body = "";
             }
 
+            if (!canPostNotifications(context)) {
+                Log.w(TAG, "Cannot display alarm '" + alarmKey + "' because POST_NOTIFICATIONS or OS notifications are disabled.");
+                if (alarmKey != null && !alarmKey.isEmpty()) {
+                    removeAlarmFromPrefs(context, alarmKey);
+                }
+                return;
+            }
+
             ensureChannel(context, channelId);
 
+            boolean isTestAlarm = isTestOrImmediateKey(alarmKey);
             if (isExactAdhan || "tahajjud_v4".equals(channelId)) {
-                if (isExactAdhan && prayerName != null && !prayerName.trim().isEmpty()) {
-                    if (markAndCheckPrayerAdhanRecentlyFired(context, prayerName)) {
+                if (isExactAdhan && !isTestAlarm && prayerName != null && !prayerName.trim().isEmpty()) {
+                    if (markAndCheckPrayerAdhanRecentlyFired(context, prayerName, prayerTime)) {
+                        Log.i(TAG, "Skipping duplicate Adhan within 20m for prayer=" + prayerName + " time=" + prayerTime);
                         if (alarmKey != null && !alarmKey.isEmpty()) {
                             removeAlarmFromPrefs(context, alarmKey);
                         }
+                        rollForwardPrayerAlarmIfLow(
+                            context, alarmKey, requestCode, title, body, channelId, actionUrl, prayerName, prayerTime, isExactAdhan, adhanUrl
+                        );
                         return;
                     }
                 }
@@ -369,13 +498,17 @@ public class SanctuaryAlarmReceiver extends BroadcastReceiver {
                     serviceIntent.putExtra(EXTRA_IS_EXACT_ADHAN, isExactAdhan);
                     serviceIntent.putExtra(EXTRA_ADHAN_URL, adhanUrl);
                     ContextCompat.startForegroundService(context, serviceIntent);
+                    Log.i(TAG, "Started SanctuaryAdhanService key=" + alarmKey + " prayer=" + prayerName);
                     SanctuaryPushSyncReceiver.recordAlertShownNow(context);
                     if (alarmKey != null && !alarmKey.isEmpty()) {
                         removeAlarmFromPrefs(context, alarmKey);
                     }
+                    rollForwardPrayerAlarmIfLow(
+                        context, alarmKey, requestCode, title, body, channelId, actionUrl, prayerName, prayerTime, isExactAdhan, adhanUrl
+                    );
                     return;
                 } catch (Exception fgErr) {
-                    android.util.Log.w("SanctuaryAlarmReceiver", "Foreground Adhan service unavailable in background; falling back to bundled Adhan notification.", fgErr);
+                    Log.w(TAG, "Foreground Adhan service unavailable in background; falling back to bundled Adhan notification.", fgErr);
                     if (isExactAdhan) {
                         channelId = "prayer_adhan_v5";
                         ensureChannel(context, channelId);
@@ -453,11 +586,12 @@ public class SanctuaryAlarmReceiver extends BroadcastReceiver {
 
             boolean isWhiteDaySuhoorAlarm = isWhiteDay && title.toLowerCase().contains("white day fast");
             boolean isPriorityMorningEvening = "adhkar_v4".equals(channelId);
-            if (isExactAdhan || isTahajjud || isWhiteDaySuhoorAlarm || isPriorityMorningEvening) {
+            boolean isExactPrayerSlot = isExactPrayerAlarmSlot(alarmKey, requestCode);
+            if (isExactAdhan || isExactPrayerSlot || isTahajjud || isWhiteDaySuhoorAlarm || isPriorityMorningEvening) {
                 builder.setFullScreenIntent(contentPendingIntent, true);
             }
 
-            if (soundUri != null) {
+            if (Build.VERSION.SDK_INT < Build.VERSION_CODES.O && soundUri != null) {
                 builder.setSound(soundUri);
             }
 
@@ -551,13 +685,20 @@ public class SanctuaryAlarmReceiver extends BroadcastReceiver {
             NotificationManager nm = (NotificationManager) context.getSystemService(Context.NOTIFICATION_SERVICE);
             if (nm != null) {
                 nm.notify(requestCode, builder.build());
+                Log.i(TAG, "Displayed alarm notification key=" + alarmKey + " channel=" + channelId + " req=" + requestCode);
                 SanctuaryPushSyncReceiver.recordAlertShownNow(context);
+            } else {
+                Log.e(TAG, "NotificationManager was null for alarm key=" + alarmKey);
             }
 
             if (alarmKey != null && !alarmKey.isEmpty()) {
                 removeAlarmFromPrefs(context, alarmKey);
             }
-        } catch (Exception ignored) {
+            rollForwardPrayerAlarmIfLow(
+                context, alarmKey, requestCode, title, body, channelId, actionUrl, prayerName, prayerTime, isExactAdhan, adhanUrl
+            );
+        } catch (Exception e) {
+            Log.e(TAG, "Failed handling alarm broadcast", e);
         } finally {
             try {
                 if (wakeLock != null && wakeLock.isHeld()) {
@@ -567,10 +708,88 @@ public class SanctuaryAlarmReceiver extends BroadcastReceiver {
         }
     }
 
-    private static final long MIN_ALARM_GAP_MS = 10L * 60L * 1000L; // 10 minutes between alarms
+    private static final long MIN_ALARM_GAP_MS = 5L * 60L * 1000L; // 5 minutes between non-exact reminders
 
-    public static void scheduleAlarmList(Context context, JSONArray alarmsArray) {
-        if (context == null || alarmsArray == null) return;
+    public static boolean canPostNotifications(Context context) {
+        if (context == null) return false;
+        Context appCtx = context.getApplicationContext();
+        if (Build.VERSION.SDK_INT >= 33) {
+            if (ContextCompat.checkSelfPermission(appCtx, "android.permission.POST_NOTIFICATIONS") != android.content.pm.PackageManager.PERMISSION_GRANTED) {
+                return false;
+            }
+        }
+        try {
+            return NotificationManagerCompat.from(appCtx).areNotificationsEnabled();
+        } catch (Exception e) {
+            Log.w(TAG, "areNotificationsEnabled check failed", e);
+            return true;
+        }
+    }
+
+    public static int getSavedAlarmsCount(Context context) {
+        if (context == null) return 0;
+        try {
+            SharedPreferences prefs = context.getApplicationContext().getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE);
+            JSONObject map = loadMap(prefs);
+            long now = System.currentTimeMillis();
+            int count = 0;
+            Iterator<String> keys = map.keys();
+            while (keys.hasNext()) {
+                JSONObject item = map.optJSONObject(keys.next());
+                if (item != null && item.optLong("triggerAtMs", 0L) > now) {
+                    count++;
+                }
+            }
+            return count;
+        } catch (Exception e) {
+            return 0;
+        }
+    }
+
+    public static JSONObject getChannelDiagnostics(Context context) {
+        JSONObject out = new JSONObject();
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.O || context == null) {
+            return out;
+        }
+        try {
+            NotificationManager nm = (NotificationManager) context.getApplicationContext().getSystemService(Context.NOTIFICATION_SERVICE);
+            if (nm == null) return out;
+            String[] ids = new String[]{
+                "prayer_adhan_v5", "prayer_v4", "tahajjud_v4", "adhkar_v4",
+                "whitedays_v4", "islamicdays_v4", "ramadan_v4", "khatam_v4",
+                "premium_v4", "noortalk_v4", "community_v4", "market_v4", "system_v4"
+            };
+            for (String id : ids) {
+                NotificationChannel ch = nm.getNotificationChannel(id);
+                if (ch != null) {
+                    JSONObject info = new JSONObject();
+                    info.put("importance", ch.getImportance());
+                    info.put("hasSound", ch.getSound() != null);
+                    info.put("soundUri", ch.getSound() != null ? ch.getSound().toString() : "");
+                    out.put(id, info);
+                }
+            }
+        } catch (Exception e) {
+            Log.w(TAG, "getChannelDiagnostics failed", e);
+        }
+        return out;
+    }
+
+    public static boolean isTestOrImmediateKey(String key) {
+        if (key == null) return false;
+        String lower = key.toLowerCase();
+        return lower.startsWith("test-")
+            || lower.contains("-test-")
+            || lower.startsWith("tahajjud-snooze-")
+            || lower.startsWith("prayer-test-")
+            || lower.startsWith("adhkar-test-")
+            || lower.startsWith("ramadan-test-")
+            || lower.startsWith("whitedays-test-")
+            || lower.startsWith("inactivity-");
+    }
+
+    public static int scheduleAlarmList(Context context, JSONArray alarmsArray) {
+        if (context == null || alarmsArray == null) return 0;
         ensureAllChannels(context);
         SharedPreferences prefs = context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE);
         JSONObject map = loadMap(prefs);
@@ -588,6 +807,7 @@ public class SanctuaryAlarmReceiver extends BroadcastReceiver {
             }
         }
 
+        int scheduledCount = 0;
         for (int i = 0; i < alarmsArray.length(); i++) {
             JSONObject item = alarmsArray.optJSONObject(i);
             if (item == null) continue;
@@ -597,9 +817,13 @@ public class SanctuaryAlarmReceiver extends BroadcastReceiver {
 
             try {
                 boolean isExactAdhan = item.optBoolean("isExactPrayerAdhan", false);
-                if (!isExactAdhan) {
+                boolean skipGap = isExactAdhan
+                    || key.startsWith("prayer-")
+                    || item.optBoolean("skipGap", false)
+                    || isTestOrImmediateKey(key);
+                if (!skipGap) {
                     int guard = 0;
-                    while (guard < 24) {
+                    while (guard < 4) {
                         boolean collision = false;
                         for (Long occ : occupiedTimes) {
                             if (Math.abs(triggerAtMs - occ) < MIN_ALARM_GAP_MS) {
@@ -619,11 +843,17 @@ public class SanctuaryAlarmReceiver extends BroadcastReceiver {
                 item.put("requestCode", requestCode);
                 item.put("channelId", normalizeChannelId(item.optString("channelId", "prayer_v4")));
                 map.put(key, item);
-                schedulePlatformAlarm(context, item);
-            } catch (Exception ignored) {}
+                if (schedulePlatformAlarm(context, item)) {
+                    scheduledCount++;
+                }
+            } catch (Exception e) {
+                Log.e(TAG, "Failed scheduling alarm item key=" + key, e);
+            }
         }
 
         prefs.edit().putString(KEY_MAP, map.toString()).apply();
+        Log.i(TAG, "Scheduled " + scheduledCount + "/" + alarmsArray.length() + " native alarms (total saved=" + map.length() + ")");
+        return scheduledCount;
     }
 
     public static void cancelByPrefix(Context context, String prefix) {
@@ -673,18 +903,141 @@ public class SanctuaryAlarmReceiver extends BroadcastReceiver {
                 map.remove(k);
             }
             prefs.edit().putString(KEY_MAP, map.toString()).apply();
+            ensureInactivityChainIfMissing(context);
         } catch (Exception ignored) {}
     }
 
-    private static void schedulePlatformAlarm(Context context, JSONObject item) {
+    private static final String KEY_LAST_ACTIVE_MS = "last_app_active_ms";
+    private static final String INACTIVITY_PREFIX = "inactivity-d";
+
+    private static long adjustToDaytimeHour(long rawTriggerMs) {
+        Calendar cal = Calendar.getInstance();
+        cal.setTimeInMillis(rawTriggerMs);
+        int hour = cal.get(Calendar.HOUR_OF_DAY);
+        if (hour < 10) {
+            cal.set(Calendar.HOUR_OF_DAY, 10);
+            cal.set(Calendar.MINUTE, 30);
+            cal.set(Calendar.SECOND, 0);
+            cal.set(Calendar.MILLISECOND, 0);
+        } else if (hour >= 20) {
+            cal.add(Calendar.DAY_OF_YEAR, 1);
+            cal.set(Calendar.HOUR_OF_DAY, 10);
+            cal.set(Calendar.MINUTE, 30);
+            cal.set(Calendar.SECOND, 0);
+            cal.set(Calendar.MILLISECOND, 0);
+        }
+        return cal.getTimeInMillis();
+    }
+
+    public static void recordAppActivityAndResetInactivityAlarms(Context context) {
+        if (context == null) return;
+        Context appCtx = context.getApplicationContext();
+        try {
+            long now = System.currentTimeMillis();
+            SharedPreferences prefs = appCtx.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE);
+            prefs.edit().putLong(KEY_LAST_ACTIVE_MS, now).apply();
+            scheduleInactivityChainFrom(appCtx, now);
+        } catch (Exception e) {
+            Log.w(TAG, "Failed resetting inactivity alarms", e);
+        }
+    }
+
+    public static void ensureInactivityChainIfMissing(Context context) {
+        if (context == null) return;
+        Context appCtx = context.getApplicationContext();
+        try {
+            SharedPreferences prefs = appCtx.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE);
+            JSONObject map = loadMap(prefs);
+            long now = System.currentTimeMillis();
+            boolean hasFutureInactivity = false;
+            Iterator<String> keys = map.keys();
+            while (keys.hasNext()) {
+                String k = keys.next();
+                if (k.startsWith(INACTIVITY_PREFIX)) {
+                    JSONObject item = map.optJSONObject(k);
+                    if (item != null && item.optLong("triggerAtMs", 0L) > now) {
+                        hasFutureInactivity = true;
+                        break;
+                    }
+                }
+            }
+            if (!hasFutureInactivity) {
+                long anchorMs = prefs.getLong(KEY_LAST_ACTIVE_MS, now);
+                if (anchorMs <= 0L || anchorMs > now) anchorMs = now;
+                scheduleInactivityChainFrom(appCtx, anchorMs);
+            }
+        } catch (Exception e) {
+            Log.w(TAG, "Failed ensuring inactivity chain", e);
+        }
+    }
+
+    private static void scheduleInactivityChainFrom(Context appCtx, long baseActiveMs) {
+        cancelByPrefix(appCtx, INACTIVITY_PREFIX);
+        long now = System.currentTimeMillis();
+        long dayMs = 24L * 60L * 60L * 1000L;
+
+        Object[][] tiers = new Object[][]{
+            { 2, 88002, "We Miss You in Habibi Sanctuary 💚",
+              "Assalamu Alaikum! It's been a couple of days — come take a peaceful 2-minute pause for Quran, Adhkar, and daily reminders.",
+              "system_v4", "/#/home" },
+            { 4, 88004, "Come Join the Ummah Today 🤝",
+              "Your brothers and sisters are sharing reflections, du'as, and inspiration on NoorTalk right now. Drop by and say Salam!",
+              "community_v4", "/#/feed" },
+            { 7, 88007, "Your Sanctuary Is Missing You 🌙",
+              "It's been a week! Even one verse of Quran or a quick Istighfar brings light to the heart. Come home to the Ummah.",
+              "community_v4", "/#/quran" },
+            { 14, 88014, "Assalamu Alaikum — We Still Miss You 🕊️",
+              "Our doors are always open. Rejoin your Ummah circle for daily prayers, Khatam videos, and uplifting reminders.",
+              "system_v4", "/#/home" },
+            { 21, 88021, "A Gentle Salam From Your Ummah ✨",
+              "Whenever you're ready for peace, prayer reminders, and inspiring reflections, Habibi Sanctuary is right here for you.",
+              "community_v4", "/#/feed" },
+            { 30, 88030, "We Saved Your Seat in the Sanctuary 💚",
+              "It's been a month — reconnect with the Quran, daily Adhkar, and the global Muslim community today.",
+              "community_v4", "/#/home" }
+        };
+
+        JSONArray arr = new JSONArray();
+        for (Object[] tier : tiers) {
+            int days = (Integer) tier[0];
+            int reqCode = (Integer) tier[1];
+            long targetMs = adjustToDaytimeHour(baseActiveMs + (days * dayMs));
+            if (targetMs <= now + (60L * 1000L)) {
+                continue;
+            }
+            try {
+                JSONObject item = new JSONObject();
+                item.put("key", INACTIVITY_PREFIX + days);
+                item.put("requestCode", reqCode);
+                item.put("triggerAtMs", targetMs);
+                item.put("title", (String) tier[2]);
+                item.put("body", (String) tier[3]);
+                item.put("channelId", (String) tier[4]);
+                item.put("actionUrl", (String) tier[5]);
+                item.put("isExactPrayerAdhan", false);
+                item.put("skipGap", true);
+                arr.put(item);
+            } catch (Exception ignored) {}
+        }
+        if (arr.length() > 0) {
+            scheduleAlarmList(appCtx, arr);
+        }
+    }
+
+    private static boolean schedulePlatformAlarm(Context context, JSONObject item) {
         AlarmManager alarmManager = (AlarmManager) context.getSystemService(Context.ALARM_SERVICE);
-        if (alarmManager == null) return;
+        if (alarmManager == null) {
+            Log.e(TAG, "AlarmManager unavailable");
+            return false;
+        }
 
         String key = item.optString("key", "");
         long triggerAtMs = item.optLong("triggerAtMs", 0L);
         int requestCode = item.optInt("requestCode", stableRequestCode(key));
         String channelId = normalizeChannelId(item.optString("channelId", "prayer_v4"));
         String actionUrl = item.optString("actionUrl", "/#/notifications");
+        boolean isExactAdhan = item.optBoolean("isExactPrayerAdhan", false);
+        boolean isTest = isTestOrImmediateKey(key);
 
         Intent intent = new Intent(context, SanctuaryAlarmReceiver.class);
         intent.setAction("com.habibisanctuary.app.ACTION_ALARM_" + key);
@@ -696,7 +1049,7 @@ public class SanctuaryAlarmReceiver extends BroadcastReceiver {
         intent.putExtra(EXTRA_ACTION_URL, actionUrl);
         intent.putExtra(EXTRA_PRAYER_NAME, item.optString("prayerName", ""));
         intent.putExtra(EXTRA_PRAYER_TIME, item.optString("prayerTime", ""));
-        intent.putExtra(EXTRA_IS_EXACT_ADHAN, item.optBoolean("isExactPrayerAdhan", false));
+        intent.putExtra(EXTRA_IS_EXACT_ADHAN, isExactAdhan);
         intent.putExtra(EXTRA_ADHAN_URL, item.optString("adhanUrl", ""));
 
         PendingIntent pi = PendingIntent.getBroadcast(
@@ -706,12 +1059,14 @@ public class SanctuaryAlarmReceiver extends BroadcastReceiver {
             PendingIntent.FLAG_UPDATE_CURRENT | PendingIntent.FLAG_IMMUTABLE
         );
 
-        boolean useAlarmClock = isAlarmStreamChannel(channelId)
-            || "islamicdays_v4".equals(channelId)
-            || "khatam_v4".equals(channelId)
-            || "noortalk_v4".equals(channelId)
-            || "community_v4".equals(channelId)
-            || "market_v4".equals(channelId);
+        boolean isInactivity = key.startsWith(INACTIVITY_PREFIX);
+        boolean isExactPrayerSlot = isExactPrayerAlarmSlot(key, requestCode);
+        boolean useAlarmClock = isExactAdhan
+            || isExactPrayerSlot
+            || (isTest && !isInactivity)
+            || "prayer_adhan_v5".equals(channelId)
+            || "tahajjud_v4".equals(channelId)
+            || "ramadan_v4".equals(channelId);
         Intent showIntent = new Intent(context, MainActivity.class);
         showIntent.setFlags(Intent.FLAG_ACTIVITY_NEW_TASK | Intent.FLAG_ACTIVITY_CLEAR_TOP | Intent.FLAG_ACTIVITY_SINGLE_TOP);
         showIntent.putExtra(EXTRA_ACTION_URL, actionUrl);
@@ -726,28 +1081,41 @@ public class SanctuaryAlarmReceiver extends BroadcastReceiver {
             boolean canExact = Build.VERSION.SDK_INT < Build.VERSION_CODES.S || alarmManager.canScheduleExactAlarms();
             if (useAlarmClock && canExact && Build.VERSION.SDK_INT >= Build.VERSION_CODES.LOLLIPOP) {
                 alarmManager.setAlarmClock(new AlarmManager.AlarmClockInfo(triggerAtMs, showPi), pi);
-                return;
+                if (isTest) {
+                    Log.i(TAG, "Test alarm scheduled via setAlarmClock key=" + key + " in " + ((triggerAtMs - System.currentTimeMillis()) / 1000) + "s");
+                }
+                return true;
             }
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
                 if (canExact) {
                     alarmManager.setExactAndAllowWhileIdle(AlarmManager.RTC_WAKEUP, triggerAtMs, pi);
                 } else {
                     alarmManager.setAndAllowWhileIdle(AlarmManager.RTC_WAKEUP, triggerAtMs, pi);
+                    Log.w(TAG, "Exact alarm permission not granted; scheduled inexact idle alarm key=" + key);
                 }
             } else if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) {
                 alarmManager.setExactAndAllowWhileIdle(AlarmManager.RTC_WAKEUP, triggerAtMs, pi);
             } else {
                 alarmManager.setExact(AlarmManager.RTC_WAKEUP, triggerAtMs, pi);
             }
+            return true;
         } catch (SecurityException se) {
+            Log.w(TAG, "SecurityException scheduling exact alarm key=" + key + "; falling back to setAndAllowWhileIdle", se);
             try {
                 if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) {
                     alarmManager.setAndAllowWhileIdle(AlarmManager.RTC_WAKEUP, triggerAtMs, pi);
                 } else {
                     alarmManager.set(AlarmManager.RTC_WAKEUP, triggerAtMs, pi);
                 }
-            } catch (Exception ignored) {}
-        } catch (Exception ignored) {}
+                return true;
+            } catch (Exception fallbackErr) {
+                Log.e(TAG, "Fallback alarm schedule failed key=" + key, fallbackErr);
+                return false;
+            }
+        } catch (Exception e) {
+            Log.e(TAG, "Failed scheduling alarm key=" + key, e);
+            return false;
+        }
     }
 
     private static void cancelPlatformAlarm(Context context, String key, int requestCode) {
@@ -909,10 +1277,9 @@ public class SanctuaryAlarmReceiver extends BroadcastReceiver {
         if (context == null) return false;
         Context appCtx = context.getApplicationContext();
         try {
-            if (Build.VERSION.SDK_INT >= 33) {
-                if (ContextCompat.checkSelfPermission(appCtx, "android.permission.POST_NOTIFICATIONS") != android.content.pm.PackageManager.PERMISSION_GRANTED) {
-                    return false;
-                }
+            if (!canPostNotifications(appCtx)) {
+                Log.w(TAG, "showHighPriorityNotification blocked: notifications disabled or POST_NOTIFICATIONS missing");
+                return false;
             }
             String channelId = normalizeChannelId(rawChannelId);
             ensureChannel(appCtx, channelId);
@@ -1001,7 +1368,7 @@ public class SanctuaryAlarmReceiver extends BroadcastReceiver {
                 builder.addAction(0, "Open Sanctuary", pi);
             }
 
-            if (soundUri != null) {
+            if (Build.VERSION.SDK_INT < Build.VERSION_CODES.O && soundUri != null) {
                 builder.setSound(soundUri);
             }
 
@@ -1009,8 +1376,10 @@ public class SanctuaryAlarmReceiver extends BroadcastReceiver {
             NotificationManager nm = (NotificationManager) appCtx.getSystemService(Context.NOTIFICATION_SERVICE);
             if (nm == null) return false;
             nm.notify(requestCode, builder.build());
+            Log.i(TAG, "showHighPriorityNotification sent channel=" + channelId + " id=" + requestCode);
             return true;
         } catch (Exception e) {
+            Log.e(TAG, "showHighPriorityNotification failed", e);
             return false;
         }
     }

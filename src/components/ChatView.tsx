@@ -1595,11 +1595,13 @@ export default function ChatView({
         }, { merge: true });
       }
 
+      const pushTag = `chat-msg-${activeRoom.id}-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`;
       const payload: any = {
         senderId: activeAuthUid,
         senderName: String(msgData.senderName || 'Anonymous Seeker').slice(0, 120),
         senderPhoto: String(msgData.senderPhoto || '').slice(0, 290000),
         text: String(msgData.text || '').slice(0, 4000),
+        pushTag,
         timestamp: serverTimestamp(),
         isBusiness: Boolean(msgData.isBusiness)
       };
@@ -1635,6 +1637,7 @@ export default function ChatView({
           roomId: activeRoom.id,
           roomName: activeRoom.name,
           isGroup: activeRoom.type !== 'private',
+          tag: pushTag,
         });
       }
     } catch (err: any) {
@@ -1900,12 +1903,32 @@ export default function ChatView({
             updatedAt: serverTimestamp(),
           }, { merge: true });
         }
-        await addDoc(collection(db, `rooms/${targetRoomId}/messages`), forwardPayload);
+        const targetRoomObj = rooms.find(r => r.id === targetRoomId);
+        const fwdPushTag = `chat-msg-${targetRoomId}-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`;
+        await addDoc(collection(db, `rooms/${targetRoomId}/messages`), {
+          ...forwardPayload,
+          pushTag: fwdPushTag,
+        });
         await updateDoc(targetRoomRef, {
           lastMessage: `Forwarded: ${(msgToForward.text || 'Media').slice(0, 30)}`,
           lastSenderId: authUid,
           updatedAt: serverTimestamp()
         }).catch(() => {});
+        const fwdRecipients = Array.isArray((targetRoomObj as any)?.participants)
+          ? (targetRoomObj as any).participants.filter((pid: any) => typeof pid === 'string' && pid && pid !== authUid)
+          : [];
+        if (fwdRecipients.length > 0 && fwdRecipients.length <= 100) {
+          void notificationService.dispatchChatMessageNotification({
+            recipientIds: fwdRecipients,
+            senderId: authUid,
+            senderName: myUser.displayName || 'Sanctuary Member',
+            text: `Forwarded: ${(msgToForward.text || (msgToForward.audioUrl ? '🎤 Voice message' : msgToForward.imageUrl ? '📷 Photo' : 'Media')).slice(0, 120)}`,
+            roomId: targetRoomId,
+            roomName: targetRoomObj?.name,
+            isGroup: targetRoomObj?.type !== 'private',
+            tag: fwdPushTag,
+          });
+        }
       } catch (err) {
         console.warn("Firestore forward fallback:", err);
       }
@@ -2263,13 +2286,29 @@ export default function ChatView({
         });
 
         // Add inaugural message
+        const initPushTag = `chat-msg-${roomDocRef.id}-${Date.now()}`;
+        const initText = `👋 Assalamu Alaikum! Welcome everyone to "${newRoom.name}". This group has ${allParticipantUids.length} participant(s).`;
         await addDoc(collection(db, `rooms/${roomDocRef.id}/messages`), {
           senderId: myUser.uid,
           senderName: myUser.displayName || 'Group Creator',
-          text: `👋 Assalamu Alaikum! Welcome everyone to "${newRoom.name}". This group has ${allParticipantUids.length} participant(s).`,
+          text: initText,
+          pushTag: initPushTag,
           timestamp: serverTimestamp(),
           isBusiness: newRoom.isBusiness
         });
+        const invited = allParticipantUids.filter((pid) => pid && pid !== myUser.uid);
+        if (invited.length > 0) {
+          void notificationService.dispatchChatMessageNotification({
+            recipientIds: invited,
+            senderId: myUser.uid,
+            senderName: myUser.displayName || 'Group Creator',
+            text: initText,
+            roomId: roomDocRef.id,
+            roomName: newRoom.name,
+            isGroup: true,
+            tag: initPushTag,
+          });
+        }
       } catch (e) {
         console.warn("Could not persist group room to Firestore:", e);
       }

@@ -173,8 +173,8 @@ export default function JuzDetail({
             const surahInfo = SURAH_LIST.find(s => s.number === surahNumber);
             const ayahAudio = getAyahAudioUrl(selectedReciter, surahNumber, a.numberInSurah, a.number);
             
-            const cachedAyahsForSurah = await offlineService.getAyahs(surahNumber, selectedReciter);
-            const cached = Array.isArray(cachedAyahsForSurah) ? cachedAyahsForSurah.find(ca => ca && ca.number === a?.number) : undefined;
+            const cachedMatch = await offlineService.getBestCachedAyahs(surahNumber, selectedReciter);
+            const cached = cachedMatch?.ayahs?.find(ca => ca && ca.number === a?.number);
 
             return {
               ...a,
@@ -192,6 +192,27 @@ export default function JuzDetail({
           return;
         }
         console.error("Failed to fetch juz data", err);
+        try {
+          const cachedJuzAyahs: any[] = [];
+          for (const sInfo of SURAH_LIST) {
+            const match = await offlineService.getBestCachedAyahs(sInfo.number, selectedReciter);
+            if (!match?.ayahs) continue;
+            match.ayahs.forEach((ca: any) => {
+              if (ca?.juz === juzIndex) {
+                cachedJuzAyahs.push({
+                  ...ca,
+                  surah: ca.surah || { number: sInfo.number, name: sInfo.name, englishName: sInfo.englishName },
+                  surahName: ca.surahName || sInfo.englishName
+                });
+              }
+            });
+          }
+          if (cachedJuzAyahs.length > 0 && !controller.signal.aborted) {
+            cachedJuzAyahs.sort((a, b) => a.number - b.number);
+            setAyahs(cachedJuzAyahs);
+            loadedJuzKeyRef.current = juzTransKey;
+          }
+        } catch {}
       } finally {
         if (!controller.signal.aborted) {
           setIsLoading(false);
@@ -324,15 +345,14 @@ export default function JuzDetail({
       }
       setAyahs(updatedAyahs);
       
-      // Group by surah to save in offlineService
+      // Group by surah to save in offlineService (never force global offline-mode!)
       const surahsToUpdate = Array.from(new Set(updatedAyahs.map(a => a.surah.number)));
       for (const surahNum of surahsToUpdate) {
         const surahAyahs = updatedAyahs.filter(a => a.surah.number === surahNum);
         await offlineService.mergeAyahs(surahNum, surahAyahs, selectedReciter);
       }
-      
-      localStorage.setItem('offline-mode', 'true');
-      notificationService.notify('Juz Downloaded', `Juz ${juzIndex} is now available offline.`, 'system');
+
+      notificationService.notify('Juz Downloaded', `Juz ${juzIndex} is now available offline with no internet needed.`, 'system');
     } catch (error) {
       console.error("Juz download failed", error);
     } finally {

@@ -15,6 +15,7 @@ import android.net.NetworkRequest;
 import android.net.Uri;
 import android.os.Build;
 import android.os.IBinder;
+import android.util.Log;
 
 import androidx.annotation.Nullable;
 import androidx.core.app.NotificationCompat;
@@ -40,6 +41,7 @@ public class SanctuaryLivePushService extends Service {
     public static final String ACTION_START = "com.habibisanctuary.app.ACTION_LIVE_PUSH_START";
     public static final String ACTION_STOP = "com.habibisanctuary.app.ACTION_LIVE_PUSH_STOP";
 
+    private static final String TAG = "SanctuaryLivePush";
     private static final String SILENT_CHANNEL_ID = "sanctuary_live_sync_silent";
     private static final int FOREGROUND_NOTIF_ID = 94829;
 
@@ -61,6 +63,10 @@ public class SanctuaryLivePushService extends Service {
         if (!SanctuaryPushSyncReceiver.isConfigured(appCtx)) {
             return;
         }
+        if (Build.VERSION.SDK_INT >= 33 && !SanctuaryAlarmReceiver.canPostNotifications(appCtx)) {
+            Log.i(TAG, "Skipping live push FGS start until POST_NOTIFICATIONS is granted");
+            return;
+        }
         try {
             Intent intent = new Intent(appCtx, SanctuaryLivePushService.class);
             intent.setAction(ACTION_START);
@@ -69,9 +75,8 @@ public class SanctuaryLivePushService extends Service {
             } else {
                 appCtx.startService(intent);
             }
-        } catch (Exception ignored) {
-            // Android 12+ may restrict background FGS start until next app open;
-            // SanctuaryPushSyncReceiver AlarmManager fallback continues delivering seamlessly.
+        } catch (Exception e) {
+            Log.w(TAG, "Live push FGS start restricted in current state; AlarmManager fallback remains active", e);
         }
     }
 
@@ -118,7 +123,8 @@ public class SanctuaryLivePushService extends Service {
             } else {
                 startForeground(FOREGROUND_NOTIF_ID, fgNotif);
             }
-        } catch (Exception ignored) {
+        } catch (Exception e) {
+            Log.w(TAG, "startForeground failed in SanctuaryLivePushService; stopping cleanly", e);
             stopSelf();
             return START_NOT_STICKY;
         }
@@ -213,6 +219,7 @@ public class SanctuaryLivePushService extends Service {
                 conn = (HttpURLConnection) new URL(streamUrl).openConnection();
                 currentConn = conn;
                 conn.setRequestMethod("GET");
+                conn.setInstanceFollowRedirects(false);
                 conn.setConnectTimeout(15_000);
                 conn.setReadTimeout(45_000);
                 conn.setUseCaches(false);
@@ -224,7 +231,11 @@ public class SanctuaryLivePushService extends Service {
 
                 int status = conn.getResponseCode();
                 if (status == HttpURLConnection.HTTP_UNAUTHORIZED) {
+                    Log.w(TAG, "SSE stream unauthorized (401); clearing push token");
                     unauthorized = true;
+                } else if (status >= 300 && status < 400) {
+                    Log.w(TAG, "SSE stream redirected (HTTP " + status + ") from " + backendUrl + " — backing off");
+                    backoffMs = 30_000L;
                 } else if (status >= 200 && status < 300) {
                     connectedCleanly = true;
                     backoffMs = 3_000L;
@@ -297,8 +308,11 @@ public class SanctuaryLivePushService extends Service {
         try {
             JSONObject obj = new JSONObject(dataJson);
             if ("connected".equals(eventName)) {
+                int backlogCount = obj.optInt("backlogCount", -1);
                 long serverLatest = obj.optLong("latestSeq", 0L);
-                if (serverLatest > 0) {
+                // Only fast-forward cursor when the server explicitly confirms there is NO pending backlog.
+                // Otherwise let each arriving "push" event advance lastSeq after it is delivered.
+                if (backlogCount == 0 && serverLatest > 0) {
                     SanctuaryPushSyncReceiver.updateLastSeqIfHigher(appCtx, serverLatest);
                 }
                 return;

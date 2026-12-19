@@ -34,6 +34,7 @@ import android.speech.RecognizerIntent;
 import android.speech.SpeechRecognizer;
 import android.speech.tts.TextToSpeech;
 import android.speech.tts.UtteranceProgressListener;
+import android.util.Log;
 import android.view.Surface;
 import android.view.View;
 import android.view.WindowManager;
@@ -125,17 +126,27 @@ public class MainActivity extends BridgeActivity {
 
         // Pre-create all loud v4 notification channels with sound & max importance on startup
         SanctuaryAlarmReceiver.ensureAllChannels(getApplicationContext());
+        // Reset multi-day inactivity ("we miss you, come join the Ummah") alarms from now
+        SanctuaryAlarmReceiver.recordAppActivityAndResetInactivityAlarms(getApplicationContext());
 
         // Keep native closed-app live push service & fallback sync armed and attach task-swipe watchdog
         try {
             SanctuaryPushSyncReceiver.ensureScheduled(getApplicationContext(), true);
-        } catch (Exception ignored) {}
+        } catch (Exception e) {
+            Log.w("MainActivity", "Push sync ensureScheduled failed onCreate", e);
+        }
         try {
-            SanctuaryLivePushService.startIfConfigured(getApplicationContext());
-        } catch (Exception ignored) {}
+            if (SanctuaryAlarmReceiver.canPostNotifications(getApplicationContext())) {
+                SanctuaryLivePushService.startIfConfigured(getApplicationContext());
+            }
+        } catch (Exception e) {
+            Log.w("MainActivity", "Live push start failed onCreate", e);
+        }
         try {
             startService(new Intent(this, SanctuaryTaskWatchdogService.class));
-        } catch (Exception ignored) {}
+        } catch (Exception e) {
+            Log.w("MainActivity", "Task watchdog service start failed onCreate", e);
+        }
 
         try {
             IntentFilter mediaFilter = new IntentFilter(SanctuaryMediaPlaybackService.BROADCAST_STATE);
@@ -231,8 +242,16 @@ public class MainActivity extends BridgeActivity {
         } else if (requestCode == REQ_NOTIF_PERMISSION) {
             boolean granted = grantResults != null && grantResults.length > 0 && grantResults[0] == PackageManager.PERMISSION_GRANTED;
             if (granted) {
-                SanctuaryAlarmReceiver.ensureAllChannels(getApplicationContext());
-                SanctuaryAlarmReceiver.rescheduleSavedAlarms(getApplicationContext());
+                Context appCtx = getApplicationContext();
+                SanctuaryAlarmReceiver.ensureAllChannels(appCtx);
+                SanctuaryAlarmReceiver.rescheduleSavedAlarms(appCtx);
+                SanctuaryAlarmReceiver.recordAppActivityAndResetInactivityAlarms(appCtx);
+                try {
+                    SanctuaryPushSyncReceiver.ensureScheduled(appCtx, true);
+                    SanctuaryLivePushService.startIfConfigured(appCtx);
+                } catch (Exception e) {
+                    Log.w("MainActivity", "Failed starting push sync after notification permission granted", e);
+                }
             }
             notifyJsCallback("__onAndroidNotifPermission", granted ? "granted" : "denied");
         }
@@ -339,9 +358,15 @@ public class MainActivity extends BridgeActivity {
     public void onResume() {
         super.onResume();
         SanctuaryAlarmReceiver.ensureAllChannels(getApplicationContext());
+        SanctuaryAlarmReceiver.recordAppActivityAndResetInactivityAlarms(getApplicationContext());
         try {
-            SanctuaryLivePushService.startIfConfigured(getApplicationContext());
-        } catch (Exception ignored) {}
+            if (SanctuaryAlarmReceiver.canPostNotifications(getApplicationContext())) {
+                SanctuaryPushSyncReceiver.ensureScheduled(getApplicationContext(), false);
+                SanctuaryLivePushService.startIfConfigured(getApplicationContext());
+            }
+        } catch (Exception e) {
+            Log.w("MainActivity", "Live push resume check failed", e);
+        }
         if (compassActive) {
             registerCompassSensors();
         }
@@ -358,7 +383,22 @@ public class MainActivity extends BridgeActivity {
         if (nativeSpeechActive) {
             stopNativeSpeechInternal(true);
         }
+        try {
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.LOLLIPOP) {
+                CookieManager.getInstance().flush();
+            }
+        } catch (Exception ignored) {}
         super.onPause();
+    }
+
+    @Override
+    public void onStop() {
+        try {
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.LOLLIPOP) {
+                CookieManager.getInstance().flush();
+            }
+        } catch (Exception ignored) {}
+        super.onStop();
     }
 
     private void applyAlarmLockScreenFlags(final boolean enable) {
@@ -1347,20 +1387,30 @@ public class MainActivity extends BridgeActivity {
 
         @JavascriptInterface
         public boolean hasNotificationPermission() {
-            if (Build.VERSION.SDK_INT >= 33) {
-                return ContextCompat.checkSelfPermission(MainActivity.this, "android.permission.POST_NOTIFICATIONS") == PackageManager.PERMISSION_GRANTED;
+            return SanctuaryAlarmReceiver.canPostNotifications(getApplicationContext());
+        }
+
+        @JavascriptInterface
+        public void ensureNotificationChannels() {
+            try {
+                SanctuaryAlarmReceiver.ensureAllChannels(getApplicationContext());
+            } catch (Exception e) {
+                Log.w("MainActivity", "ensureNotificationChannels failed", e);
             }
-            return true;
         }
 
         @JavascriptInterface
         public void requestNotificationPermission() {
-            if (Build.VERSION.SDK_INT >= 33 && !hasNotificationPermission()) {
+            if (Build.VERSION.SDK_INT >= 33 && ContextCompat.checkSelfPermission(MainActivity.this, "android.permission.POST_NOTIFICATIONS") != PackageManager.PERMISSION_GRANTED) {
                 runOnUiThread(() -> {
                     try {
                         ActivityCompat.requestPermissions(MainActivity.this, new String[]{"android.permission.POST_NOTIFICATIONS"}, REQ_NOTIF_PERMISSION);
-                    } catch (Exception ignored) {}
+                    } catch (Exception e) {
+                        Log.w("MainActivity", "requestNotificationPermission failed", e);
+                    }
                 });
+            } else if (!SanctuaryAlarmReceiver.canPostNotifications(getApplicationContext())) {
+                openAppNotificationSettings();
             }
         }
 
@@ -1422,12 +1472,59 @@ public class MainActivity extends BridgeActivity {
         }
 
         @JavascriptInterface
-        public void scheduleNativeAlarms(final String alarmsJson) {
-            if (alarmsJson == null || alarmsJson.trim().isEmpty()) return;
+        public int scheduleNativeAlarms(final String alarmsJson) {
+            if (alarmsJson == null || alarmsJson.trim().isEmpty()) return 0;
             try {
                 JSONArray array = new JSONArray(alarmsJson);
-                SanctuaryAlarmReceiver.scheduleAlarmList(getApplicationContext(), array);
-            } catch (Exception ignored) {}
+                return SanctuaryAlarmReceiver.scheduleAlarmList(getApplicationContext(), array);
+            } catch (Exception e) {
+                Log.e("MainActivity", "scheduleNativeAlarms failed", e);
+                return 0;
+            }
+        }
+
+        @JavascriptInterface
+        public boolean scheduleTestAlarm(final String title, final String body, final String channelId, final int delaySeconds) {
+            try {
+                int clampedSec = Math.max(2, Math.min(60, delaySeconds));
+                long triggerAtMs = System.currentTimeMillis() + (clampedSec * 1000L);
+                JSONObject item = new JSONObject();
+                item.put("key", "test-closed-app-" + triggerAtMs);
+                item.put("triggerAtMs", triggerAtMs);
+                item.put("title", (title != null && !title.trim().isEmpty()) ? title : "Habibi Sanctuary Alert Test");
+                item.put("body", body != null ? body : "Notifications are working on your device.");
+                item.put("channelId", (channelId != null && !channelId.trim().isEmpty()) ? channelId : "community_v4");
+                item.put("actionUrl", "/#/notifications");
+                item.put("skipGap", true);
+                JSONArray arr = new JSONArray();
+                arr.put(item);
+                return SanctuaryAlarmReceiver.scheduleAlarmList(getApplicationContext(), arr) > 0;
+            } catch (Exception e) {
+                Log.e("MainActivity", "scheduleTestAlarm failed", e);
+                return false;
+            }
+        }
+
+        @JavascriptInterface
+        public String getNotificationDiagnostics() {
+            JSONObject diag = new JSONObject();
+            try {
+                Context appCtx = getApplicationContext();
+                boolean postGranted = Build.VERSION.SDK_INT < 33
+                    || ContextCompat.checkSelfPermission(appCtx, "android.permission.POST_NOTIFICATIONS") == PackageManager.PERMISSION_GRANTED;
+                diag.put("sdkInt", Build.VERSION.SDK_INT);
+                diag.put("postNotifGranted", postGranted);
+                diag.put("areNotificationsEnabled", SanctuaryAlarmReceiver.canPostNotifications(appCtx));
+                diag.put("exactAlarmsGranted", canScheduleExactAlarms());
+                diag.put("batteryIgnored", isBatteryOptimizationIgnored());
+                diag.put("livePushRunning", SanctuaryLivePushService.isRunning());
+                diag.put("pushConfigured", SanctuaryPushSyncReceiver.isConfigured(appCtx));
+                diag.put("savedAlarmsCount", SanctuaryAlarmReceiver.getSavedAlarmsCount(appCtx));
+                diag.put("channels", SanctuaryAlarmReceiver.getChannelDiagnostics(appCtx));
+            } catch (Exception e) {
+                Log.w("MainActivity", "getNotificationDiagnostics failed", e);
+            }
+            return diag.toString();
         }
 
         @JavascriptInterface
@@ -1436,6 +1533,15 @@ public class MainActivity extends BridgeActivity {
             try {
                 SanctuaryAlarmReceiver.cancelByPrefix(getApplicationContext(), prefix);
             } catch (Exception ignored) {}
+        }
+
+        @JavascriptInterface
+        public void recordAppActivity() {
+            try {
+                SanctuaryAlarmReceiver.recordAppActivityAndResetInactivityAlarms(getApplicationContext());
+            } catch (Exception e) {
+                Log.w("MainActivity", "recordAppActivity failed", e);
+            }
         }
 
         @JavascriptInterface

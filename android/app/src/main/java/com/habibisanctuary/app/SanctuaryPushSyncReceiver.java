@@ -9,6 +9,7 @@ import android.content.SharedPreferences;
 import android.net.Uri;
 import android.os.Build;
 import android.os.PowerManager;
+import android.util.Log;
 
 import androidx.core.content.ContextCompat;
 
@@ -33,6 +34,7 @@ import java.util.concurrent.Executors;
  */
 public class SanctuaryPushSyncReceiver extends BroadcastReceiver {
 
+    private static final String TAG = "SanctuaryPushSync";
     private static final String PREFS_NAME = "sanctuary_native_push_sync";
     private static final String KEY_BACKEND_URL = "backend_url";
     private static final String KEY_DEVICE_TOKEN = "device_token";
@@ -45,7 +47,7 @@ public class SanctuaryPushSyncReceiver extends BroadcastReceiver {
     private static final int SYNC_REQUEST_CODE = 94821;
     private static final long INTERVAL_NORMAL_MS = 25_000L;
     private static final long INTERVAL_POWER_SAVE_MS = 90_000L;
-    private static final long MIN_ALERT_GAP_MS = 10L * 60L * 1000L; // 10 minutes between notifications
+    private static final long MIN_ALERT_GAP_MS = 2_500L; // 2.5s burst guard so alerts arrive immediately like a normal app
     private static final int MAX_PENDING_QUEUE = 30;
     private static final int MAX_SEEN_TAGS = 160;
     private static final Object DELIVERY_LOCK = new Object();
@@ -229,13 +231,51 @@ public class SanctuaryPushSyncReceiver extends BroadcastReceiver {
         if (item == null) return false;
         String type = item.optString("type", "").trim().toLowerCase();
         String tag = item.optString("tag", "").trim().toLowerCase();
-        if ("athan".equals(type) || tag.startsWith("prayer-exact-") || tag.startsWith("test_")) {
+        if ("athan".equals(type)
+            || "prayer".equals(type)
+            || "tahajjud".equals(type)
+            || "ramadan".equals(type)
+            || "community".equals(type)
+            || "chat".equals(type)
+            || "chat_message".equals(type)
+            || "chat_request".equals(type)
+            || "chat_request_accepted".equals(type)
+            || "friend_request".equals(type)
+            || "feed".equals(type)
+            || "feed_comment".equals(type)
+            || "feed_reply".equals(type)
+            || "feed_new_post".equals(type)
+            || "feed_new_story".equals(type)
+            || "feed_follow".equals(type)
+            || "feed_follow_back".equals(type)
+            || "post_like".equals(type)
+            || "story_like".equals(type)
+            || "story_comment".equals(type)
+            || "market".equals(type)
+            || "market_inquiry".equals(type)
+            || "market_listing".equals(type)
+            || "khatam".equals(type)
+            || "khatam_video".equals(type)
+            || "video".equals(type)
+            || "premium".equals(type)
+            || "system".equals(type)
+            || "adhkar".equals(type)
+            || "hadith".equals(type)
+            || "islamicdays".equals(type)
+            || "whitedays".equals(type)
+            || tag.startsWith("prayer-exact-")
+            || tag.startsWith("engage-")
+            || tag.startsWith("test_")) {
             return true;
         }
         return false;
     }
 
-    private static void displayPushItemNow(Context appCtx, JSONObject item) {
+    private static boolean displayPushItemNow(Context appCtx, JSONObject item) {
+        if (!SanctuaryAlarmReceiver.canPostNotifications(appCtx)) {
+            Log.w(TAG, "Deferring push notification display: notifications disabled or POST_NOTIFICATIONS missing");
+            return false;
+        }
         long seq = item.optLong("seq", 0L);
         String tag = item.optString("tag", "").trim();
         String type = item.optString("type", "").trim().toLowerCase();
@@ -252,8 +292,8 @@ public class SanctuaryPushSyncReceiver extends BroadcastReceiver {
 
         boolean isExactPrayerAthan = "athan".equals(type) || tag.toLowerCase().startsWith("prayer-exact-");
         if (isExactPrayerAthan) {
-            if (!prayerName.isEmpty() && SanctuaryAlarmReceiver.markAndCheckPrayerAdhanRecentlyFired(appCtx, prayerName)) {
-                return;
+            if (!prayerName.isEmpty() && SanctuaryAlarmReceiver.markAndCheckPrayerAdhanRecentlyFired(appCtx, prayerName, prayerTime)) {
+                return true;
             }
             try {
                 Intent serviceIntent = new Intent(appCtx, SanctuaryAdhanService.class);
@@ -267,13 +307,14 @@ public class SanctuaryPushSyncReceiver extends BroadcastReceiver {
                 serviceIntent.putExtra(SanctuaryAlarmReceiver.EXTRA_IS_EXACT_ADHAN, true);
                 serviceIntent.putExtra(SanctuaryAlarmReceiver.EXTRA_ADHAN_URL, adhanUrl);
                 ContextCompat.startForegroundService(appCtx, serviceIntent);
-                return;
-            } catch (Exception ignored) {
+                return true;
+            } catch (Exception e) {
+                Log.w(TAG, "Adhan FGS unavailable during push sync; falling back to notification", e);
                 channelId = "prayer_adhan_v5";
             }
         }
 
-        SanctuaryAlarmReceiver.showHighPriorityNotification(
+        return SanctuaryAlarmReceiver.showHighPriorityNotification(
             appCtx,
             title.isEmpty() ? "Habibi Sanctuary" : title,
             body.isEmpty() ? "You have a new update." : body,
@@ -289,6 +330,7 @@ public class SanctuaryPushSyncReceiver extends BroadcastReceiver {
     public static boolean drainOneQueuedIfReady(Context context) {
         if (context == null) return false;
         Context appCtx = context.getApplicationContext();
+        if (!SanctuaryAlarmReceiver.canPostNotifications(appCtx)) return false;
         long rescheduleMs = 0L;
         boolean delivered = false;
 
@@ -309,17 +351,17 @@ public class SanctuaryPushSyncReceiver extends BroadcastReceiver {
                     if (rem != null) remaining.put(rem);
                 }
 
-                SharedPreferences.Editor editor = prefs.edit();
-                editor.putString(KEY_PENDING_QUEUE, remaining.toString());
-                if (nextItem != null) {
-                    displayPushItemNow(appCtx, nextItem);
+                if (nextItem != null && displayPushItemNow(appCtx, nextItem)) {
+                    SharedPreferences.Editor editor = prefs.edit();
+                    editor.putString(KEY_PENDING_QUEUE, remaining.toString());
                     editor.putLong(KEY_LAST_ALERT_MS, now);
+                    editor.apply();
                     delivered = true;
-                }
-                editor.apply();
-
-                if (remaining.length() > 0) {
-                    rescheduleMs = MIN_ALERT_GAP_MS;
+                    if (remaining.length() > 0) {
+                        rescheduleMs = MIN_ALERT_GAP_MS;
+                    }
+                } else if (nextItem == null) {
+                    prefs.edit().putString(KEY_PENDING_QUEUE, remaining.toString()).apply();
                 }
             }
         }
@@ -362,28 +404,39 @@ public class SanctuaryPushSyncReceiver extends BroadcastReceiver {
             long lastAlertMs = prefs.getLong(KEY_LAST_ALERT_MS, 0L);
             boolean bypass = isImmediateBypass(item);
 
-            SharedPreferences.Editor editor = prefs.edit();
-            if (!tag.isEmpty()) {
-                rememberTag(seenTags, tag);
-                saveSeenTags(editor, seenTags);
-            }
-            if (seq > lastSeq) {
-                editor.putLong(KEY_LAST_SEQ, seq);
-            }
-
             if (bypass || lastAlertMs <= 0L || (now - lastAlertMs) >= MIN_ALERT_GAP_MS) {
-                displayPushItemNow(appCtx, item);
+                if (!displayPushItemNow(appCtx, item)) {
+                    // Do NOT advance seq/seenTags/lastAlertMs if OS blocked display; retry once permission is granted
+                    return false;
+                }
+                SharedPreferences.Editor editor = prefs.edit();
+                if (!tag.isEmpty()) {
+                    rememberTag(seenTags, tag);
+                    saveSeenTags(editor, seenTags);
+                }
+                if (seq > lastSeq) {
+                    editor.putLong(KEY_LAST_SEQ, seq);
+                }
                 editor.putLong(KEY_LAST_ALERT_MS, now);
+                editor.apply();
                 deliveredNow = true;
             } else {
+                SharedPreferences.Editor editor = prefs.edit();
+                if (!tag.isEmpty()) {
+                    rememberTag(seenTags, tag);
+                    saveSeenTags(editor, seenTags);
+                }
+                if (seq > lastSeq) {
+                    editor.putLong(KEY_LAST_SEQ, seq);
+                }
                 JSONArray queue = loadPendingQueue(prefs);
                 if (queue.length() < MAX_PENDING_QUEUE) {
                     queue.put(item);
                     editor.putString(KEY_PENDING_QUEUE, queue.toString());
                 }
+                editor.apply();
                 wakeLaterMs = Math.max(5_000L, (lastAlertMs + MIN_ALERT_GAP_MS) - now);
             }
-            editor.apply();
         }
 
         if (wakeLaterMs > 0L) {
@@ -461,6 +514,7 @@ public class SanctuaryPushSyncReceiver extends BroadcastReceiver {
             String endpoint = backendUrl + "/api/push/android-pending?since=" + Uri.encode(String.valueOf(lastSeq));
             conn = (HttpURLConnection) new URL(endpoint).openConnection();
             conn.setRequestMethod("GET");
+            conn.setInstanceFollowRedirects(false);
             conn.setConnectTimeout(8_000);
             conn.setReadTimeout(10_000);
             conn.setUseCaches(false);
@@ -469,10 +523,16 @@ public class SanctuaryPushSyncReceiver extends BroadcastReceiver {
 
             int status = conn.getResponseCode();
             if (status == HttpURLConnection.HTTP_UNAUTHORIZED) {
+                Log.w(TAG, "Push sync unauthorized (401); clearing saved token");
                 clearConfigAndCancel(context);
                 return false;
             }
+            if (status >= 300 && status < 400) {
+                Log.w(TAG, "Push sync redirected (HTTP " + status + ") from " + backendUrl + " — check backend URL/auth wall");
+                return true;
+            }
             if (status < 200 || status >= 300) {
+                Log.w(TAG, "Push sync returned HTTP " + status);
                 return true;
             }
 
@@ -489,18 +549,31 @@ public class SanctuaryPushSyncReceiver extends BroadcastReceiver {
             JSONObject response = new JSONObject(sb.toString());
             JSONArray items = response.optJSONArray("items");
             long latestSeq = response.optLong("latestSeq", lastSeq);
+            boolean hadFailure = false;
+            long highestDeliveredSeq = lastSeq;
 
             if (items != null) {
                 for (int i = 0; i < items.length(); i++) {
                     JSONObject item = items.optJSONObject(i);
-                    if (item != null) {
-                        deliverItemIfNew(context, item);
+                    if (item == null) continue;
+                    long itemSeq = item.optLong("seq", 0L);
+                    boolean handled = deliverItemIfNew(context, item);
+                    if (!handled && !SanctuaryAlarmReceiver.canPostNotifications(context)) {
+                        hadFailure = true;
+                        break;
+                    }
+                    if (itemSeq > highestDeliveredSeq) {
+                        highestDeliveredSeq = itemSeq;
                     }
                 }
             }
 
-            if (latestSeq > lastSeq) {
-                updateLastSeqIfHigher(context, latestSeq);
+            if (!hadFailure && (items == null || items.length() == 0)) {
+                if (latestSeq > lastSeq) {
+                    updateLastSeqIfHigher(context, latestSeq);
+                }
+            } else if (highestDeliveredSeq > lastSeq) {
+                updateLastSeqIfHigher(context, highestDeliveredSeq);
             }
             return true;
         } catch (Exception ignored) {
