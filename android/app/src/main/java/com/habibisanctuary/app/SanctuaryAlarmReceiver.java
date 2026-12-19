@@ -9,6 +9,8 @@ import android.content.BroadcastReceiver;
 import android.content.Context;
 import android.content.Intent;
 import android.content.SharedPreferences;
+import android.graphics.Bitmap;
+import android.graphics.BitmapFactory;
 import android.media.AudioAttributes;
 import android.media.RingtoneManager;
 import android.net.Uri;
@@ -41,72 +43,157 @@ public class SanctuaryAlarmReceiver extends BroadcastReceiver {
     public static final String EXTRA_IS_EXACT_ADHAN = "sanctuary_is_exact_adhan";
     public static final String EXTRA_ADHAN_URL = "sanctuary_adhan_url";
 
+    private static final String[] LEGACY_CHANNELS = new String[]{
+        "prayer_v2", "adhkar_v2", "tahajjud_v2", "whitedays_v2", "whitedays_v3",
+        "islamicdays_v2", "ramadan_v2", "khatam_v2", "premium_v2", "noortalk_v2",
+        "community_v2", "system_v2"
+    };
+
+    private static volatile boolean legacyChannelsCleaned = false;
+
     public static String normalizeChannelId(String rawChannelId) {
         if (rawChannelId == null || rawChannelId.trim().isEmpty()) {
-            return "prayer_v2";
+            return "prayer_v4";
         }
-        String c = rawChannelId.trim().toLowerCase();
-        if (c.equals("whitedays") || c.equals("whitedays_v2") || c.equals("whitedays_v3")) {
-            return "whitedays_v3";
+        if ("prayer_adhan_v5".equalsIgnoreCase(rawChannelId.trim()) || "athan".equalsIgnoreCase(rawChannelId.trim())) {
+            return "prayer_adhan_v5";
         }
-        if (c.equals("islamicdays") || c.equals("islamic_days") || c.equals("special_days") || c.equals("islamicdays_v2")) {
-            return "islamicdays_v2";
-        }
-        if (c.endsWith("_v2") || c.endsWith("_v3")) {
-            return c;
-        }
+        String c = rawChannelId.trim().toLowerCase().replaceAll("_v[2345]$", "");
         switch (c) {
+            case "prayer_adhan":
+                return "prayer_adhan_v5";
+            case "whitedays":
+            case "white_days":
+                return "whitedays_v4";
+            case "islamicdays":
+            case "islamic_days":
+            case "special_days":
+                return "islamicdays_v4";
             case "ramadan":
-                return "ramadan_v2";
+                return "ramadan_v4";
             case "tahajjud":
-                return "tahajjud_v2";
+                return "tahajjud_v4";
             case "khatam":
             case "khatam_video":
             case "video":
-                return "khatam_v2";
+                return "khatam_v4";
             case "premium":
             case "billing":
             case "subscription":
-                return "premium_v2";
+                return "premium_v4";
             case "noortalk":
             case "feed":
             case "feed_new_post":
+            case "feed_new_story":
             case "feed_follow":
             case "feed_follow_back":
             case "feed_comment":
             case "feed_reply":
             case "post_like":
+            case "story_like":
+            case "story_comment":
             case "follow":
             case "followers":
             case "following":
-                return "noortalk_v2";
+                return "noortalk_v4";
+            case "market":
+            case "market_listing":
+            case "market_inquiry":
+            case "halal_suq":
+                return "market_v4";
             case "adhkar":
             case "hadith":
-                return "adhkar_v2";
+                return "adhkar_v4";
             case "community":
-            case "market":
             case "chat":
             case "chat_message":
             case "chat_request":
             case "chat_request_accepted":
             case "friend_request":
-                return "community_v2";
+                return "community_v4";
             case "system":
             case "updates":
             case "rewards":
-                return "system_v2";
+            case "announcement":
+                return "system_v4";
             case "prayer":
+            case "prayers":
+            case "next_prayer":
             default:
-                return "prayer_v2";
+                return "prayer_v4";
         }
     }
 
     public static boolean isAlarmStreamChannel(String normalizedChannelId) {
-        return "prayer_v2".equals(normalizedChannelId)
-            || "ramadan_v2".equals(normalizedChannelId)
-            || "tahajjud_v2".equals(normalizedChannelId)
-            || "whitedays_v3".equals(normalizedChannelId)
-            || "adhkar_v2".equals(normalizedChannelId);
+        return "prayer_adhan_v5".equals(normalizedChannelId)
+            || "prayer_v4".equals(normalizedChannelId)
+            || "ramadan_v4".equals(normalizedChannelId)
+            || "tahajjud_v4".equals(normalizedChannelId)
+            || "whitedays_v4".equals(normalizedChannelId)
+            || "adhkar_v4".equals(normalizedChannelId);
+    }
+
+    public static boolean isInstantMessageChannel(String normalizedChannelId) {
+        return "community_v4".equals(normalizedChannelId)
+            || "noortalk_v4".equals(normalizedChannelId);
+    }
+
+    private static long[] resolveVibrationPattern(String channelId) {
+        if (isAlarmStreamChannel(channelId)) {
+            return new long[]{0L, 480L, 180L, 480L, 180L, 480L};
+        }
+        if (isInstantMessageChannel(channelId)) {
+            // Crisp WhatsApp-style double-pulse vibration
+            return new long[]{0L, 320L, 140L, 320L};
+        }
+        return new long[]{0L, 360L, 160L, 360L};
+    }
+
+    private static int resolveAccentColor(String channelId) {
+        if ("tahajjud_v4".equals(channelId)) return 0xFF9333EA;
+        if ("whitedays_v4".equals(channelId) || "islamicdays_v4".equals(channelId) || "premium_v4".equals(channelId)) {
+            return 0xFFF59E0B;
+        }
+        if ("market_v4".equals(channelId)) return 0xFF0D9488;
+        if ("noortalk_v4".equals(channelId)) return 0xFF059669;
+        return 0xFF10B981;
+    }
+
+    private static String resolveSubText(String channelId) {
+        switch (channelId) {
+            case "community_v4":
+                return "Habibi Chat";
+            case "noortalk_v4":
+                return "NoorTalk";
+            case "market_v4":
+                return "Halal Suq";
+            case "khatam_v4":
+                return "Khatam Journey";
+            case "tahajjud_v4":
+                return "Tahajjud Alarm";
+            case "ramadan_v4":
+                return "Ramadan Alerts";
+            case "whitedays_v4":
+                return "White Days";
+            case "islamicdays_v4":
+                return "Islamic Calendar";
+            case "adhkar_v4":
+                return "Daily Adhkar";
+            case "premium_v4":
+                return "Sanctuary Pass";
+            case "system_v4":
+                return "Sanctuary Alert";
+            default:
+                return "Prayer & Adhan";
+        }
+    }
+
+    private static Bitmap loadAppLargeIcon(Context context) {
+        try {
+            return BitmapFactory.decodeResource(context.getResources(), R.mipmap.ic_launcher);
+        } catch (Exception ignored) {
+            return null;
+        }
     }
 
     /**
@@ -130,7 +217,7 @@ public class SanctuaryAlarmReceiver extends BroadcastReceiver {
                 "HabibiSanctuary::LockScreenWake"
             );
             screenLock.setReferenceCounted(false);
-            screenLock.acquire(4500L);
+            screenLock.acquire(5000L);
         } catch (Exception ignored) {}
     }
 
@@ -150,6 +237,7 @@ public class SanctuaryAlarmReceiver extends BroadcastReceiver {
         return new NotificationCompat.Builder(context, channelId)
             .setSmallIcon(R.drawable.ic_stat_sanctuary)
             .setColor(accentColor)
+            .setSubText(resolveSubText(channelId))
             .setContentTitle(title)
             .setContentText(body)
             .setStyle(new NotificationCompat.BigTextStyle().bigText(body))
@@ -160,6 +248,13 @@ public class SanctuaryAlarmReceiver extends BroadcastReceiver {
     }
 
     public static Uri resolveSoundUri(String normalizedChannelId) {
+        return resolveSoundUri(null, normalizedChannelId);
+    }
+
+    public static Uri resolveSoundUri(Context context, String normalizedChannelId) {
+        if (context != null && "prayer_adhan_v5".equals(normalizedChannelId)) {
+            return Uri.parse("android.resource://" + context.getPackageName() + "/" + R.raw.adhan_sanctuary);
+        }
         Uri soundUri = RingtoneManager.getDefaultUri(
             isAlarmStreamChannel(normalizedChannelId)
                 ? RingtoneManager.TYPE_ALARM
@@ -174,19 +269,49 @@ public class SanctuaryAlarmReceiver extends BroadcastReceiver {
         return soundUri;
     }
 
+    public static synchronized boolean markAndCheckPrayerAdhanRecentlyFired(Context context, String prayerName) {
+        if (context == null || prayerName == null || prayerName.trim().isEmpty()) return false;
+        try {
+            SharedPreferences prefs = context.getApplicationContext().getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE);
+            String key = "adhan_fired_" + prayerName.trim().toLowerCase();
+            long now = System.currentTimeMillis();
+            long last = prefs.getLong(key, 0L);
+            if (last > 0L && (now - last) < 20L * 60L * 1000L) {
+                return true;
+            }
+            prefs.edit().putLong(key, now).apply();
+        } catch (Exception ignored) {}
+        return false;
+    }
+
     public static void ensureAllChannels(Context context) {
         if (context == null) return;
-        ensureChannel(context, "prayer_v2");
-        ensureChannel(context, "adhkar_v2");
-        ensureChannel(context, "tahajjud_v2");
-        ensureChannel(context, "whitedays_v3");
-        ensureChannel(context, "islamicdays_v2");
-        ensureChannel(context, "ramadan_v2");
-        ensureChannel(context, "khatam_v2");
-        ensureChannel(context, "premium_v2");
-        ensureChannel(context, "noortalk_v2");
-        ensureChannel(context, "community_v2");
-        ensureChannel(context, "system_v2");
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O && !legacyChannelsCleaned) {
+            legacyChannelsCleaned = true;
+            try {
+                NotificationManager nm = (NotificationManager) context.getSystemService(Context.NOTIFICATION_SERVICE);
+                if (nm != null) {
+                    for (String oldId : LEGACY_CHANNELS) {
+                        if (nm.getNotificationChannel(oldId) != null) {
+                            nm.deleteNotificationChannel(oldId);
+                        }
+                    }
+                }
+            } catch (Exception ignored) {}
+        }
+        ensureChannel(context, "prayer_adhan_v5");
+        ensureChannel(context, "prayer_v4");
+        ensureChannel(context, "adhkar_v4");
+        ensureChannel(context, "tahajjud_v4");
+        ensureChannel(context, "whitedays_v4");
+        ensureChannel(context, "islamicdays_v4");
+        ensureChannel(context, "ramadan_v4");
+        ensureChannel(context, "khatam_v4");
+        ensureChannel(context, "premium_v4");
+        ensureChannel(context, "noortalk_v4");
+        ensureChannel(context, "community_v4");
+        ensureChannel(context, "market_v4");
+        ensureChannel(context, "system_v4");
     }
 
     @Override
@@ -223,29 +348,42 @@ public class SanctuaryAlarmReceiver extends BroadcastReceiver {
 
             ensureChannel(context, channelId);
 
-            if (isExactAdhan || "tahajjud_v2".equals(channelId)) {
+            if (isExactAdhan || "tahajjud_v4".equals(channelId)) {
+                if (isExactAdhan && prayerName != null && !prayerName.trim().isEmpty()) {
+                    if (markAndCheckPrayerAdhanRecentlyFired(context, prayerName)) {
+                        if (alarmKey != null && !alarmKey.isEmpty()) {
+                            removeAlarmFromPrefs(context, alarmKey);
+                        }
+                        return;
+                    }
+                }
                 try {
                     Intent serviceIntent = new Intent(context, SanctuaryAdhanService.class);
                     serviceIntent.setAction(SanctuaryAdhanService.ACTION_PLAY_ADHAN);
                     serviceIntent.putExtra(EXTRA_TITLE, title);
                     serviceIntent.putExtra(EXTRA_BODY, body);
-                    serviceIntent.putExtra(EXTRA_CHANNEL_ID, channelId);
+                    serviceIntent.putExtra(EXTRA_CHANNEL_ID, isExactAdhan ? "prayer_adhan_v5" : channelId);
                     serviceIntent.putExtra(EXTRA_ACTION_URL, actionUrl);
                     serviceIntent.putExtra(EXTRA_PRAYER_NAME, prayerName);
                     serviceIntent.putExtra(EXTRA_PRAYER_TIME, prayerTime);
                     serviceIntent.putExtra(EXTRA_IS_EXACT_ADHAN, isExactAdhan);
                     serviceIntent.putExtra(EXTRA_ADHAN_URL, adhanUrl);
                     ContextCompat.startForegroundService(context, serviceIntent);
+                    SanctuaryPushSyncReceiver.recordAlertShownNow(context);
                     if (alarmKey != null && !alarmKey.isEmpty()) {
                         removeAlarmFromPrefs(context, alarmKey);
                     }
                     return;
                 } catch (Exception fgErr) {
-                    android.util.Log.w("SanctuaryAlarmReceiver", "Foreground Adhan service unavailable in background; falling back to high-priority notification.", fgErr);
+                    android.util.Log.w("SanctuaryAlarmReceiver", "Foreground Adhan service unavailable in background; falling back to bundled Adhan notification.", fgErr);
+                    if (isExactAdhan) {
+                        channelId = "prayer_adhan_v5";
+                        ensureChannel(context, channelId);
+                    }
                 }
             }
 
-            boolean isTahajjud = "tahajjud_v2".equals(channelId);
+            boolean isTahajjud = "tahajjud_v4".equals(channelId);
             String resolvedActionUrl = actionUrl;
             if (isTahajjud && (resolvedActionUrl == null || !resolvedActionUrl.contains("tahajjud="))) {
                 resolvedActionUrl = "/?tahajjud=ringing&time=" + Uri.encode(prayerTime != null ? prayerTime : "") + "#/resources?resId=adhkar&category=sleep";
@@ -272,16 +410,14 @@ public class SanctuaryAlarmReceiver extends BroadcastReceiver {
                 PendingIntent.FLAG_UPDATE_CURRENT | PendingIntent.FLAG_IMMUTABLE
             );
 
-            Uri soundUri = resolveSoundUri(channelId);
+            Uri soundUri = resolveSoundUri(context, channelId);
 
-            boolean isWhiteDay = "whitedays_v3".equals(channelId);
-            boolean isIslamicDay = "islamicdays_v2".equals(channelId);
-            int accentColor = isTahajjud
-                ? 0xFF9333EA
-                : ((isWhiteDay || isIslamicDay) ? 0xFFF59E0B : 0xFF10B981);
+            boolean isWhiteDay = "whitedays_v4".equals(channelId);
+            boolean isIslamicDay = "islamicdays_v4".equals(channelId);
+            int accentColor = resolveAccentColor(channelId);
             String category = isAlarmStreamChannel(channelId)
                 ? NotificationCompat.CATEGORY_ALARM
-                : NotificationCompat.CATEGORY_REMINDER;
+                : (isInstantMessageChannel(channelId) ? NotificationCompat.CATEGORY_MESSAGE : NotificationCompat.CATEGORY_REMINDER);
 
             Notification publicNotif = buildPublicVersion(
                 context,
@@ -295,6 +431,7 @@ public class SanctuaryAlarmReceiver extends BroadcastReceiver {
             NotificationCompat.Builder builder = new NotificationCompat.Builder(context, channelId)
                 .setSmallIcon(R.drawable.ic_stat_sanctuary)
                 .setColor(accentColor)
+                .setSubText(resolveSubText(channelId))
                 .setContentTitle(title)
                 .setContentText(body)
                 .setStyle(new NotificationCompat.BigTextStyle().bigText(body))
@@ -302,13 +439,20 @@ public class SanctuaryAlarmReceiver extends BroadcastReceiver {
                 .setCategory(category)
                 .setVisibility(NotificationCompat.VISIBILITY_PUBLIC)
                 .setPublicVersion(publicNotif)
+                .setShowWhen(true)
+                .setWhen(System.currentTimeMillis())
                 .setAutoCancel(true)
-                .setVibrate(new long[]{0L, 420L, 180L, 420L})
+                .setVibrate(resolveVibrationPattern(channelId))
                 .setDefaults(NotificationCompat.DEFAULT_LIGHTS)
                 .setContentIntent(contentPendingIntent);
 
+            Bitmap largeIcon = loadAppLargeIcon(context);
+            if (largeIcon != null) {
+                builder.setLargeIcon(largeIcon);
+            }
+
             boolean isWhiteDaySuhoorAlarm = isWhiteDay && title.toLowerCase().contains("white day fast");
-            boolean isPriorityMorningEvening = "adhkar_v2".equals(channelId);
+            boolean isPriorityMorningEvening = "adhkar_v4".equals(channelId);
             if (isExactAdhan || isTahajjud || isWhiteDaySuhoorAlarm || isPriorityMorningEvening) {
                 builder.setFullScreenIntent(contentPendingIntent, true);
             }
@@ -332,7 +476,7 @@ public class SanctuaryAlarmReceiver extends BroadcastReceiver {
                 );
                 builder.addAction(0, "Snooze 10m", snoozePi);
                 builder.addAction(0, "Tahajjud Duas", contentPendingIntent);
-            } else if ("adhkar_v2".equals(channelId)) {
+            } else if ("adhkar_v4".equals(channelId)) {
                 String listenUrl = (resolvedActionUrl != null && !resolvedActionUrl.trim().isEmpty())
                     ? (resolvedActionUrl.contains("autoplay=") ? resolvedActionUrl : (resolvedActionUrl.contains("?") ? resolvedActionUrl + "&autoplay=true" : resolvedActionUrl + "?autoplay=true"))
                     : "/#/resources?resId=adhkar&category=morning&autoplay=true";
@@ -346,7 +490,7 @@ public class SanctuaryAlarmReceiver extends BroadcastReceiver {
                     PendingIntent.FLAG_UPDATE_CURRENT | PendingIntent.FLAG_IMMUTABLE
                 );
                 builder.addAction(0, "Listen Adhkar", listenPi);
-            } else if ("prayer_v2".equals(channelId) && isExactAdhan) {
+            } else if ("prayer_v4".equals(channelId) && isExactAdhan) {
                 String adhanActionUrl = (prayerName != null && !prayerName.trim().isEmpty())
                     ? "/?athan=" + Uri.encode(prayerName) + "&time=" + Uri.encode(prayerTime != null ? prayerTime : "") + "&autoplay=true#/adhan"
                     : "/#/adhan";
@@ -360,7 +504,7 @@ public class SanctuaryAlarmReceiver extends BroadcastReceiver {
                     PendingIntent.FLAG_UPDATE_CURRENT | PendingIntent.FLAG_IMMUTABLE
                 );
                 builder.addAction(0, "Listen Adhan", adhanPi);
-            } else if ("khatam_v2".equals(channelId)) {
+            } else if ("khatam_v4".equals(channelId)) {
                 String khatamUrl = (actionUrl != null && !actionUrl.trim().isEmpty()) ? actionUrl : "/#/khatam";
                 Intent khatamIntent = new Intent(context, MainActivity.class);
                 khatamIntent.setFlags(Intent.FLAG_ACTIVITY_NEW_TASK | Intent.FLAG_ACTIVITY_CLEAR_TOP | Intent.FLAG_ACTIVITY_SINGLE_TOP);
@@ -372,7 +516,7 @@ public class SanctuaryAlarmReceiver extends BroadcastReceiver {
                     PendingIntent.FLAG_UPDATE_CURRENT | PendingIntent.FLAG_IMMUTABLE
                 );
                 builder.addAction(0, "Watch Video", khatamPi);
-            } else if ("premium_v2".equals(channelId)) {
+            } else if ("premium_v4".equals(channelId)) {
                 Intent premiumIntent = new Intent(context, MainActivity.class);
                 premiumIntent.setFlags(Intent.FLAG_ACTIVITY_NEW_TASK | Intent.FLAG_ACTIVITY_CLEAR_TOP | Intent.FLAG_ACTIVITY_SINGLE_TOP);
                 premiumIntent.putExtra(EXTRA_ACTION_URL, "/#/premium");
@@ -383,7 +527,7 @@ public class SanctuaryAlarmReceiver extends BroadcastReceiver {
                     PendingIntent.FLAG_UPDATE_CURRENT | PendingIntent.FLAG_IMMUTABLE
                 );
                 builder.addAction(0, "View Plans", premiumPi);
-            } else if ("noortalk_v2".equals(channelId)) {
+            } else if ("noortalk_v4".equals(channelId)) {
                 String feedUrl = (actionUrl != null && !actionUrl.trim().isEmpty()) ? actionUrl : "/#/feed";
                 Intent feedIntent = new Intent(context, MainActivity.class);
                 feedIntent.setFlags(Intent.FLAG_ACTIVITY_NEW_TASK | Intent.FLAG_ACTIVITY_CLEAR_TOP | Intent.FLAG_ACTIVITY_SINGLE_TOP);
@@ -395,6 +539,10 @@ public class SanctuaryAlarmReceiver extends BroadcastReceiver {
                     PendingIntent.FLAG_UPDATE_CURRENT | PendingIntent.FLAG_IMMUTABLE
                 );
                 builder.addAction(0, "Open NoorTalk", feedPi);
+            } else if ("market_v4".equals(channelId)) {
+                builder.addAction(0, "Open Halal Suq", contentPendingIntent);
+            } else if ("community_v4".equals(channelId)) {
+                builder.addAction(0, "Open Chat", contentPendingIntent);
             } else if (isWhiteDay || isIslamicDay) {
                 builder.addAction(0, "Hijri Calendar", contentPendingIntent);
             }
@@ -403,6 +551,7 @@ public class SanctuaryAlarmReceiver extends BroadcastReceiver {
             NotificationManager nm = (NotificationManager) context.getSystemService(Context.NOTIFICATION_SERVICE);
             if (nm != null) {
                 nm.notify(requestCode, builder.build());
+                SanctuaryPushSyncReceiver.recordAlertShownNow(context);
             }
 
             if (alarmKey != null && !alarmKey.isEmpty()) {
@@ -418,12 +567,26 @@ public class SanctuaryAlarmReceiver extends BroadcastReceiver {
         }
     }
 
+    private static final long MIN_ALARM_GAP_MS = 10L * 60L * 1000L; // 10 minutes between alarms
+
     public static void scheduleAlarmList(Context context, JSONArray alarmsArray) {
         if (context == null || alarmsArray == null) return;
         ensureAllChannels(context);
         SharedPreferences prefs = context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE);
         JSONObject map = loadMap(prefs);
         long now = System.currentTimeMillis();
+        pruneExpired(map, now);
+
+        List<Long> occupiedTimes = new ArrayList<>();
+        Iterator<String> existingKeys = map.keys();
+        while (existingKeys.hasNext()) {
+            String ek = existingKeys.next();
+            JSONObject existing = map.optJSONObject(ek);
+            if (existing != null) {
+                long t = existing.optLong("triggerAtMs", 0L);
+                if (t > now) occupiedTimes.add(t);
+            }
+        }
 
         for (int i = 0; i < alarmsArray.length(); i++) {
             JSONObject item = alarmsArray.optJSONObject(i);
@@ -433,15 +596,33 @@ public class SanctuaryAlarmReceiver extends BroadcastReceiver {
             if (key.isEmpty() || triggerAtMs <= now) continue;
 
             try {
+                boolean isExactAdhan = item.optBoolean("isExactPrayerAdhan", false);
+                if (!isExactAdhan) {
+                    int guard = 0;
+                    while (guard < 24) {
+                        boolean collision = false;
+                        for (Long occ : occupiedTimes) {
+                            if (Math.abs(triggerAtMs - occ) < MIN_ALARM_GAP_MS) {
+                                collision = true;
+                                break;
+                            }
+                        }
+                        if (!collision) break;
+                        triggerAtMs += MIN_ALARM_GAP_MS;
+                        guard++;
+                    }
+                    item.put("triggerAtMs", triggerAtMs);
+                }
+                occupiedTimes.add(triggerAtMs);
+
                 int requestCode = item.optInt("requestCode", stableRequestCode(key));
                 item.put("requestCode", requestCode);
-                item.put("channelId", normalizeChannelId(item.optString("channelId", "prayer_v2")));
+                item.put("channelId", normalizeChannelId(item.optString("channelId", "prayer_v4")));
                 map.put(key, item);
                 schedulePlatformAlarm(context, item);
             } catch (Exception ignored) {}
         }
 
-        pruneExpired(map, now);
         prefs.edit().putString(KEY_MAP, map.toString()).apply();
     }
 
@@ -502,7 +683,7 @@ public class SanctuaryAlarmReceiver extends BroadcastReceiver {
         String key = item.optString("key", "");
         long triggerAtMs = item.optLong("triggerAtMs", 0L);
         int requestCode = item.optInt("requestCode", stableRequestCode(key));
-        String channelId = normalizeChannelId(item.optString("channelId", "prayer_v2"));
+        String channelId = normalizeChannelId(item.optString("channelId", "prayer_v4"));
         String actionUrl = item.optString("actionUrl", "/#/notifications");
 
         Intent intent = new Intent(context, SanctuaryAlarmReceiver.class);
@@ -526,10 +707,11 @@ public class SanctuaryAlarmReceiver extends BroadcastReceiver {
         );
 
         boolean useAlarmClock = isAlarmStreamChannel(channelId)
-            || "adhkar_v2".equals(channelId)
-            || "islamicdays_v2".equals(channelId)
-            || "khatam_v2".equals(channelId)
-            || "noortalk_v2".equals(channelId);
+            || "islamicdays_v4".equals(channelId)
+            || "khatam_v4".equals(channelId)
+            || "noortalk_v4".equals(channelId)
+            || "community_v4".equals(channelId)
+            || "market_v4".equals(channelId);
         Intent showIntent = new Intent(context, MainActivity.class);
         showIntent.setFlags(Intent.FLAG_ACTIVITY_NEW_TASK | Intent.FLAG_ACTIVITY_CLEAR_TOP | Intent.FLAG_ACTIVITY_SINGLE_TOP);
         showIntent.putExtra(EXTRA_ACTION_URL, actionUrl);
@@ -591,80 +773,87 @@ public class SanctuaryAlarmReceiver extends BroadcastReceiver {
         NotificationManager nm = (NotificationManager) context.getSystemService(Context.NOTIFICATION_SERVICE);
         if (nm == null) return;
 
-        if ("whitedays_v3".equals(channelId)) {
-            try {
-                if (nm.getNotificationChannel("whitedays_v2") != null) {
-                    nm.deleteNotificationChannel("whitedays_v2");
-                }
-            } catch (Exception ignored) {}
-        }
-
         if (nm.getNotificationChannel(channelId) != null) return;
 
         String name;
         String desc;
         switch (channelId) {
-            case "ramadan_v2":
+            case "prayer_adhan_v5":
+                name = "Exact Prayer Adhan Call";
+                desc = "Full loud Call to Prayer (Adhan) alarm when each prayer enters";
+                break;
+            case "ramadan_v4":
                 name = "Ramadan Suhoor & Iftar";
-                desc = "Suhoor, Imsak, Golden Iftar Dua, and Taraweeh background alerts";
+                desc = "Loud Suhoor, Imsak, Golden Iftar Dua, and Taraweeh background alerts";
                 break;
-            case "tahajjud_v2":
+            case "tahajjud_v4":
                 name = "Tahajjud & Night Vigil";
-                desc = "Last third of the night prayer wake-up alarms";
+                desc = "Loud last third of the night prayer wake-up alarms";
                 break;
-            case "whitedays_v3":
+            case "whitedays_v4":
                 name = "White Days (Ayyam al-Beed) Alarms";
-                desc = "Active alarm-priority advance and Suhoor reminders for the 13th, 14th, and 15th of each Hijri month";
+                desc = "Loud alarm-priority reminders for the 13th, 14th, and 15th of each Hijri month";
                 break;
-            case "islamicdays_v2":
+            case "islamicdays_v4":
                 name = "Special Islamic Days & New Months";
-                desc = "Blessed days of every Hijri month including Ashura, Rajab, Sha'ban, Ramadan, Arafah, and Eids";
+                desc = "Loud alerts for Ashura, Rajab, Sha'ban, Ramadan, Arafah, and Eids";
                 break;
-            case "adhkar_v2":
+            case "adhkar_v4":
                 name = "Daily Adhkar & Duas";
-                desc = "Morning, evening, and bedtime remembrance alerts with sound";
+                desc = "Loud morning, evening, and bedtime remembrance alerts";
                 break;
-            case "community_v2":
-                name = "Sanctuary Community";
-                desc = "Announcements, NoorTalk replies, and community updates";
+            case "community_v4":
+                name = "Habibi Chat & Messages";
+                desc = "Loud instant WhatsApp-style alerts for direct messages, group chats, and friend requests";
                 break;
-            case "khatam_v2":
+            case "market_v4":
+                name = "Halal Suq Marketplace";
+                desc = "Loud alerts for new Halal Suq products and buyer/seller inquiries";
+                break;
+            case "khatam_v4":
                 name = "Khatam Journey & Videos";
-                desc = "Daily Khatam Journey reminders, teachings, Tafsir, and Quran recitation video broadcasts";
+                desc = "Loud alerts for Khatam Journey reminders, Tafsir, and Quran recitation videos";
                 break;
-            case "premium_v2":
+            case "premium_v4":
                 name = "Premium & Sanctuary Pass";
-                desc = "Payment, trial, and renewal reminders for your Habibi Sanctuary Pass";
+                desc = "Loud alerts for Sanctuary Pass activations, renewals, and perks";
                 break;
-            case "noortalk_v2":
-                name = "NoorTalk & Followers";
-                desc = "Daily follower updates, follow-backs, comments, likes, and new NoorTalk reflections";
+            case "noortalk_v4":
+                name = "NoorTalk Posts, Stories & Replies";
+                desc = "Loud instant alerts for NoorTalk posts, stories, comments, likes, and followers";
                 break;
-            case "system_v2":
-                name = "Sanctuary Updates & Rewards";
-                desc = "Daily Hasanat rewards, subscription reminders, and system alerts";
+            case "system_v4":
+                name = "Sanctuary Announcements & Rewards";
+                desc = "Loud alerts for sanctuary announcements, Hasanat rewards, and important updates";
                 break;
             default:
                 name = "Prayer & Adhan Alarms";
-                desc = "Exact prayer time Adhan and 15-minute advance alerts";
+                desc = "Loud exact prayer time Adhan and 15-minute advance alerts";
                 break;
         }
 
         NotificationChannel channel = new NotificationChannel(channelId, name, NotificationManager.IMPORTANCE_HIGH);
         channel.setDescription(desc);
         channel.enableLights(true);
+        channel.setLightColor(resolveAccentColor(channelId));
         channel.enableVibration(true);
-        channel.setVibrationPattern(new long[]{0L, 420L, 180L, 420L});
+        channel.setVibrationPattern(resolveVibrationPattern(channelId));
         channel.setShowBadge(true);
         channel.setBypassDnd(isAlarmStreamChannel(channelId));
         channel.setLockscreenVisibility(android.app.Notification.VISIBILITY_PUBLIC);
 
-        Uri soundUri = resolveSoundUri(channelId);
+        Uri soundUri = resolveSoundUri(context, channelId);
         if (soundUri != null) {
+            int usage;
+            if (isAlarmStreamChannel(channelId)) {
+                usage = AudioAttributes.USAGE_ALARM;
+            } else if (isInstantMessageChannel(channelId)) {
+                usage = AudioAttributes.USAGE_NOTIFICATION_COMMUNICATION_INSTANT;
+            } else {
+                usage = AudioAttributes.USAGE_NOTIFICATION_EVENT;
+            }
             AudioAttributes attrs = new AudioAttributes.Builder()
-                .setUsage(isAlarmStreamChannel(channelId)
-                    ? AudioAttributes.USAGE_ALARM
-                    : AudioAttributes.USAGE_NOTIFICATION)
+                .setUsage(usage)
                 .setContentType(AudioAttributes.CONTENT_TYPE_SONIFICATION)
                 .build();
             channel.setSound(soundUri, attrs);
@@ -745,23 +934,16 @@ public class SanctuaryAlarmReceiver extends BroadcastReceiver {
             PendingIntent pi = PendingIntent.getActivity(appCtx, requestCode, launchIntent, piFlags);
 
             boolean isAlarmChannel = isAlarmStreamChannel(channelId);
-            boolean isCommunity = "community_v2".equals(channelId);
-            boolean isMaxPriority = isAlarmChannel
-                || isCommunity
-                || "khatam_v2".equals(channelId)
-                || "premium_v2".equals(channelId)
-                || "noortalk_v2".equals(channelId);
+            boolean isCommunity = "community_v4".equals(channelId);
+            boolean isNoorTalk = "noortalk_v4".equals(channelId);
             String category = isAlarmChannel
                 ? NotificationCompat.CATEGORY_ALARM
-                : (isCommunity ? NotificationCompat.CATEGORY_MESSAGE : NotificationCompat.CATEGORY_REMINDER);
-            Uri soundUri = resolveSoundUri(channelId);
+                : ((isCommunity || isNoorTalk) ? NotificationCompat.CATEGORY_MESSAGE : NotificationCompat.CATEGORY_REMINDER);
+            Uri soundUri = resolveSoundUri(appCtx, channelId);
 
             String safeTitle = (title != null && !title.trim().isEmpty()) ? title.trim() : "Habibi Sanctuary";
             String safeBody = body != null ? body : "";
-
-            int accentColor = "tahajjud_v2".equals(channelId)
-                ? 0xFF9333EA
-                : (("whitedays_v3".equals(channelId) || "islamicdays_v2".equals(channelId)) ? 0xFFF59E0B : 0xFF10B981);
+            int accentColor = resolveAccentColor(channelId);
 
             Notification publicNotif = buildPublicVersion(
                 appCtx,
@@ -775,31 +957,48 @@ public class SanctuaryAlarmReceiver extends BroadcastReceiver {
             NotificationCompat.Builder builder = new NotificationCompat.Builder(appCtx, channelId)
                 .setSmallIcon(R.drawable.ic_stat_sanctuary)
                 .setColor(accentColor)
+                .setSubText(resolveSubText(channelId))
                 .setContentTitle(safeTitle)
                 .setContentText(safeBody)
                 .setStyle(new NotificationCompat.BigTextStyle().bigText(safeBody))
-                .setPriority(isMaxPriority ? NotificationCompat.PRIORITY_MAX : NotificationCompat.PRIORITY_HIGH)
+                .setPriority(NotificationCompat.PRIORITY_MAX)
                 .setCategory(category)
                 .setVisibility(NotificationCompat.VISIBILITY_PUBLIC)
                 .setPublicVersion(publicNotif)
+                .setShowWhen(true)
+                .setWhen(System.currentTimeMillis())
                 .setAutoCancel(true)
-                .setDefaults(NotificationCompat.DEFAULT_VIBRATE | NotificationCompat.DEFAULT_LIGHTS)
+                .setVibrate(resolveVibrationPattern(channelId))
+                .setDefaults(NotificationCompat.DEFAULT_LIGHTS)
                 .setContentIntent(pi);
 
-            if ("tahajjud_v2".equals(channelId)) {
+            if ("prayer_adhan_v5".equals(channelId)) {
+                builder.setFullScreenIntent(pi, true);
+            }
+
+            Bitmap largeIcon = loadAppLargeIcon(appCtx);
+            if (largeIcon != null) {
+                builder.setLargeIcon(largeIcon);
+            }
+
+            if ("tahajjud_v4".equals(channelId)) {
                 builder.addAction(0, "Tahajjud Duas", pi);
-            } else if ("prayer_v2".equals(channelId)) {
+            } else if ("prayer_v4".equals(channelId) || "prayer_adhan_v5".equals(channelId)) {
                 builder.addAction(0, "Open Prayers", pi);
-            } else if ("whitedays_v3".equals(channelId) || "islamicdays_v2".equals(channelId)) {
+            } else if ("whitedays_v4".equals(channelId) || "islamicdays_v4".equals(channelId)) {
                 builder.addAction(0, "Hijri Calendar", pi);
-            } else if ("khatam_v2".equals(channelId)) {
+            } else if ("khatam_v4".equals(channelId)) {
                 builder.addAction(0, "Watch Video", pi);
-            } else if ("premium_v2".equals(channelId)) {
+            } else if ("premium_v4".equals(channelId)) {
                 builder.addAction(0, "View Plans", pi);
-            } else if ("noortalk_v2".equals(channelId)) {
+            } else if (isNoorTalk) {
                 builder.addAction(0, "Open NoorTalk", pi);
+            } else if ("market_v4".equals(channelId)) {
+                builder.addAction(0, "Open Halal Suq", pi);
             } else if (isCommunity) {
                 builder.addAction(0, safeActionUrl.contains("tab=requests") ? "View Requests" : "Open Chat", pi);
+            } else {
+                builder.addAction(0, "Open Sanctuary", pi);
             }
 
             if (soundUri != null) {

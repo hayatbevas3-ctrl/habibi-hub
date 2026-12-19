@@ -1,4 +1,4 @@
-import React, { Suspense, lazy, useState, useEffect, useRef, useMemo, useCallback } from 'react';
+import React, { Suspense, useState, useEffect, useRef, useMemo, useCallback } from 'react';
 import { motion, AnimatePresence } from 'motion/react';
 import { useNavigate, useLocation, Routes, Route, Navigate } from 'react-router-dom';
 import { Capacitor } from '@capacitor/core';
@@ -39,7 +39,7 @@ import {
   AlertTriangle
 } from 'lucide-react';
 import { NAVIGATION_TABS, SURAH_LIST, JUZ_LIST, GLOBAL_ADHAN_LIST } from './constants.ts';
-import { getAudioStreamUrl } from './lib/api.ts';
+import { apiFetch, getAudioStreamUrl } from './lib/api.ts';
 import { Surah, Ayah } from './types.ts';
 import { auth, onAuthStateChanged, signOut, provisionUserInFirestore, testConnection, User as FirebaseUser } from './lib/sanctuaryAuth.ts';
 import { authStatePersistence } from './lib/authStatePersistence.ts';
@@ -77,43 +77,45 @@ import GlobalQuranPlayerBar from './components/GlobalQuranPlayerBar.tsx';
 import GlobalNavigationControls from './components/GlobalNavigationControls.tsx';
 import SponsorsDrawerSection from './components/SponsorsDrawerSection.tsx';
 import AdminRouteGuard from './components/AdminRouteGuard.tsx';
+import ConfirmDialog from './components/ConfirmDialog.tsx';
 import type { PremiumActivationDetails } from './components/PremiumGateway.tsx';
+import AdhanCallerModal from './components/AdhanCallerModal.tsx';
+import TahajjudAlarmModal from './components/TahajjudAlarmModal.tsx';
+import { lazyWithRetry } from './lib/lazyWithRetry.ts';
 
-// Lazy-loaded Routes & Conditional Modals (Keeps APK/AAB startup fast and lag-free)
-const BookmarksView = lazy(() => import('./components/BookmarksView.tsx'));
-const SettingsView = lazy(() => import('./components/SettingsView.tsx'));
-const CompanionView = lazy(() => import('./components/CompanionView.tsx'));
-const MarketView = lazy(() => import('./components/MarketView.tsx'));
-const ResourcesView = lazy(() => import('./components/ResourcesView.tsx'));
-const ChatView = lazy(() => import('./components/ChatView.tsx'));
-const PremiumGateway = lazy(() => import('./components/PremiumGateway.tsx'));
-const NotificationsView = lazy(() => import('./components/NotificationsView.tsx'));
-const PremiumView = lazy(() => import('./components/PremiumView.tsx'));
-const QiblaView = lazy(() => import('./components/QiblaView.tsx'));
-const LeaderboardView = lazy(() => import('./components/LeaderboardView.tsx'));
-const ProfileView = lazy(() => import('./components/ProfileView.tsx'));
-const UmmahHubView = lazy(() => import('./components/UmmahHubView.tsx'));
-const WalkthroughTour = lazy(() => import('./components/WalkthroughTour.tsx'));
-const AdminView = lazy(() => import('./components/AdminView.tsx'));
-const AdhanCallerModal = lazy(() => import('./components/AdhanCallerModal.tsx'));
-const TahajjudAlarmModal = lazy(() => import('./components/TahajjudAlarmModal.tsx'));
-const UniversalSearchModal = lazy(() => import('./components/UniversalSearchModal.tsx'));
-const BabyNamesView = lazy(() => import('./components/BabyNamesView.tsx'));
-const ThemeCustomizerView = lazy(() => import('./components/ThemeCustomizerView.tsx'));
-const KhatamJourneyView = lazy(() => import('./components/KhatamJourneyView.tsx'));
-const IslamicWisdomView = lazy(() => import('./components/IslamicWisdomView.tsx'));
-const FeedView = lazy(() => import('./components/FeedView.tsx'));
-const AliyahMemoriseView = lazy(() => import('./components/AliyahMemoriseView.tsx'));
-const FiveDailyPrayersView = lazy(() => import('./components/FiveDailyPrayersView.tsx'));
-const FivePillarsView = lazy(() => import('./components/FivePillarsView.tsx'));
-const AboutCreatorsView = lazy(() => import('./components/AboutCreatorsView.tsx'));
-const CoinShopView = lazy(() => import('./components/CoinShopView.tsx'));
-const FirdausCharityView = lazy(() => import('./components/FirdausCharityView.tsx'));
-const FirdausManagerPage = lazy(() => import('./components/FirdausManagerPage.tsx'));
-const SellerOnboardingPage = lazy(() => import('./components/SellerOnboardingPage.tsx'));
-const TrialExpiredPaywallModal = lazy(() => import('./components/TrialExpiredPaywallModal.tsx'));
-const RamadanHub = lazy(() => import('./components/RamadanHub.tsx'));
-const HabibiVoiceAssistantModal = lazy(() => import('./components/HabibiVoiceAssistantModal.tsx'));
+// Lazy-loaded Routes & Conditional Modals with automatic retry & stale-chunk recovery
+const BookmarksView = lazyWithRetry(() => import('./components/BookmarksView.tsx'));
+const SettingsView = lazyWithRetry(() => import('./components/SettingsView.tsx'));
+const CompanionView = lazyWithRetry(() => import('./components/CompanionView.tsx'));
+const MarketView = lazyWithRetry(() => import('./components/MarketView.tsx'));
+const ResourcesView = lazyWithRetry(() => import('./components/ResourcesView.tsx'));
+const ChatView = lazyWithRetry(() => import('./components/ChatView.tsx'));
+const PremiumGateway = lazyWithRetry(() => import('./components/PremiumGateway.tsx'));
+const NotificationsView = lazyWithRetry(() => import('./components/NotificationsView.tsx'));
+const PremiumView = lazyWithRetry(() => import('./components/PremiumView.tsx'));
+const QiblaView = lazyWithRetry(() => import('./components/QiblaView.tsx'));
+const LeaderboardView = lazyWithRetry(() => import('./components/LeaderboardView.tsx'));
+const ProfileView = lazyWithRetry(() => import('./components/ProfileView.tsx'));
+const UmmahHubView = lazyWithRetry(() => import('./components/UmmahHubView.tsx'));
+const WalkthroughTour = lazyWithRetry(() => import('./components/WalkthroughTour.tsx'), { optional: true });
+const AdminView = lazyWithRetry(() => import('./components/AdminView.tsx'));
+const UniversalSearchModal = lazyWithRetry(() => import('./components/UniversalSearchModal.tsx'), { optional: true });
+const BabyNamesView = lazyWithRetry(() => import('./components/BabyNamesView.tsx'));
+const ThemeCustomizerView = lazyWithRetry(() => import('./components/ThemeCustomizerView.tsx'));
+const KhatamJourneyView = lazyWithRetry(() => import('./components/KhatamJourneyView.tsx'));
+const IslamicWisdomView = lazyWithRetry(() => import('./components/IslamicWisdomView.tsx'));
+const FeedView = lazyWithRetry(() => import('./components/FeedView.tsx'));
+const AliyahMemoriseView = lazyWithRetry(() => import('./components/AliyahMemoriseView.tsx'));
+const FiveDailyPrayersView = lazyWithRetry(() => import('./components/FiveDailyPrayersView.tsx'));
+const FivePillarsView = lazyWithRetry(() => import('./components/FivePillarsView.tsx'));
+const AboutCreatorsView = lazyWithRetry(() => import('./components/AboutCreatorsView.tsx'));
+const CoinShopView = lazyWithRetry(() => import('./components/CoinShopView.tsx'));
+const FirdausCharityView = lazyWithRetry(() => import('./components/FirdausCharityView.tsx'));
+const FirdausManagerPage = lazyWithRetry(() => import('./components/FirdausManagerPage.tsx'));
+const SellerOnboardingPage = lazyWithRetry(() => import('./components/SellerOnboardingPage.tsx'));
+const TrialExpiredPaywallModal = lazyWithRetry(() => import('./components/TrialExpiredPaywallModal.tsx'), { optional: true });
+const RamadanHub = lazyWithRetry(() => import('./components/RamadanHub.tsx'));
+const HabibiVoiceAssistantModal = lazyWithRetry(() => import('./components/HabibiVoiceAssistantModal.tsx'), { optional: true });
 
 import {
   resolvePlanConfig,
@@ -121,9 +123,9 @@ import {
   PendingCheckoutMetadata,
   checkServerCheckoutStatus,
   verifyCheckoutWithReference,
+  cancelPendingCheckoutSession,
 } from './config/paymentLinks';
 import { NativeAudioBridge } from './services/nativeAudioService.ts';
-import { initGooglePlayBilling, claimPlayCoinCredit } from './services/googlePlayBillingService.ts';
 import { notificationService } from './services/notificationService.ts';
 import { navigateToNotificationTarget } from './services/notificationNavigation.ts';
 import { AdminConfigService } from './services/adminConfigService.ts';
@@ -134,6 +136,7 @@ import { trialService, TrialStatus } from './services/trialService.ts';
 import { getRamadanStatus, RamadanStatus, calculateFastingProgress, FastingProgress } from './services/islamicScheduleService.ts';
 import { VoiceCommandService, ParsedVoiceCommand } from './services/voiceCommandService.ts';
 import { getPrayerTimes as computeLocalPrayerTimes, PrayerTimeData } from './services/prayerService.ts';
+import { resolveCurrentLocation } from './services/geolocationService.ts';
 import {
   getUserScopedItem,
   removeUserScopedItem,
@@ -587,7 +590,7 @@ export default function App() {
       linkId?: string | null;
       expiresAt?: string | null;
       activatedAt?: string | null;
-      gateway?: 'paytrust' | 'google_play';
+      gateway?: 'paytrust';
       expectedUid?: string | null;
     }) => {
       const activeUid = resolveStorageUid(auth.currentUser?.uid || currentUserRef.current?.uid);
@@ -701,9 +704,7 @@ export default function App() {
       const activatedLabel =
         planConfig.id === 'vip'
           ? 'VIP All-Access Pass ($21.00 USD)'
-          : planConfig.id === 'weekly'
-            ? 'Weekly Sanctuary Pass ($1.00 USD)'
-            : 'Standard Sanctuary Pass ($3.00 USD)';
+          : 'Standard Sanctuary Pass ($3.00 USD)';
       notificationService.notify(
         `${activatedLabel} Activated!`,
         `Alhamdulillah! Your ${planConfig.title} is now active for ${remainingDays} day${remainingDays === 1 ? '' : 's'}. +${planConfig.hasanatBonus.toLocaleString()} Hasanat added.`,
@@ -724,7 +725,7 @@ export default function App() {
           uid: auth.currentUser?.uid || currentUser?.uid,
           email: auth.currentUser?.email || currentUser?.email,
         });
-        if (statusRes?.status === 'paid') {
+        if (statusRes?.status === 'paid' && statusRes?.paid !== false && statusRes?.activated !== false) {
           applyConfirmedPayment({
             txRef: statusRes.transactionId || `PT-${token.slice(-10).toUpperCase()}`,
             amount: statusRes.amount,
@@ -735,21 +736,26 @@ export default function App() {
             expectedUid: statusRes.uid || undefined,
           });
           return;
-        }
-        if (statusRes?.status === 'cancelled' || statusRes?.status === 'failed') {
+        } else if (statusRes?.status === 'cancelled' || statusRes?.status === 'failed') {
           localStorage.removeItem(PENDING_CHECKOUT_KEY);
           removeUserScopedItem(PENDING_CHECKOUT_KEY, auth.currentUser?.uid || currentUserRef.current?.uid);
           setPendingCheckoutPrompt(null);
+          const denyReason =
+            statusRes.rejectionReason ||
+            statusRes.message ||
+            'PayTrust did not confirm your payment. Your Premium package was not activated.';
+          setPlayBillingNotice({
+            tone: 'error',
+            message: denyReason,
+          });
           notificationService.notify(
-            'Checkout Not Completed',
-            'Your PayTrust payment was cancelled or did not complete. Premium access remains unchanged.',
+            statusRes.status === 'cancelled' ? 'PayTrust Checkout Cancelled' : 'Payment Not Confirmed',
+            denyReason,
             'system',
             '/premium'
           );
           return;
-        }
-
-        if (opts?.showPendingPrompt) {
+        } else if (opts?.showPendingPrompt) {
           try {
             const activeUid = auth.currentUser?.uid || currentUserRef.current?.uid;
             const raw = localStorage.getItem(PENDING_CHECKOUT_KEY);
@@ -757,6 +763,11 @@ export default function App() {
               const parsed = JSON.parse(raw) as PendingCheckoutMetadata;
               if (parsed?.checkoutToken === token && (!parsed.uid || !activeUid || parsed.uid === activeUid)) {
                 setPendingCheckoutPrompt(parsed);
+                if (statusRes?.submittedTransactionId) {
+                  setCheckoutFeedback(
+                    `Receipt ${statusRes.submittedTransactionId} received — awaiting PayTrust confirmation. Premium will activate automatically once confirmed.`
+                  );
+                }
               }
             }
           } catch {}
@@ -768,6 +779,57 @@ export default function App() {
     [applyConfirmedPayment]
   );
 
+  // Live auto-poll PayTrust confirmation while the pending checkout modal is open
+  useEffect(() => {
+    if (!pendingCheckoutPrompt || isPremium) return;
+    const token = pendingCheckoutPrompt.checkoutToken;
+    if (!token) return;
+    let active = true;
+    const poll = async () => {
+      if (!active) return;
+      const res = await checkServerCheckoutStatus(token, {
+        uid: auth.currentUser?.uid || currentUserRef.current?.uid,
+        email: auth.currentUser?.email || currentUserRef.current?.email,
+      });
+      if (!active || !res) return;
+      if (res.status === 'paid' && res.paid !== false && res.activated !== false) {
+        applyConfirmedPayment({
+          txRef: res.transactionId || `PT-${token.slice(-10).toUpperCase()}`,
+          amount: res.amount ?? pendingCheckoutPrompt.amount,
+          planId: res.planId ?? pendingCheckoutPrompt.planId,
+          tier: res.tier ?? pendingCheckoutPrompt.tier,
+          expiresAt: res.expiresAt,
+          activatedAt: res.activatedAt,
+          expectedUid: res.uid || pendingCheckoutPrompt.uid,
+        });
+      } else if (res.status === 'failed' || res.status === 'cancelled') {
+        localStorage.removeItem(PENDING_CHECKOUT_KEY);
+        removeUserScopedItem(PENDING_CHECKOUT_KEY, auth.currentUser?.uid || currentUserRef.current?.uid);
+        setPendingCheckoutPrompt(null);
+        setCheckoutFeedback(null);
+        const denyReason =
+          res.rejectionReason ||
+          res.message ||
+          'PayTrust did not confirm your payment. Your Premium package was not activated.';
+        setPlayBillingNotice({
+          tone: 'error',
+          message: denyReason,
+        });
+        notificationService.notify(
+          res.status === 'cancelled' ? 'PayTrust Checkout Cancelled' : 'Payment Not Confirmed',
+          denyReason,
+          'system',
+          '/premium'
+        );
+      }
+    };
+    const interval = window.setInterval(poll, 8000);
+    return () => {
+      active = false;
+      window.clearInterval(interval);
+    };
+  }, [pendingCheckoutPrompt, isPremium, applyConfirmedPayment]);
+
   // Automatic Web PayTrust redirect confirmation & backend session verification
   useEffect(() => {
     let cancelled = false;
@@ -778,6 +840,7 @@ export default function App() {
         const paytrustParam = (searchParams.get('paytrust') || '').toLowerCase();
         const statusParam = (searchParams.get('status') || '').toLowerCase();
         const paidParam = (searchParams.get('paid') || '').toLowerCase();
+        const activatedParam = (searchParams.get('activated') || '').toLowerCase();
         const callbackFlag = searchParams.get('payment_callback') === '1';
         const checkoutTokenParam =
           searchParams.get('checkout_token') ||
@@ -792,6 +855,7 @@ export default function App() {
           location.pathname === '/payment/success' ||
           location.pathname === '/paytrust/success';
 
+        const isPendingCallback = statusParam === 'pending';
         const isCancelledOrFailed =
           paymentParam === 'cancelled' ||
           paymentParam === 'canceled' ||
@@ -799,8 +863,13 @@ export default function App() {
           statusParam === 'cancelled' ||
           statusParam === 'canceled' ||
           statusParam === 'failed' ||
+          statusParam === 'declined' ||
+          statusParam === 'rejected' ||
+          statusParam === 'unpaid' ||
+          statusParam === 'expired' ||
           statusParam === 'error' ||
-          paidParam === 'false';
+          (paidParam === 'false' && !isPendingCallback) ||
+          (activatedParam === 'false' && !isPendingCallback);
 
         const cleanParams = new URLSearchParams(location.search);
         [
@@ -809,6 +878,8 @@ export default function App() {
           'paytrust',
           'status',
           'paid',
+          'activated',
+          'callback_stage',
           'plan',
           'tier',
           'amount',
@@ -830,16 +901,25 @@ export default function App() {
           ? '/home'
           : `${location.pathname}${cleanQuery ? `?${cleanQuery}` : ''}`;
 
+        // Explicit if/else: if PayTrust returned failed, cancelled, or unpaid -> complete return callback and DO NOT activate Premium
         if (isCancelledOrFailed) {
           localStorage.removeItem(PENDING_CHECKOUT_KEY);
+          removeUserScopedItem(PENDING_CHECKOUT_KEY, auth.currentUser?.uid || currentUserRef.current?.uid);
           setPendingCheckoutPrompt(null);
+          setPlayBillingNotice({
+            tone: 'error',
+            message:
+              statusParam === 'cancelled' || statusParam === 'canceled'
+                ? 'PayTrust checkout was cancelled. Your Premium package was not activated.'
+                : 'PayTrust payment failed or was not completed. Your Premium package was not activated.',
+          });
           notificationService.notify(
-            'Checkout Not Completed',
-            'Your PayTrust payment was cancelled or did not complete. Premium access remains unchanged.',
+            'Payment Not Completed',
+            'Your PayTrust payment failed or was not completed. Premium package was not activated.',
             'system',
             '/premium'
           );
-          navigate(isPaymentSuccessRoute ? '/premium' : cleanDest, { replace: true });
+          navigate('/premium', { replace: true });
           return;
         }
 
@@ -852,6 +932,7 @@ export default function App() {
           statusParam === 'completed' ||
           statusParam === 'paid' ||
           statusParam === 'succeeded' ||
+          statusParam === 'pending' ||
           paidParam === 'true' ||
           searchParams.has('payment_id') ||
           searchParams.has('transaction_id');
@@ -869,12 +950,13 @@ export default function App() {
 
         const resolvedToken = checkoutTokenParam || pendingObj?.checkoutToken || '';
 
-        // Always verify with backend checkout session first so unpaid returns never unlock premium
+        // Always verify with backend checkout session first so unpaid or failed returns NEVER unlock Premium
         const activeSessionUid = auth.currentUser?.uid || currentUserRef.current?.uid;
         if (pendingObj?.uid && activeSessionUid && pendingObj.uid !== activeSessionUid) {
           pendingObj = null;
           localStorage.removeItem(PENDING_CHECKOUT_KEY);
         }
+
         if (resolvedToken || auth.currentUser?.uid || auth.currentUser?.email) {
           const serverStatus = await checkServerCheckoutStatus(resolvedToken, {
             uid: auth.currentUser?.uid || pendingObj?.uid,
@@ -882,7 +964,8 @@ export default function App() {
           });
           if (cancelled) return;
 
-          if (serverStatus?.status === 'paid') {
+          if (serverStatus?.status === 'paid' && serverStatus?.paid !== false && serverStatus?.activated !== false) {
+            // Paid successfully through the app -> activate Premium package
             applyConfirmedPayment({
               txRef: serverStatus.transactionId || resolvedToken,
               amount: serverStatus.amount ?? searchParams.get('amount') ?? pendingObj?.amount,
@@ -892,61 +975,72 @@ export default function App() {
               activatedAt: serverStatus.activatedAt,
               expectedUid: serverStatus.uid || pendingObj?.uid,
             });
+            setPlayBillingNotice({
+              tone: 'success',
+              message: 'Payment confirmed via PayTrust! Your Premium package is now active.',
+            });
             navigate(cleanDest, { replace: true });
             return;
-          }
-
-          if (serverStatus?.status === 'cancelled' || serverStatus?.status === 'failed') {
+          } else if (serverStatus?.status === 'cancelled' || serverStatus?.status === 'failed') {
+            // Not paid or failed -> return callback complete, DO NOT activate Premium
             localStorage.removeItem(PENDING_CHECKOUT_KEY);
+            removeUserScopedItem(PENDING_CHECKOUT_KEY, auth.currentUser?.uid || currentUserRef.current?.uid);
             setPendingCheckoutPrompt(null);
+            setPlayBillingNotice({
+              tone: 'error',
+              message: 'PayTrust payment failed or was not paid. Your Premium package was not activated.',
+            });
             notificationService.notify(
-              'Checkout Cancelled',
-              'Your PayTrust payment was not completed.',
+              'Payment Not Completed',
+              'Your PayTrust payment failed or was not paid. Premium package was not activated.',
               'system',
               '/premium'
             );
-            navigate(isPaymentSuccessRoute ? '/premium' : cleanDest, { replace: true });
+            navigate('/premium', { replace: true });
+            return;
+          } else {
+            // Still pending -> check if PayTrust included a gateway transaction reference for server verification
+            const directGatewayTxn = searchParams.get('payment_id') || searchParams.get('transaction_id');
+            if (directGatewayTxn && resolvedToken) {
+              const confirmed = await verifyCheckoutWithReference(resolvedToken, directGatewayTxn);
+              if (!cancelled && confirmed?.success && confirmed.status === 'paid' && confirmed.activated !== false) {
+                applyConfirmedPayment({
+                  txRef: confirmed.transactionId || directGatewayTxn,
+                  amount: confirmed.amount,
+                  planId: confirmed.planId,
+                  tier: confirmed.tier,
+                  expiresAt: confirmed.expiresAt,
+                  activatedAt: confirmed.activatedAt,
+                  expectedUid: confirmed.uid || pendingObj?.uid,
+                });
+                setPlayBillingNotice({
+                  tone: 'success',
+                  message: 'Payment confirmed via PayTrust! Your Premium package is now active.',
+                });
+                navigate(cleanDest, { replace: true });
+                return;
+              }
+            }
+
+            // Not confirmed paid -> DO NOT activate Premium
+            if (pendingObj) {
+              setPendingCheckoutPrompt(pendingObj);
+            }
+            setPlayBillingNotice({
+              tone: 'info',
+              message: 'PayTrust has not confirmed this payment yet. Premium will activate only after payment succeeds.',
+            });
+            navigate('/premium', { replace: true });
             return;
           }
-
-          // If PayTrust returned directly with payment_id/transaction_id even before webhook arrived, confirm on backend
-          const directGatewayTxn = searchParams.get('payment_id') || searchParams.get('transaction_id');
-          if (directGatewayTxn) {
-            const confirmed = await verifyCheckoutWithReference(resolvedToken, directGatewayTxn);
-            if (!cancelled && confirmed?.success && confirmed.status === 'paid') {
-              applyConfirmedPayment({
-                txRef: confirmed.transactionId || directGatewayTxn,
-                amount: confirmed.amount,
-                planId: confirmed.planId,
-                tier: confirmed.tier,
-                expiresAt: confirmed.expiresAt,
-                activatedAt: confirmed.activatedAt,
-                expectedUid: confirmed.uid || pendingObj?.uid,
-              });
-              navigate(cleanDest, { replace: true });
-              return;
-            }
-          }
-
-          if (pendingObj) {
-            setPendingCheckoutPrompt(pendingObj);
-          }
-          navigate(cleanDest, { replace: true });
-          return;
         }
 
-        // Legacy URL confirmation fallback only when explicit transaction reference is supplied
-        const legacyTxn = searchParams.get('payment_id') || searchParams.get('transaction_id');
-        if (legacyTxn) {
-          applyConfirmedPayment({
-            txRef: legacyTxn,
-            amount: searchParams.get('amount') ?? searchParams.get('total') ?? pendingObj?.amount,
-            planId: searchParams.get('plan') ?? pendingObj?.planId,
-            tier: searchParams.get('tier') ?? pendingObj?.tier,
-            linkId: searchParams.get('link') || searchParams.get('pay_link') || searchParams.get('link_id'),
-          });
-        }
-        navigate(cleanDest, { replace: true });
+        // No verified checkout session -> return safely and DO NOT activate Premium
+        setPlayBillingNotice({
+          tone: 'error',
+          message: 'Payment could not be verified. Your Premium package was not activated.',
+        });
+        navigate('/premium', { replace: true });
       } catch (err) {
         console.warn('Automatic payment confirmation error:', err);
       }
@@ -963,7 +1057,9 @@ export default function App() {
       if (!rawUrl || !rawUrl.startsWith('sanctuary://')) return;
       try {
         const parsed = new URL(rawUrl.replace('sanctuary://', 'https://sanctuary.local/'));
-        if (parsed.pathname === '/payment-return' || rawUrl.startsWith('sanctuary://payment-return')) {
+        const isPaymentReturnLink =
+          parsed.pathname === '/payment-return' || rawUrl.startsWith('sanctuary://payment-return');
+        if (isPaymentReturnLink) {
           setShowSplash(false);
         }
         if (parsed.pathname === '/auth' || rawUrl.startsWith('sanctuary://auth')) {
@@ -974,44 +1070,91 @@ export default function App() {
         }
 
         const status = (parsed.searchParams.get('status') || '').toLowerCase();
+        const paidParam = (parsed.searchParams.get('paid') || '').toLowerCase();
+        const activatedParam = (parsed.searchParams.get('activated') || '').toLowerCase();
         const checkoutToken = parsed.searchParams.get('checkout_token') || '';
         const plan = parsed.searchParams.get('plan') || undefined;
         const amount = parsed.searchParams.get('amount') || undefined;
         const txnId = parsed.searchParams.get('transaction_id') || '';
 
-        if (status === 'cancelled' || status === 'canceled' || status === 'failed') {
-          localStorage.removeItem(PENDING_CHECKOUT_KEY);
-          setPendingCheckoutPrompt(null);
-          notificationService.notify(
-            'Checkout Cancelled',
-            'Your PayTrust payment was cancelled before completion.',
-            'system',
-            '/premium'
-          );
-          navigate('/premium');
-          return;
-        }
+        if (isPaymentReturnLink) {
+          const isFailedOrCancelled =
+            status === 'cancelled' ||
+            status === 'canceled' ||
+            status === 'failed' ||
+            status === 'declined' ||
+            status === 'unpaid' ||
+            (paidParam === 'false' && status !== 'pending') ||
+            (activatedParam === 'false' && status !== 'pending');
 
-        if (checkoutToken) {
-          const serverStatus = await checkServerCheckoutStatus(checkoutToken, {
-            uid: auth.currentUser?.uid,
-            email: auth.currentUser?.email || undefined,
-          });
-          if (serverStatus?.status === 'paid') {
-            applyConfirmedPayment({
-              txRef: serverStatus.transactionId || txnId || checkoutToken,
-              amount: serverStatus.amount ?? amount,
-              planId: serverStatus.planId ?? plan,
-              tier: serverStatus.tier,
-              expiresAt: serverStatus.expiresAt,
-              activatedAt: serverStatus.activatedAt,
-              expectedUid: serverStatus.uid,
+          if (isFailedOrCancelled) {
+            // Paid callback returned with NOT paid / failed / cancelled -> DO NOT activate Premium
+            localStorage.removeItem(PENDING_CHECKOUT_KEY);
+            removeUserScopedItem(PENDING_CHECKOUT_KEY, auth.currentUser?.uid || currentUserRef.current?.uid);
+            setPendingCheckoutPrompt(null);
+            setPlayBillingNotice({
+              tone: 'error',
+              message:
+                status === 'cancelled' || status === 'canceled'
+                  ? 'PayTrust checkout was cancelled. Your Premium package was not activated.'
+                  : 'PayTrust payment failed or was not completed. Your Premium package was not activated.',
             });
-            navigate('/home');
+            notificationService.notify(
+              'Payment Not Completed',
+              'Your PayTrust payment failed or was cancelled. Premium package was not activated.',
+              'system',
+              '/premium'
+            );
+            navigate('/premium');
+            return;
+          } else if (checkoutToken) {
+            const serverStatus = await checkServerCheckoutStatus(checkoutToken, {
+              uid: auth.currentUser?.uid,
+              email: auth.currentUser?.email || undefined,
+            });
+            if (serverStatus?.status === 'paid' && serverStatus?.paid !== false && serverStatus?.activated !== false) {
+              // Paid successfully through the app -> return and activate Premium package
+              applyConfirmedPayment({
+                txRef: serverStatus.transactionId || txnId || checkoutToken,
+                amount: serverStatus.amount ?? amount,
+                planId: serverStatus.planId ?? plan,
+                tier: serverStatus.tier,
+                expiresAt: serverStatus.expiresAt,
+                activatedAt: serverStatus.activatedAt,
+                expectedUid: serverStatus.uid,
+              });
+              setPlayBillingNotice({
+                tone: 'success',
+                message: 'Payment confirmed via PayTrust! Your Premium package is now active.',
+              });
+              navigate('/home');
+              return;
+            } else if (serverStatus?.status === 'failed' || serverStatus?.status === 'cancelled') {
+              // Failed or cancelled on server -> DO NOT activate Premium
+              localStorage.removeItem(PENDING_CHECKOUT_KEY);
+              removeUserScopedItem(PENDING_CHECKOUT_KEY, auth.currentUser?.uid || currentUserRef.current?.uid);
+              setPendingCheckoutPrompt(null);
+              setPlayBillingNotice({
+                tone: 'error',
+                message: 'PayTrust payment was not completed. Your Premium package was not activated.',
+              });
+              navigate('/premium');
+              return;
+            } else {
+              // Still pending -> DO NOT activate; show pending verification prompt
+              await verifyPendingCheckoutSession(checkoutToken, { showPendingPrompt: true });
+              navigate('/premium');
+              return;
+            }
+          } else {
+            // Payment return link without checkout token -> DO NOT activate
+            setPlayBillingNotice({
+              tone: 'error',
+              message: 'Payment was not verified. Your Premium package was not activated.',
+            });
+            navigate('/premium');
             return;
           }
-          await verifyPendingCheckoutSession(checkoutToken, { showPendingPrompt: true });
-          return;
         }
 
         // Route native notification deep links (e.g. sanctuary://route/resources?resId=adhkar&category=morning&autoplay=true)
@@ -1076,83 +1219,10 @@ export default function App() {
       }
     };
 
-    initGooglePlayBilling();
-
-    const handlePlayActivated = (e: any) => {
-      const detail = e?.detail;
-      if (!detail?.txRef) return;
-      try {
-        localStorage.removeItem(PENDING_CHECKOUT_KEY);
-      } catch {}
-      setPendingCheckoutPrompt(null);
-      setCheckoutFeedback(null);
-      const applied = applyConfirmedPayment({
-        txRef: detail.txRef,
-        amount: detail.amount,
-        planId: detail.planId,
-        tier: detail.tier,
-        expiresAt: detail.expiresAt,
-        activatedAt: detail.activatedAt,
-        gateway: 'google_play',
-      });
-      if (applied || !detail.silent) {
-        setPlayBillingNotice({
-          tone: 'success',
-          message:
-            detail.planId === 'vip'
-              ? 'VIP All-Access Pass activated via Google Play!'
-              : detail.tier === 'standard_weekly'
-                ? 'Weekly Sanctuary Pass activated via Google Play!'
-                : 'Standard Sanctuary Pass activated via Google Play!',
-        });
-      }
-      if (!detail.silent) {
-        navigate('/home');
-      }
-    };
-
-    const handlePlayCoinsCredited = (e: any) => {
-      const detail = e?.detail;
-      const granted = Number(detail?.coinsGranted) || 0;
-      if (granted <= 0) return;
-      const targetUser = auth.currentUser || currentUserRef.current;
-      if (!claimPlayCoinCredit(detail?.creditKey, targetUser)) return;
-      void import('./components/CoinShopModal.tsx')
-        .then(({ addStoredCoins }) => {
-          addStoredCoins(granted, targetUser || undefined);
-          setPlayBillingNotice({
-            tone: 'success',
-            message: `+${granted.toLocaleString()} Noor Coins verified and added to your balance!`,
-          });
-        })
-        .catch(() => {
-          try {
-            const current = parseInt(getUserScopedItem('sanctuary_coins', targetUser) || '500', 10) || 0;
-            const next = current + granted;
-            setUserScopedItem('sanctuary_coins', String(next), targetUser);
-            window.dispatchEvent(
-              new CustomEvent('sanctuary_coins_updated', { detail: { coins: next, uid: targetUser?.uid } })
-            );
-          } catch {}
-        });
-    };
-
-    const handlePlayStatus = (e: any) => {
-      const detail = e?.detail;
-      if (!detail || detail.cancelled || detail.success || !detail.message) return;
-      setPlayBillingNotice({
-        tone: detail.pending ? 'info' : 'error',
-        message: String(detail.message),
-      });
-    };
-
     const unsubResume = NativeAudioBridge.onAppResume(handleResumeCheck);
     window.addEventListener('focus', handleResumeCheck);
     document.addEventListener('visibilitychange', handleResumeCheck);
     window.addEventListener('sanctuary_checkout_initiated', handleInitiated);
-    window.addEventListener('sanctuary_play_billing_activated', handlePlayActivated);
-    window.addEventListener('sanctuary_play_coins_credited', handlePlayCoinsCredited);
-    window.addEventListener('sanctuary_play_billing_status', handlePlayStatus);
 
     return () => {
       unsubDeepLink();
@@ -1160,9 +1230,6 @@ export default function App() {
       window.removeEventListener('focus', handleResumeCheck);
       document.removeEventListener('visibilitychange', handleResumeCheck);
       window.removeEventListener('sanctuary_checkout_initiated', handleInitiated);
-      window.removeEventListener('sanctuary_play_billing_activated', handlePlayActivated);
-      window.removeEventListener('sanctuary_play_coins_credited', handlePlayCoinsCredited);
-      window.removeEventListener('sanctuary_play_billing_status', handlePlayStatus);
     };
   }, [applyConfirmedPayment, navigate, verifyPendingCheckoutSession]);
 
@@ -1207,7 +1274,7 @@ export default function App() {
         email: auth.currentUser?.email || currentUser?.email,
       });
       if (cancelled || !statusRes) return;
-      if (statusRes.status === 'paid') {
+      if (statusRes.status === 'paid' && statusRes.paid !== false && statusRes.activated !== false) {
         window.clearInterval(timer);
         applyConfirmedPayment({
           txRef: statusRes.transactionId || `PT-${token.slice(-10).toUpperCase()}`,
@@ -1221,7 +1288,12 @@ export default function App() {
       } else if (statusRes.status === 'cancelled' || statusRes.status === 'failed') {
         window.clearInterval(timer);
         localStorage.removeItem(PENDING_CHECKOUT_KEY);
+        removeUserScopedItem(PENDING_CHECKOUT_KEY, auth.currentUser?.uid || currentUserRef.current?.uid);
         setPendingCheckoutPrompt(null);
+        setPlayBillingNotice({
+          tone: 'error',
+          message: 'PayTrust payment failed or was cancelled. Your Premium package was not activated.',
+        });
       }
     }, 4000);
     return () => {
@@ -1405,21 +1477,63 @@ export default function App() {
     };
 
     const fetchTimings = async () => {
+      // Zero-setup automatic location detection on first launch so prayer notifications match the user's real city
+      // without ever needing to visit the Prayer Times screen or tap GPS manually.
+      if (!localStorage.getItem('prayer-lat') || !localStorage.getItem('prayer-lng')) {
+        try {
+          const detected = await resolveCurrentLocation({
+            timeoutMs: 3500,
+            enableHighAccuracy: false,
+            allowCachedFallback: true,
+            allowIpFallback: true,
+            allowMakkahFallback: false,
+            promptPermissionIfNeeded: false,
+          });
+          if (detected && Number.isFinite(detected.lat) && Number.isFinite(detected.lng)) {
+            localStorage.setItem('prayer-lat', String(detected.lat));
+            localStorage.setItem('prayer-lng', String(detected.lng));
+            if (detected.city) localStorage.setItem('prayer-city', detected.city);
+            if (detected.country) localStorage.setItem('prayer-country', detected.country);
+          }
+        } catch {}
+      }
+
       try {
         const mode = localStorage.getItem('prayer-location-mode') || 'auto';
         let endpoint = '';
-        const lat = Number(localStorage.getItem('prayer-lat') || '51.5074');
-        const lng = Number(localStorage.getItem('prayer-lng') || '-0.1278');
+        const savedLat = localStorage.getItem('prayer-lat');
+        const savedLng = localStorage.getItem('prayer-lng');
+        const approxLngFromTz = Math.max(-180, Math.min(180, (-new Date().getTimezoneOffset() / 60) * 15));
+        const lat = savedLat ? Number(savedLat) : 21.4225;
+        const lng = savedLng ? Number(savedLng) : approxLngFromTz;
         
+        const methodMap: Record<string, number> = {
+          MuslimWorldLeague: 3,
+          NorthAmerica: 2,
+          Egyptian: 5,
+          UmmAlQura: 4,
+          Karachi: 1,
+          Tehran: 7,
+          Kuwait: 9,
+          Qatar: 10,
+          Singapore: 11,
+          Turkey: 13,
+          Dubai: 16,
+          MoonsightingCommittee: 15,
+          Jafari: 0,
+        };
+        const savedMethod = localStorage.getItem('prayer-method') || 'MuslimWorldLeague';
+        const aladhanMethod = methodMap[savedMethod] ?? 3;
+
         if (mode === 'auto') {
-          endpoint = `/api/proxy/aladhan/timings?latitude=${lat}&longitude=${lng}&method=2`;
+          endpoint = `/api/proxy/aladhan/timings?latitude=${lat}&longitude=${lng}&method=${aladhanMethod}`;
         } else {
-          const city = localStorage.getItem('prayer-city') || 'London';
-          const country = localStorage.getItem('prayer-country') || 'UK';
-          endpoint = `/api/proxy/aladhan/timingsByCity?city=${encodeURIComponent(city)}&country=${encodeURIComponent(country)}&method=2`;
+          const city = localStorage.getItem('prayer-city') || 'Makkah';
+          const country = localStorage.getItem('prayer-country') || 'Saudi Arabia';
+          endpoint = `/api/proxy/aladhan/timingsByCity?city=${encodeURIComponent(city)}&country=${encodeURIComponent(country)}&method=${aladhanMethod}`;
         }
 
-        const res = await fetch(endpoint);
+        const res = await apiFetch(endpoint);
         const data = await res.json();
         if (data.data && data.data.timings) {
           scheduleAll(data.data.timings);
@@ -1431,8 +1545,11 @@ export default function App() {
 
       // Offline / fallback Adhan computation so notifications never silently drop
       try {
-        const lat = Number(localStorage.getItem('prayer-lat') || '51.5074');
-        const lng = Number(localStorage.getItem('prayer-lng') || '-0.1278');
+        const savedLat = localStorage.getItem('prayer-lat');
+        const savedLng = localStorage.getItem('prayer-lng');
+        const approxLngFromTz = Math.max(-180, Math.min(180, (-new Date().getTimezoneOffset() / 60) * 15));
+        const lat = savedLat ? Number(savedLat) : 21.4225;
+        const lng = savedLng ? Number(savedLng) : approxLngFromTz;
         const methodId = localStorage.getItem('prayer-method') || 'MuslimWorldLeague';
         const localData = computeLocalPrayerTimes(lat, lng, methodId);
         const fmt = (d: Date) => `${String(d.getHours()).padStart(2, '0')}:${String(d.getMinutes()).padStart(2, '0')}`;
@@ -1456,17 +1573,34 @@ export default function App() {
     fetchTimings();
     if (typeof Notification !== 'undefined' && Notification.permission === 'granted') {
       void notificationService.ensurePushSubscription(currentUser?.uid);
+      void notificationService.syncPrayerProfileToServer(currentUser?.uid);
     }
 
-    const handleUpdate = () => {
-      fetchTimings();
+    const handleUpdate = (ev: Event) => {
+      const detailTimings = (ev as CustomEvent)?.detail?.timings;
+      if (detailTimings && typeof detailTimings === 'object' && detailTimings.Fajr) {
+        scheduleAll(detailTimings);
+      } else {
+        fetchTimings();
+      }
+    };
+    const handleVisibilityRefresh = () => {
+      if (document.visibilityState === 'visible') {
+        void notificationService.syncAndroidBackgroundPush(currentUser || undefined, false);
+        if (typeof Notification !== 'undefined' && Notification.permission === 'granted') {
+          void notificationService.ensurePushSubscription(currentUser?.uid);
+          void notificationService.syncPrayerProfileToServer(currentUser?.uid);
+        }
+      }
     };
     window.addEventListener('prayer_times_updated', handleUpdate);
+    document.addEventListener('visibilitychange', handleVisibilityRefresh);
 
     const interval = setInterval(fetchTimings, 60 * 60 * 1000); // Refetch hourly
     return () => {
       clearInterval(interval);
       window.removeEventListener('prayer_times_updated', handleUpdate);
+      document.removeEventListener('visibilitychange', handleVisibilityRefresh);
     };
   }, [currentUser?.uid]);
 
@@ -1494,12 +1628,12 @@ export default function App() {
         const prayerMinutes = pH * 60 + pM;
         const cleanTime = `${String(pH).padStart(2, '0')}:${String(pM).padStart(2, '0')}`;
 
-        // Trigger exact Adhan time (3-minute catch-up window resists background tab timer throttling)
+        // Trigger exact Adhan time (10-minute catch-up window resists heavy background tab throttling)
         const athanDayKey = `${prayer}-${now.toDateString()}`;
         const activeAlertUid = currentUserRef.current?.uid || auth.currentUser?.uid;
         if (
           currentTotalMinutes >= prayerMinutes &&
-          currentTotalMinutes <= prayerMinutes + 3 &&
+          currentTotalMinutes <= prayerMinutes + 10 &&
           lastPlayedRef.current !== `${prayer}-${cleanTime}` &&
           !getUserScopedItem(`sanctuary_athan_fired_${athanDayKey}`, activeAlertUid)
         ) {
@@ -1532,20 +1666,27 @@ export default function App() {
 
     const triggerAdhan = (prayer: string, cleanTime?: string) => {
       const preferredId = localStorage.getItem('preferred-adhan-id') || 'makkah';
+      const resolvedTime = cleanTime || prayerTimesRef.current[prayer] || '';
 
       notificationService.notify(
-        `🕌 Time for ${prayer} (${cleanTime || prayerTimesRef.current[prayer] || ''})`,
+        `🕌 Time for ${prayer} (${resolvedTime})`,
         `The call to prayer for ${prayer} has begun. Come to prayer, come to success.`,
         'prayer',
-        '/#/prayers'
+        `/?athan=${encodeURIComponent(prayer)}&time=${encodeURIComponent(resolvedTime)}&autoplay=true#/adhan`,
+        { prayerName: prayer, prayerTime: resolvedTime },
+        { immediate: true }
       );
 
-      // Open rich interactive Adhan modal
-      setActiveAdhanAlert({
-        prayerName: prayer,
-        prayerTime: cleanTime || prayerTimesRef.current[prayer] || '',
-        preferredAdhanId: preferredId
-      });
+      // Open rich interactive Adhan modal (plays full Adhan audio unless user explicitly disabled Adhan audio)
+      const savedReminders = localStorage.getItem('prayer-reminders');
+      const settings = savedReminders ? JSON.parse(savedReminders) : { Adhan: true };
+      if (settings.Adhan !== false) {
+        setActiveAdhanAlert({
+          prayerName: prayer,
+          prayerTime: resolvedTime,
+          preferredAdhanId: preferredId
+        });
+      }
     };
 
     const handleTestAdhan = (e: any) => {
@@ -1741,88 +1882,104 @@ export default function App() {
       if (!fbUser) return;
       void notificationService.syncAndroidBackgroundPush(fbUser);
 
-      // Leaderboard listener to find top user (Habibi Crown)
+      // Leaderboard listener to find the single #1 highest-Hasanat user (Habibi King)
       const q = query(
         collection(db, 'users'),
         where('hasanat', '>', 0),
         orderBy('hasanat', 'desc'),
-        limit(1)
+        limit(10)
       );
 
       unsubFirestore = onSnapshot(q, (snapshot) => {
-        if (!snapshot.empty) {
-          const topUser = snapshot.docs[0];
-          setTopUserId((prev) => (prev === topUser.id ? prev : topUser.id));
+        const eligibleDocs = snapshot.docs.filter((d) => {
+          const data = d.data();
+          return Number(data.hasanat || 0) > 0 && !data.isBanned && data.status !== 'banned';
+        });
 
-          // Habibi King Reward: #1 user with Hasanat > 0 gets 1 full month (30 days) of free Premium only
-          if (topUser.id === fbUser.uid) {
-            const userRef = doc(db, 'users', fbUser.uid);
-            const topUserData = topUser.data();
-            const topHasanat = Number(topUserData.hasanat || 0);
-            const kingDurationMs = 30 * 24 * 60 * 60 * 1000;
-            const lowerKingTier = String(topUserData.subscriptionTier || '').toLowerCase();
-            const kingAwardStorageKey = `sanctuary_habibi_king_awarded_${fbUser.uid}`;
-            const alreadyConsumedKingPass =
-              lowerKingTier === 'habibi_king_expired' ||
-              Boolean(localStorage.getItem(kingAwardStorageKey) && !topUserData.isPremium);
+        if (eligibleDocs.length === 0) {
+          setTopUserId(null);
+          return;
+        }
 
-            if (topHasanat > 0 && !topUserData.isPremium && !alreadyConsumedKingPass) {
-              const nowDate = new Date();
-              const expiryDate = new Date(nowDate.getTime() + kingDurationMs);
-              const expiryIso = expiryDate.toISOString();
+        // Guarantee strict numeric descending sort so ONLY the single highest Hasanat user is Habibi King
+        eligibleDocs.sort((a, b) => Number(b.data().hasanat || 0) - Number(a.data().hasanat || 0));
+        const topUser = eligibleDocs[0];
+        const topUserData = topUser.data();
+        const topHasanat = Number(topUserData.hasanat || 0);
+
+        if (topHasanat <= 0) {
+          setTopUserId(null);
+          return;
+        }
+
+        setTopUserId((prev) => (prev === topUser.id ? prev : topUser.id));
+
+        // Habibi King Reward: ONLY the #1 highest-Hasanat user (> 0) gets 1 full month (30 days) of free Premium
+        if (topUser.id === fbUser.uid) {
+          const userRef = doc(db, 'users', fbUser.uid);
+          const kingDurationMs = 30 * 24 * 60 * 60 * 1000;
+          const lowerKingTier = String(topUserData.subscriptionTier || '').toLowerCase();
+          const kingAwardStorageKey = `sanctuary_habibi_king_awarded_${fbUser.uid}`;
+          const alreadyConsumedKingPass =
+            lowerKingTier === 'habibi_king_expired' ||
+            Boolean(localStorage.getItem(kingAwardStorageKey) && !topUserData.isPremium);
+
+          if (!topUserData.isPremium && !alreadyConsumedKingPass) {
+            const nowDate = new Date();
+            const expiryDate = new Date(nowDate.getTime() + kingDurationMs);
+            const expiryIso = expiryDate.toISOString();
+            try {
+              localStorage.setItem(kingAwardStorageKey, expiryIso);
+            } catch {}
+            updateDoc(userRef, {
+              isPremium: true,
+              subscriptionTier: 'habibi_king_monthly',
+              subscriptionExpired: false,
+              premiumActivatedAt: serverTimestamp(),
+              premiumExpiresAt: expiryIso,
+            }).then(() => {
+              trialService.applyPremium('habibi_king_monthly', 30, undefined, fbUser.uid);
+              setIsPremium(true);
+              setSubscriptionTier('habibi_king_monthly');
+              setPremiumActivatedAt(nowDate);
+              setPremiumExpiresAt(expiryDate);
+              notificationService.notify(
+                'Habibi King Crowned',
+                'You have the highest Hasanat and are now #1 Habibi King! Enjoy 1 full month (30 days) of free Premium Sanctuary access.',
+                'system',
+                '/leaderboard'
+              );
+            }).catch(e => {
               try {
-                localStorage.setItem(kingAwardStorageKey, expiryIso);
+                localStorage.removeItem(kingAwardStorageKey);
               } catch {}
-              updateDoc(userRef, {
-                isPremium: true,
-                subscriptionTier: 'habibi_king_monthly',
-                subscriptionExpired: false,
-                premiumActivatedAt: serverTimestamp(),
-                premiumExpiresAt: expiryIso,
-              }).then(() => {
-                trialService.applyPremium('habibi_king_monthly', 30, undefined, fbUser.uid);
-                setIsPremium(true);
-                setSubscriptionTier('habibi_king_monthly');
-                setPremiumActivatedAt(nowDate);
-                setPremiumExpiresAt(expiryDate);
-                notificationService.notify(
-                  'Habibi King Crowned',
-                  'You are #1 Habibi King! Enjoy 1 full month (30 days) of free Premium Sanctuary access.',
-                  'system',
-                  '/leaderboard'
-                );
-              }).catch(e => {
-                try {
-                  localStorage.removeItem(kingAwardStorageKey);
-                } catch {}
-                console.error("Failed to award Habibi King status", e);
-              });
-            } else if (
-              topUserData.isPremium === true &&
-              !topUserData.unlimitedVip &&
-              !topUserData.premiumExpiresAt &&
-              !Number(topUserData.paidAmount || 0) &&
-              (!lowerKingTier || lowerKingTier === 'free' || lowerKingTier === 'habibi_king_monthly')
-            ) {
-              // Backfill strict 30-day expiration for legacy Habibi King awards without an expiry timestamp
-              const baseMs = topUserData.premiumActivatedAt?.toDate
-                ? topUserData.premiumActivatedAt.toDate().getTime()
-                : Date.now();
-              const cappedExpiry = new Date(baseMs + kingDurationMs);
-              const isAlreadyDone = Date.now() >= cappedExpiry.getTime();
-              updateDoc(userRef, isAlreadyDone
-                ? {
-                    isPremium: false,
-                    subscriptionTier: 'habibi_king_expired',
-                    subscriptionExpired: true,
-                    premiumExpiresAt: cappedExpiry.toISOString(),
-                  }
-                : {
-                    subscriptionTier: 'habibi_king_monthly',
-                    premiumExpiresAt: cappedExpiry.toISOString(),
-                  }
-              ).catch(() => {});
-            }
+              console.error("Failed to award Habibi King status", e);
+            });
+          } else if (
+            topUserData.isPremium === true &&
+            !topUserData.unlimitedVip &&
+            !topUserData.premiumExpiresAt &&
+            !Number(topUserData.paidAmount || 0) &&
+            (!lowerKingTier || lowerKingTier === 'free' || lowerKingTier === 'habibi_king_monthly')
+          ) {
+            // Backfill strict 30-day expiration for legacy Habibi King awards without an expiry timestamp
+            const baseMs = topUserData.premiumActivatedAt?.toDate
+              ? topUserData.premiumActivatedAt.toDate().getTime()
+              : Date.now();
+            const cappedExpiry = new Date(baseMs + kingDurationMs);
+            const isAlreadyDone = Date.now() >= cappedExpiry.getTime();
+            updateDoc(userRef, isAlreadyDone
+              ? {
+                  isPremium: false,
+                  subscriptionTier: 'habibi_king_expired',
+                  subscriptionExpired: true,
+                  premiumExpiresAt: cappedExpiry.toISOString(),
+                }
+              : {
+                  subscriptionTier: 'habibi_king_monthly',
+                  premiumExpiresAt: cappedExpiry.toISOString(),
+                }
+            ).catch(() => {});
           }
         }
       }, (e) => {
@@ -2642,6 +2799,7 @@ export default function App() {
           setCurrentUser(fbUser);
           notificationService.setOneSignalUser(fbUser.uid, fbUser.email || undefined);
           notificationService.initUserNotificationsWatcher(fbUser.uid);
+          void notificationService.syncAndroidBackgroundPush(fbUser, false);
           if (typeof Notification !== 'undefined' && Notification.permission === 'granted') {
             void notificationService.ensurePushSubscription(fbUser.uid);
           }
@@ -2911,8 +3069,12 @@ export default function App() {
     }
   };
 
-  const handleLogout = async () => {
+  const [showSignOutConfirm, setShowSignOutConfirm] = useState(false);
+  const [isSigningOut, setIsSigningOut] = useState(false);
+
+  const executeLogout = async () => {
     try {
+      setIsSigningOut(true);
       flushHasanatFirestore();
       clearCrossAccountSessionKeys();
       localStorage.removeItem('local-session-active');
@@ -2928,13 +3090,31 @@ export default function App() {
       window.location.reload();
     } catch (error) {
       console.error("Logout failed", error);
+      setIsSigningOut(false);
+      setShowSignOutConfirm(false);
     }
   };
 
+  const handleLogout = () => {
+    setShowSignOutConfirm(true);
+  };
+
   useEffect(() => {
-    // Request notification permission on mount (always ask on Capacitor Android APK too)
+    // Request notification permission automatically on mount AND on first user tap (for browsers that require a user gesture)
     if (Capacitor.isNativePlatform() || ('Notification' in window && Notification.permission === 'default')) {
-      notificationService.requestPermission();
+      void notificationService.requestPermission();
+    }
+
+    let cleanupGesturePrompt: (() => void) | null = null;
+    if (!Capacitor.isNativePlatform() && typeof window !== 'undefined' && 'Notification' in window && Notification.permission === 'default') {
+      const onFirstGesture = () => {
+        window.removeEventListener('pointerdown', onFirstGesture);
+        if ('Notification' in window && Notification.permission === 'default') {
+          void notificationService.requestPermission();
+        }
+      };
+      window.addEventListener('pointerdown', onFirstGesture, { once: true, passive: true });
+      cleanupGesturePrompt = () => window.removeEventListener('pointerdown', onFirstGesture);
     }
 
     const activeUid = currentUser?.uid;
@@ -2988,6 +3168,9 @@ export default function App() {
         setUserScopedItem('last_jummah_reminder_date', todayDateStr, activeUid);
       }, 12000);
     }
+    return () => {
+      cleanupGesturePrompt?.();
+    };
   }, [currentUser?.uid]);
 
   const [selectedHadithCollection, setSelectedHadithCollection] = useState('all');
@@ -3322,6 +3505,17 @@ export default function App() {
             </button>
           </div>
         </div>
+        <ConfirmDialog
+          isOpen={showSignOutConfirm}
+          title="Sign Out of Habibi Sanctuary?"
+          message={"You stay signed in automatically so you never lose your place.\n\nSigning out will pause personal notifications on this device until you sign back in."}
+          confirmLabel="Yes, Sign Out"
+          cancelLabel="Stay Signed In"
+          variant="warning"
+          isLoading={isSigningOut}
+          onConfirm={executeLogout}
+          onCancel={() => !isSigningOut && setShowSignOutConfirm(false)}
+        />
       </div>
     );
   }
@@ -3637,24 +3831,29 @@ export default function App() {
         </header>
 
         {/* Desktop Header */}
-        <header className="hidden md:flex sticky top-0 z-30 shrink-0 h-20 items-center justify-between px-6 md:px-10 border-b border-brand-border bg-white/96 dark:bg-brand-depth/96 shadow-sm dark:shadow-none transform-gpu">
-          <div className="flex items-center gap-6 flex-1">
-             <div className="lg:hidden p-2 text-brand-primary" onClick={() => setIsSidebarOpen(true)}>
+        <header className="hidden md:flex sticky top-0 z-30 shrink-0 h-20 items-center justify-between gap-4 px-5 lg:px-10 border-b border-brand-border bg-white/96 dark:bg-brand-depth/96 shadow-sm dark:shadow-none transform-gpu">
+          <div className="flex items-center gap-3 lg:gap-5 flex-1 min-w-0">
+             <button
+               type="button"
+               className="lg:hidden p-2 text-brand-primary shrink-0 cursor-pointer"
+               onClick={() => setIsSidebarOpen(true)}
+               aria-label="Open Navigation Menu"
+             >
                <Menu size={24} />
-             </div>
-             <div className="hidden md:flex items-center gap-4 flex-1 max-w-md relative">
-                <Search className="absolute left-4 text-brand-primary/70" size={16} />
+             </button>
+             <div className="hidden md:flex items-center gap-4 flex-1 min-w-0 max-w-md relative">
+                <Search className="absolute left-4 text-brand-primary/70 pointer-events-none" size={16} />
                 <input 
                   type="text" 
                   placeholder="Search Surah, Hadith, Adhkar, Duas, Names (Ctrl+K)..."
                   onClick={() => setShowUniversalSearch(true)}
-                  className="w-full bg-brand-sidebar/70 dark:bg-white/5 border border-brand-border rounded-full pl-11 pr-12 py-2.5 text-sm focus:outline-none focus:ring-2 focus:ring-brand-primary/20 focus:border-brand-primary/40 transition-all text-app-text"
+                  className="w-full min-w-0 bg-brand-sidebar/70 dark:bg-white/5 border border-brand-border rounded-full pl-11 pr-12 py-2.5 text-sm focus:outline-none focus:ring-2 focus:ring-brand-primary/20 focus:border-brand-primary/40 transition-all text-app-text"
                   value={searchQuery}
                   onChange={(e) => setSearchQuery(e.target.value)}
                 />
                 <button 
                   onClick={toggleListening}
-                  className={`absolute right-4 p-1.5 rounded-lg transition-all ${isListening ? 'text-brand-primary bg-brand-primary/10 animate-pulse' : 'text-app-text-dim hover:text-app-text'}`}
+                  className={`absolute right-3 p-1.5 rounded-lg transition-all ${isListening ? 'text-brand-primary bg-brand-primary/10 animate-pulse' : 'text-app-text-dim hover:text-app-text'}`}
                   title="Voice Search"
                 >
                   <Mic size={16} />
@@ -3662,7 +3861,7 @@ export default function App() {
              </div>
           </div>
           
-          <div className="flex items-center gap-3">
+          <div className="flex items-center gap-2.5 lg:gap-3 shrink-0">
              {/* Offline-First Mode Status Indicator */}
              <OfflineStatusIndicator />
 
@@ -3901,7 +4100,8 @@ export default function App() {
                           setTheme={setTheme}
                           darkMode={darkMode} 
                           setDarkMode={setDarkMode} 
-                          onLogout={handleLogout} 
+                          onLogout={handleLogout}
+                          onAccountDeleted={executeLogout}
                           language={language} 
                           setLanguage={setLanguage} 
                           isHabibiKing={currentUser && topUserId === currentUser.uid}
@@ -3915,7 +4115,7 @@ export default function App() {
                         <AdminView currentUser={currentUser} addHasanat={addHasanat} />
                       </AdminRouteGuard>
                     } />
-                    <Route path="/settings" element={<div id="tour-settings-container"><SettingsView theme={theme} setTheme={setTheme} darkMode={darkMode} setDarkMode={setDarkMode} onLogout={handleLogout} language={language} setLanguage={setLanguage} /></div>} />
+                    <Route path="/settings" element={<div id="tour-settings-container"><SettingsView theme={theme} setTheme={setTheme} darkMode={darkMode} setDarkMode={setDarkMode} onLogout={handleLogout} onAccountDeleted={executeLogout} language={language} setLanguage={setLanguage} /></div>} />
                     <Route path="/settings/theme" element={
                       (isPremium || !trialExpired) ? (
                         <div id="tour-themes-container"><ThemeCustomizerView theme={theme} setTheme={setTheme} onBack={() => navigate('/settings')} /></div>
@@ -4446,8 +4646,52 @@ export default function App() {
                       )
                     } />
                     <Route path="/chat" element={<ChatView currentUser={currentUser} isPremium={isPremium || !trialExpired} searchQuery={searchQuery} setSearchQuery={setSearchQuery} addHasanat={addHasanat} />} />
-                    <Route path="/feed" element={<FeedView addHasanat={addHasanat} isPremium={isPremium || !trialExpired} onShowPremium={() => setShowPremiumGateway(true)} />} />
-                    <Route path="/noortalk" element={<FeedView addHasanat={addHasanat} isPremium={isPremium || !trialExpired} onShowPremium={() => setShowPremiumGateway(true)} />} />
+                    <Route path="/feed" element={
+                      (isPremium || !trialExpired) ? (
+                        <FeedView addHasanat={addHasanat} isPremium={isPremium || !trialExpired} onShowPremium={() => setShowPremiumGateway(true)} />
+                      ) : (
+                        <TrialExpiredPaywallModal
+                          currentUser={currentUser}
+                          featureName="Noor Talk Community Feed & Stories"
+                          onUnlocked={() => {
+                            const updated = trialService.getStatus(currentUser);
+                            setTrialState(updated);
+                            setIsPremium(updated.isPremium);
+                            setSubscriptionTier(updated.tier);
+                            setPremiumActivatedAt(new Date());
+                          }}
+                          onOpenFullGateway={() => {
+                            setPremiumGatewayFeature('Noor Talk Community Feed & Stories');
+                            setShowPremiumGateway(true);
+                          }}
+                          onContinueFree={() => navigate('/home')}
+                          onClose={() => navigate('/home')}
+                        />
+                      )
+                    } />
+                    <Route path="/noortalk" element={
+                      (isPremium || !trialExpired) ? (
+                        <FeedView addHasanat={addHasanat} isPremium={isPremium || !trialExpired} onShowPremium={() => setShowPremiumGateway(true)} />
+                      ) : (
+                        <TrialExpiredPaywallModal
+                          currentUser={currentUser}
+                          featureName="Noor Talk Community Feed & Stories"
+                          onUnlocked={() => {
+                            const updated = trialService.getStatus(currentUser);
+                            setTrialState(updated);
+                            setIsPremium(updated.isPremium);
+                            setSubscriptionTier(updated.tier);
+                            setPremiumActivatedAt(new Date());
+                          }}
+                          onOpenFullGateway={() => {
+                            setPremiumGatewayFeature('Noor Talk Community Feed & Stories');
+                            setShowPremiumGateway(true);
+                          }}
+                          onContinueFree={() => navigate('/home')}
+                          onClose={() => navigate('/home')}
+                        />
+                      )
+                    } />
                     <Route path="/wisdom" element={
                       (isPremium || !trialExpired) ? (
                         <IslamicWisdomView onBack={() => navigate('/resources')} addHasanat={addHasanat} currentUser={currentUser} isPremium={isPremium || !trialExpired} onShowPremium={() => setShowPremiumGateway(true)} onOpenAdmin={() => navigate('/admin')} searchQuery={searchQuery} />
@@ -4699,39 +4943,35 @@ export default function App() {
 
       {/* Adhan Caller Modal with sacred caller voice, dynamic imagery & Du'a */}
       {!!activeAdhanAlert && (
-        <Suspense fallback={null}>
-          <AdhanCallerModal 
-            isOpen={!!activeAdhanAlert}
-            onClose={() => setActiveAdhanAlert(null)}
-            prayerName={activeAdhanAlert?.prayerName || 'Prayer'}
-            prayerTime={activeAdhanAlert?.prayerTime}
-            preferredAdhanId={activeAdhanAlert?.preferredAdhanId}
-            addHasanat={addHasanat}
-            onNavigateToQibla={() => {
-              setActiveAdhanAlert(null);
-              navigate('/qibla');
-            }}
-          />
-        </Suspense>
+        <AdhanCallerModal 
+          isOpen={!!activeAdhanAlert}
+          onClose={() => setActiveAdhanAlert(null)}
+          prayerName={activeAdhanAlert?.prayerName || 'Prayer'}
+          prayerTime={activeAdhanAlert?.prayerTime}
+          preferredAdhanId={activeAdhanAlert?.preferredAdhanId}
+          addHasanat={addHasanat}
+          onNavigateToQibla={() => {
+            setActiveAdhanAlert(null);
+            navigate('/qibla');
+          }}
+        />
       )}
 
       {/* Tahajjud Vigil & Night Alarm Modal with Audio Chime & Du'a */}
       {!!activeTahajjudAlert && (
-        <Suspense fallback={null}>
-          <TahajjudAlarmModal
-            isOpen={!!activeTahajjudAlert}
-            onClose={() => {
-              TahajjudAlarmService.stopAlarm();
-              setActiveTahajjudAlert(null);
-            }}
-            onNavigateToAdhkar={() => {
-              navigate('/resources');
-              setInitialResId('adhkar');
-            }}
-            addHasanat={addHasanat}
-            alarmInfo={activeTahajjudAlert || undefined}
-          />
-        </Suspense>
+        <TahajjudAlarmModal
+          isOpen={!!activeTahajjudAlert}
+          onClose={() => {
+            TahajjudAlarmService.stopAlarm();
+            setActiveTahajjudAlert(null);
+          }}
+          onNavigateToAdhkar={() => {
+            navigate('/resources');
+            setInitialResId('adhkar');
+          }}
+          addHasanat={addHasanat}
+          alarmInfo={activeTahajjudAlert || undefined}
+        />
       )}
 
       {/* Universal Search Modal (Surahs, Hadiths, Adhkar, Duas, Names) */}
@@ -4759,6 +4999,11 @@ export default function App() {
         currentViewingSurahNumber={selectedSurah?.number || null}
         selectedReciter={selectedReciter}
         onReciterChange={setSelectedReciter}
+        onOpenSurah={(surahObj) => {
+          setInitialResId('quran');
+          setSelectedSurah(surahObj);
+          navigate('/resources', { state: { activeRes: 'quran', selectedSurah: surahObj } });
+        }}
         isPremium={isPremium || !trialExpired}
         onShowPremium={() => setShowPremiumGateway(true)}
       />
@@ -4783,7 +5028,7 @@ export default function App() {
         </Suspense>
       )}
 
-      {/* Google Play Billing Status Banner */}
+      {/* PayTrust Payment Status Banner */}
       <AnimatePresence>
         {playBillingNotice && (
           <motion.div
@@ -4834,18 +5079,20 @@ export default function App() {
                     {pendingCheckoutPrompt.title}
                   </h3>
                   <p className="text-xs text-sky-200 leading-relaxed">
-                    Once your <strong className="text-amber-300">{pendingCheckoutPrompt.price} USD</strong> ({pendingCheckoutPrompt.daysGranted} Days) payment finishes in PayTrust, return here and verify status or paste your PayTrust transaction reference.
+                    Premium <strong className="text-amber-300">{pendingCheckoutPrompt.price} USD</strong> ({pendingCheckoutPrompt.daysGranted} Days) only activates once PayTrust confirms your payment. If payment is not confirmed, cancelled, or fails, Premium stays locked.
+                  </p>
+                  <p className="text-[10px] font-mono text-slate-400">
+                    Ref: {pendingCheckoutPrompt.checkoutToken} • Auto-checking every 8s
                   </p>
                 </div>
                 <button
                   type="button"
                   onClick={() => {
-                    localStorage.removeItem(PENDING_CHECKOUT_KEY);
                     setPendingCheckoutPrompt(null);
                     setCheckoutFeedback(null);
                   }}
                   className="p-2 rounded-full bg-white/10 hover:bg-white/20 text-sky-200 hover:text-sky-100 cursor-pointer"
-                  aria-label="Cancel checkout verification"
+                  aria-label="Minimize checkout verification"
                 >
                   <X size={16} />
                 </button>
@@ -4861,32 +5108,48 @@ export default function App() {
                 type="button"
                 disabled={checkoutCheckLoading}
                 onClick={async () => {
+                  setCheckoutCheckLoading(true);
                   setCheckoutFeedback(null);
-                  const res = await checkServerCheckoutStatus(pendingCheckoutPrompt.checkoutToken, {
-                    uid: auth.currentUser?.uid || currentUser?.uid,
-                    email: auth.currentUser?.email || currentUser?.email,
-                  });
-                  if (res?.status === 'paid') {
-                    applyConfirmedPayment({
-                      txRef: res.transactionId || pendingCheckoutPrompt.checkoutToken,
-                      amount: res.amount ?? pendingCheckoutPrompt.amount,
-                      planId: res.planId ?? pendingCheckoutPrompt.planId,
-                      tier: res.tier ?? pendingCheckoutPrompt.tier,
-                      expiresAt: res.expiresAt,
-                      activatedAt: res.activatedAt,
-                      expectedUid: res.uid || pendingCheckoutPrompt?.uid,
+                  try {
+                    const res = await checkServerCheckoutStatus(pendingCheckoutPrompt.checkoutToken, {
+                      uid: auth.currentUser?.uid || currentUser?.uid,
+                      email: auth.currentUser?.email || currentUser?.email,
                     });
-                  } else if (res?.status === 'cancelled' || res?.status === 'failed') {
-                    localStorage.removeItem(PENDING_CHECKOUT_KEY);
-                    setPendingCheckoutPrompt(null);
-                  } else {
-                    triggerReceiptShake();
-                    setCheckoutFeedback('Payment has not been confirmed by PayTrust yet. Complete checkout or enter your receipt reference below.');
+                    if (res?.status === 'paid' && res?.paid !== false && res?.activated !== false) {
+                      applyConfirmedPayment({
+                        txRef: res.transactionId || pendingCheckoutPrompt.checkoutToken,
+                        amount: res.amount ?? pendingCheckoutPrompt.amount,
+                        planId: res.planId ?? pendingCheckoutPrompt.planId,
+                        tier: res.tier ?? pendingCheckoutPrompt.tier,
+                        expiresAt: res.expiresAt,
+                        activatedAt: res.activatedAt,
+                        expectedUid: res.uid || pendingCheckoutPrompt?.uid,
+                      });
+                    } else if (res?.status === 'cancelled' || res?.status === 'failed') {
+                      localStorage.removeItem(PENDING_CHECKOUT_KEY);
+                      removeUserScopedItem(PENDING_CHECKOUT_KEY, auth.currentUser?.uid || currentUserRef.current?.uid);
+                      setPendingCheckoutPrompt(null);
+                      setPlayBillingNotice({
+                        tone: 'error',
+                        message:
+                          res.rejectionReason ||
+                          res.message ||
+                          'PayTrust did not confirm your payment. Your Premium package was not activated.',
+                      });
+                    } else {
+                      triggerReceiptShake();
+                      setCheckoutFeedback(
+                        res?.message ||
+                          'Payment has not been confirmed by PayTrust yet. Complete checkout or submit your PayTrust receipt ID below.'
+                      );
+                    }
+                  } finally {
+                    setCheckoutCheckLoading(false);
                   }
                 }}
                 className="btn-3d btn-3d-aurora sheen-3d w-full py-3 rounded-xl bg-gradient-to-r from-amber-400 to-orange-500 hover:brightness-110 text-brand-depth font-black text-xs uppercase tracking-wider cursor-pointer disabled:opacity-60"
               >
-                {checkoutCheckLoading ? 'Checking PayTrust...' : 'Check Payment Status'}
+                {checkoutCheckLoading ? 'Checking PayTrust...' : 'Check PayTrust Confirmation'}
               </button>
 
               <form
@@ -4904,7 +5167,7 @@ export default function App() {
                       pendingCheckoutPrompt.checkoutToken,
                       checkoutRefInput.trim()
                     );
-                    if (confirmRes?.success && confirmRes.status === 'paid') {
+                    if (confirmRes?.success && confirmRes.status === 'paid' && confirmRes.activated !== false) {
                       applyConfirmedPayment({
                         txRef: confirmRes.transactionId || checkoutRefInput.trim(),
                         amount: confirmRes.amount ?? pendingCheckoutPrompt.amount,
@@ -4914,9 +5177,27 @@ export default function App() {
                         activatedAt: confirmRes.activatedAt,
                         expectedUid: confirmRes.uid || pendingCheckoutPrompt?.uid,
                       });
+                    } else if (confirmRes?.status === 'failed' || confirmRes?.status === 'cancelled') {
+                      localStorage.removeItem(PENDING_CHECKOUT_KEY);
+                      removeUserScopedItem(PENDING_CHECKOUT_KEY, auth.currentUser?.uid || currentUserRef.current?.uid);
+                      setPendingCheckoutPrompt(null);
+                      setPlayBillingNotice({
+                        tone: 'error',
+                        message:
+                          confirmRes?.rejectionReason ||
+                          confirmRes?.message ||
+                          'PayTrust did not confirm this payment. Premium was not activated.',
+                      });
+                    } else if (confirmRes?.receiptSubmitted) {
+                      setCheckoutFeedback(
+                        confirmRes.message ||
+                          'Receipt reference submitted! Waiting for PayTrust confirmation before Premium activates.'
+                      );
                     } else {
                       triggerReceiptShake();
-                      setCheckoutFeedback(confirmRes?.message || 'Could not confirm that transaction reference yet.');
+                      setCheckoutFeedback(
+                        confirmRes?.message || 'Payment has not been confirmed by PayTrust yet. Premium was not activated.'
+                      );
                     }
                   } finally {
                     setCheckoutCheckLoading(false);
@@ -4925,7 +5206,7 @@ export default function App() {
                 className="space-y-2 pt-2 border-t border-white/10"
               >
                 <label className="text-[10px] font-bold uppercase tracking-wider text-slate-400 block">
-                  PayTrust Receipt / Transaction Reference (if not redirected automatically)
+                  PayTrust Receipt / Transaction Reference
                 </label>
                 <div className={`flex gap-2 rounded-xl transition-all ${isShakingReceipt ? 'animate-shake-3d code-box-error-3d' : ''}`}>
                   <input
@@ -4940,10 +5221,30 @@ export default function App() {
                     disabled={checkoutCheckLoading}
                     className="btn-3d btn-3d-aurora px-4 py-2.5 rounded-xl bg-emerald-500 hover:bg-emerald-400 text-[#073763] font-black text-xs uppercase tracking-wider cursor-pointer disabled:opacity-50"
                   >
-                    Verify
+                    Submit
                   </button>
                 </div>
               </form>
+
+              <button
+                type="button"
+                disabled={checkoutCheckLoading}
+                onClick={async () => {
+                  const token = pendingCheckoutPrompt.checkoutToken;
+                  await cancelPendingCheckoutSession(token);
+                  localStorage.removeItem(PENDING_CHECKOUT_KEY);
+                  removeUserScopedItem(PENDING_CHECKOUT_KEY, auth.currentUser?.uid || currentUserRef.current?.uid);
+                  setPendingCheckoutPrompt(null);
+                  setCheckoutFeedback(null);
+                  setPlayBillingNotice({
+                    tone: 'error',
+                    message: 'PayTrust checkout cancelled. Your Premium package was not activated.',
+                  });
+                }}
+                className="w-full py-2.5 rounded-xl bg-rose-500/10 hover:bg-rose-500/20 border border-rose-500/30 text-rose-300 font-bold text-xs transition-colors cursor-pointer disabled:opacity-50"
+              >
+                I Did Not Pay / Cancel Checkout
+              </button>
             </motion.div>
           </div>
         )}
@@ -4988,6 +5289,17 @@ export default function App() {
           );
         })}
       </nav>
+      <ConfirmDialog
+        isOpen={showSignOutConfirm}
+        title="Sign Out of Habibi Sanctuary?"
+        message={"You stay signed in automatically across sessions so your prayers, progress, and alerts stay active.\n\nIf you sign out now, personal notifications on this device will pause until you sign back in."}
+        confirmLabel="Yes, Sign Out"
+        cancelLabel="Stay Signed In"
+        variant="warning"
+        isLoading={isSigningOut}
+        onConfirm={executeLogout}
+        onCancel={() => !isSigningOut && setShowSignOutConfirm(false)}
+      />
     </div>
   );
 }

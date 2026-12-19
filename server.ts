@@ -6,6 +6,7 @@ import dotenv from "dotenv";
 import fs from "fs";
 import crypto from "crypto";
 import * as webpush from "web-push";
+import { CalculationMethod, Coordinates, PrayerTimes } from "adhan";
 import { sanctuaryDb, hashUserPassword, verifyUserPassword } from "./src/db/sanctuaryDb.ts";
 
 dotenv.config();
@@ -14,7 +15,14 @@ async function startServer() {
   const app = express();
   const PORT = 3000;
 
-  app.use(express.json({ limit: "5mb" }));
+  app.use(
+    express.json({
+      limit: "5mb",
+      verify: (req: any, _res, buf) => {
+        req.rawBody = buf;
+      },
+    })
+  );
 
   // Strict origin allowlist covering habibi-hub.netlify.app, muslimhabibi.com, Cloud Run hosts, and Capacitor native shells
   const STATIC_ALLOWED_ORIGINS = new Set<string>([
@@ -522,21 +530,21 @@ async function startServer() {
     }
   });
 
-  // 5. Add Feed Post via REST
+  // 5. Add Feed Post via REST (authenticated owner bound to caller.uid)
   app.post("/api/db/feed/posts", async (req, res) => {
     try {
       const caller = await verifyCaller(req);
-      const { content, category, image, poll, privacy, bgStyle, caption, user: customUser, userId: customUserId } = req.body || {};
+      if (!caller) {
+        return res.status(401).json({ error: "Authentication required" });
+      }
+      const { content, category, image, poll, privacy, bgStyle, caption, user: customUser } = req.body || {};
 
       let userDisplayName = customUser || "Spiritual Soul";
-      let postUserId = customUserId || (caller ? caller.uid : `guest-${Date.now()}`);
+      const postUserId = caller.uid;
 
-      if (caller) {
-        postUserId = caller.uid;
-        const dbUser = await sanctuaryDb.getUserByUid(caller.uid);
-        if (dbUser?.displayName) userDisplayName = dbUser.displayName;
-        else if (caller.displayName) userDisplayName = caller.displayName;
-      }
+      const dbUser = await sanctuaryDb.getUserByUid(caller.uid);
+      if (dbUser?.displayName) userDisplayName = dbUser.displayName;
+      else if (caller.displayName) userDisplayName = caller.displayName;
 
       const postId = `post_${Date.now()}_${crypto.randomBytes(3).toString("hex")}`;
       const created = await sanctuaryDb.createPost({
@@ -560,10 +568,13 @@ async function startServer() {
     }
   });
 
-  // 5b. Add Spiritual Story via REST
+  // 5b. Add Spiritual Story via REST (authenticated owner bound to caller.uid)
   app.post("/api/db/feed/stories", async (req, res) => {
     try {
       const caller = await verifyCaller(req);
+      if (!caller) {
+        return res.status(401).json({ error: "Authentication required" });
+      }
       const {
         id: customStoryId,
         mediaUrl,
@@ -572,7 +583,6 @@ async function startServer() {
         category,
         ayahRef,
         user: customUser,
-        userId: customUserId,
         userRole: customRole,
         userAvatar: customAvatar
       } = req.body || {};
@@ -582,25 +592,27 @@ async function startServer() {
       }
 
       let authorName = customUser || "Spiritual Soul";
-      let authorId = customUserId || (caller ? caller.uid : `guest-${Date.now()}`);
+      const authorId = caller.uid;
       let authorRole = customRole || "Seeker";
       let authorAvatar = customAvatar || null;
 
-      if (caller) {
-        authorId = caller.uid;
-        const dbUser = await sanctuaryDb.getUserByUid(caller.uid);
-        if (dbUser) {
-          if (dbUser.displayName) authorName = dbUser.displayName;
-          if (dbUser.photoURL) authorAvatar = dbUser.photoURL;
-          if (dbUser.role) authorRole = dbUser.role;
-        } else if (caller.displayName) {
-          authorName = caller.displayName;
-        }
+      const dbUser = await sanctuaryDb.getUserByUid(caller.uid);
+      if (dbUser) {
+        if (dbUser.displayName) authorName = dbUser.displayName;
+        if (dbUser.photoURL) authorAvatar = dbUser.photoURL;
+        if (dbUser.role) authorRole = dbUser.role;
+      } else if (caller.displayName) {
+        authorName = caller.displayName;
       }
 
       const storyId = (typeof customStoryId === "string" && /^[a-zA-Z0-9_-]{4,128}$/.test(customStoryId))
         ? customStoryId
         : `story_${Date.now()}_${crypto.randomBytes(3).toString("hex")}`;
+
+      const existingStory = await sanctuaryDb.getStoryById(storyId);
+      if (existingStory && existingStory.userId && existingStory.userId !== caller.uid) {
+        return res.status(403).json({ error: "Forbidden: cannot modify another user's story" });
+      }
 
       const story = await sanctuaryDb.upsertStory({
         id: storyId,
@@ -632,19 +644,22 @@ async function startServer() {
     }
   });
 
-  // 5d. Delete Spiritual Story via REST (Owner or Admin only)
+  // 5d. Delete Spiritual Story via REST (Strict Owner Only)
   app.delete("/api/db/feed/stories/:storyId", async (req, res) => {
     try {
       const caller = await verifyCaller(req);
       if (!caller) {
         return res.status(401).json({ error: "Authentication required" });
       }
-      const callerIsAdmin = await isAdminCaller(caller);
       const { storyId } = req.params;
 
       const existingStory = await sanctuaryDb.getStoryById(storyId);
-      if (existingStory && !callerIsAdmin && existingStory.userId !== caller.uid) {
-        return res.status(403).json({ error: "Forbidden: only the story author or an admin can delete this story" });
+      if (!existingStory) {
+        return res.status(404).json({ error: "Story not found" });
+      }
+      const ownerId = existingStory.userId || (existingStory as any).authorId;
+      if (!ownerId || ownerId !== caller.uid) {
+        return res.status(403).json({ error: "Forbidden: only the story owner can delete this story" });
       }
 
       await sanctuaryDb.deleteStory(storyId);
@@ -758,19 +773,22 @@ async function startServer() {
     }
   });
 
-  // 7b. Delete Feed Post via REST (Owner or Admin only)
+  // 7b. Delete Feed Post via REST (Strict Owner Only)
   app.delete("/api/db/feed/posts/:postId", async (req, res) => {
     try {
       const caller = await verifyCaller(req);
       if (!caller) {
         return res.status(401).json({ error: "Authentication required" });
       }
-      const callerIsAdmin = await isAdminCaller(caller);
       const { postId } = req.params;
 
       const existingPost = await sanctuaryDb.getPostById(postId);
-      if (existingPost && !callerIsAdmin && existingPost.userId !== caller.uid) {
-        return res.status(403).json({ error: "Forbidden: only the post author or an admin can delete this post" });
+      if (!existingPost) {
+        return res.status(404).json({ error: "Post not found" });
+      }
+      const ownerId = existingPost.userId || (existingPost as any).authorId;
+      if (!ownerId || ownerId !== caller.uid) {
+        return res.status(403).json({ error: "Forbidden: only the post owner can delete this post" });
       }
 
       await sanctuaryDb.deletePost(postId);
@@ -1970,9 +1988,25 @@ async function startServer() {
       }
 
       if (segments.length === 2 && topCol === "posts") {
+        const existingPost = await sanctuaryDb.getPostById(segments[1]);
+        if (!existingPost) {
+          return res.status(404).json({ error: "Post not found" });
+        }
+        const postOwnerId = existingPost.userId || (existingPost as any).authorId;
+        if (!postOwnerId || postOwnerId !== caller.uid) {
+          return res.status(403).json({ error: "Forbidden: only the post owner can delete this post" });
+        }
         await sanctuaryDb.deletePost(segments[1]);
         await sanctuaryDb.deleteKvRecord("post_extras", segments[1]);
       } else if (segments.length === 2 && topCol === "stories") {
+        const existingStory = await sanctuaryDb.getStoryById(segments[1]);
+        if (!existingStory) {
+          return res.status(404).json({ error: "Story not found" });
+        }
+        const storyOwnerId = existingStory.userId || (existingStory as any).authorId;
+        if (!storyOwnerId || storyOwnerId !== caller.uid) {
+          return res.status(403).json({ error: "Forbidden: only the story owner can delete this story" });
+        }
         await sanctuaryDb.deleteStory(segments[1]);
         await sanctuaryDb.deleteKvRecord("story_extras", segments[1]);
       } else if (segments.length === 2 && topCol === "rooms") {
@@ -3850,6 +3884,11 @@ Your output MUST be a valid JSON array of these objects. Do not include markdown
     returnOrigin?: string;
     status: "pending" | "paid" | "cancelled" | "failed";
     transactionId?: string;
+    submittedTransactionId?: string;
+    submittedAt?: string;
+    rejectionReason?: string;
+    reviewedBy?: string;
+    reviewedAt?: string;
     activatedAt?: string;
     expiresAt?: string;
     verifiedBy?: string;
@@ -3924,6 +3963,7 @@ Your output MUST be a valid JSON array of these objects. Do not include markdown
     const expiresDate = new Date(now.getTime() + session.daysGranted * 24 * 60 * 60 * 1000);
     session.status = "paid";
     session.transactionId = transactionId;
+    session.rejectionReason = undefined;
     session.activatedAt = now.toISOString();
     session.expiresAt = expiresDate.toISOString();
     session.verifiedBy = verifiedBy;
@@ -3960,6 +4000,24 @@ Your output MUST be a valid JSON array of these objects. Do not include markdown
       console.warn("SQL payment_sessions sync warning:", sqlErr);
     }
 
+    try {
+      const targetUid = session.uid && !session.uid.startsWith("local_") && !session.uid.startsWith("guest_") ? session.uid : null;
+      if (targetUid) {
+        dispatchWebPushToUsers([targetUid], {
+          title: session.planId === "vip" ? "PayTrust Confirmed: VIP Pass Active!" : "PayTrust Confirmed: Standard Pass Active!",
+          body: `Alhamdulillah! Your $${session.amount}.00 USD payment was confirmed by PayTrust. Your ${session.daysGranted}-day Premium pass is now active.`,
+          type: "system",
+          actionUrl: "/premium",
+          tag: `paytrust-paid-${session.checkoutToken}`,
+        });
+      }
+      emitStoreEvent(`payment_sessions/${session.checkoutToken}`, "payment_sessions", {
+        checkoutToken: session.checkoutToken,
+        status: "paid",
+        uid: session.uid,
+      });
+    } catch {}
+
     return session;
   };
 
@@ -3990,45 +4048,73 @@ Your output MUST be a valid JSON array of these objects. Do not include markdown
     const trimmed = String(rawUrl || "").trim();
     if (!trimmed || !/^https?:\/\//i.test(trimmed)) return null;
     try {
-      const parsed = new URL(trimmed);
+      const parsed = new URL(trimmed.replace(/\{reference\}/gi, "PLACEHOLDER"));
       if (parsed.protocol !== "https:" && parsed.protocol !== "http:") return null;
       if (!parsed.hostname || isPrivateOrLocalHostname(parsed.hostname)) return null;
-      return parsed;
+      return new URL(trimmed);
     } catch {
       return null;
     }
   };
 
-  const resolvePaytrustVerifyConfig = (): { apiKey: string; verifyUrl: URL } | null => {
+  const resolvePaytrustVerifyConfig = (): { apiKey: string; verifyUrl: URL; rawTemplate: string } | null => {
     const rawApiKey = (process.env.PAYTRUST_API_KEY || "").trim();
     const rawVerifyUrl = (process.env.PAYTRUST_VERIFY_URL || "").trim();
 
     const parsedVerifyUrl = parsePaytrustVerifyUrl(rawVerifyUrl);
     if (parsedVerifyUrl && rawApiKey) {
-      return { apiKey: rawApiKey, verifyUrl: parsedVerifyUrl };
+      return { apiKey: rawApiKey, verifyUrl: parsedVerifyUrl, rawTemplate: rawVerifyUrl };
     }
 
     // Handle swapped env vars gracefully if PAYTRUST_VERIFY_URL holds the key and PAYTRUST_API_KEY holds the URL
     const parsedFromApiKey = parsePaytrustVerifyUrl(rawApiKey);
     if (parsedFromApiKey && rawVerifyUrl && !parsePaytrustVerifyUrl(rawVerifyUrl)) {
-      return { apiKey: rawVerifyUrl, verifyUrl: parsedFromApiKey };
+      return { apiKey: rawVerifyUrl, verifyUrl: parsedFromApiKey, rawTemplate: rawApiKey };
     }
 
     return null;
   };
 
+  const isValidPaytrustAmount = (rawPaidAmount: unknown, expectedUsd: number, currencyHint?: unknown): boolean => {
+    if (rawPaidAmount === undefined || rawPaidAmount === null || String(rawPaidAmount).trim() === "") {
+      return true;
+    }
+    const cleaned = Number(String(rawPaidAmount).replace(/[^0-9.-]/g, ""));
+    if (!Number.isFinite(cleaned) || cleaned <= 0) {
+      return false;
+    }
+    const currency = String(currencyHint || "").trim().toUpperCase();
+    // PayTrust Uganda links charge in UGX (~11,300 UGX for $3 Standard, ~79,000 UGX for $21 VIP)
+    if (currency === "UGX" || (!currency && cleaned >= 5000)) {
+      const minUgx = expectedUsd >= 15 ? 60000 : 9000;
+      return cleaned >= minUgx;
+    }
+    // USD in cents (300 for $3, 2100 for $21)
+    if (cleaned >= 100 && cleaned % 100 === 0 && cleaned >= expectedUsd * 100 - 25) {
+      return true;
+    }
+    // Direct USD amount
+    return cleaned >= expectedUsd - 0.25;
+  };
+
   const verifyPaytrustRemoteTransaction = async (
-    referenceOrToken: string
-  ): Promise<{ verified: boolean; pending: boolean; transactionId?: string; message?: string }> => {
+    referenceOrToken: string,
+    expectedAmountUsd?: number
+  ): Promise<{ verified: boolean; pending: boolean; failed?: boolean; transactionId?: string; message?: string }> => {
     const config = resolvePaytrustVerifyConfig();
     if (!config || !referenceOrToken) {
       return { verified: false, pending: true };
     }
     try {
-      const targetUrl = new URL(config.verifyUrl.toString());
-      targetUrl.searchParams.set("reference", referenceOrToken);
+      let targetUrl: URL;
+      if (/\{reference\}/i.test(config.rawTemplate)) {
+        targetUrl = new URL(config.rawTemplate.replace(/\{reference\}/gi, encodeURIComponent(referenceOrToken)));
+      } else {
+        targetUrl = new URL(config.verifyUrl.toString());
+        targetUrl.searchParams.set("reference", referenceOrToken);
+      }
       const controller = new AbortController();
-      const timer = setTimeout(() => controller.abort(), 5000);
+      const timer = setTimeout(() => controller.abort(), 6000);
       const verifyResp = await fetch(targetUrl.toString(), {
         headers: {
           Authorization: `Bearer ${config.apiKey}`,
@@ -4039,39 +4125,170 @@ Your output MUST be a valid JSON array of these objects. Do not include markdown
       });
       clearTimeout(timer);
       if (!verifyResp.ok) {
+        if (verifyResp.status === 404 || verifyResp.status === 400 || verifyResp.status === 422) {
+          return {
+            verified: false,
+            pending: false,
+            failed: true,
+            message: "PayTrust could not find a confirmed payment for this reference. Premium was not activated.",
+          };
+        }
         return { verified: false, pending: true };
       }
       const verifyData: any = await verifyResp.json();
+      const nested = verifyData?.data || verifyData?.transaction || verifyData?.payment || {};
       const rawStatus = String(
-        verifyData?.status || verifyData?.payment_status || verifyData?.data?.status || ""
-      ).toLowerCase();
-      const paidFlag = verifyData?.paid === true || verifyData?.data?.paid === true;
-      if (paidFlag || ["paid", "completed", "success", "succeeded"].includes(rawStatus)) {
+        verifyData?.status ||
+          verifyData?.payment_status ||
+          nested?.status ||
+          nested?.payment_status ||
+          nested?.state ||
+          ""
+      )
+        .trim()
+        .toLowerCase();
+      const paidFlag = verifyData?.paid === true || nested?.paid === true;
+      const failedFlag = verifyData?.paid === false || nested?.paid === false;
+      if (
+        !failedFlag &&
+        (paidFlag ||
+          ["paid", "completed", "success", "succeeded", "successful", "approved", "captured", "confirmed"].includes(rawStatus))
+      ) {
+        const reportedAmount = verifyData?.amount ?? nested?.amount ?? nested?.paid_amount ?? verifyData?.paid_amount;
+        const reportedCurrency = verifyData?.currency ?? nested?.currency;
+        if (expectedAmountUsd && !isValidPaytrustAmount(reportedAmount, expectedAmountUsd, reportedCurrency)) {
+          return {
+            verified: false,
+            pending: false,
+            failed: true,
+            message: "PayTrust reported a payment amount that does not match this plan. Premium was not activated.",
+          };
+        }
         const txnId = String(
           verifyData?.transaction_id ||
             verifyData?.payment_id ||
-            verifyData?.data?.transaction_id ||
-            verifyData?.data?.id ||
+            nested?.transaction_id ||
+            nested?.payment_id ||
+            nested?.reference ||
+            nested?.id ||
             referenceOrToken
         ).trim();
-        return { verified: true, pending: false, transactionId: txnId };
+        return { verified: true, pending: false, failed: false, transactionId: txnId };
       }
-      if (["cancelled", "canceled", "failed", "expired"].includes(rawStatus)) {
+      if (
+        failedFlag ||
+        ["cancelled", "canceled", "failed", "fail", "declined", "rejected", "expired", "unpaid", "not_paid", "voided", "reversed"].includes(
+          rawStatus
+        )
+      ) {
         return {
           verified: false,
           pending: false,
-          message: "PayTrust reports this transaction was cancelled or failed.",
+          failed: true,
+          message: "PayTrust confirmed this payment was not completed, failed, or declined. Premium was not activated.",
         };
       }
       return {
         verified: false,
         pending: true,
-        message: "PayTrust reports this transaction is not yet completed.",
+        failed: false,
+        message: "PayTrust reports this transaction is still pending confirmation. Premium has not been activated yet.",
       };
     } catch (verifyErr) {
       console.warn("PayTrust verify URL check warning:", verifyErr);
       return { verified: false, pending: true };
     }
+  };
+
+  const PAYTRUST_PAID_STATUSES = new Set([
+    "paid",
+    "success",
+    "succeeded",
+    "successful",
+    "completed",
+    "approved",
+    "captured",
+    "confirmed",
+  ]);
+  const PAYTRUST_FAILED_STATUSES = new Set([
+    "failed",
+    "fail",
+    "declined",
+    "rejected",
+    "error",
+    "expired",
+    "voided",
+    "reversed",
+    "unpaid",
+    "not_paid",
+    "incomplete",
+  ]);
+  const PAYTRUST_CANCELLED_STATUSES = new Set([
+    "cancelled",
+    "canceled",
+    "cancel",
+    "abandoned",
+  ]);
+  const PAYTRUST_PENDING_STATUSES = new Set([
+    "pending",
+    "processing",
+    "initiated",
+    "created",
+    "open",
+    "waiting",
+  ]);
+
+  const markCheckoutSessionNotPaid = (
+    session: CheckoutSessionRecord,
+    nextStatus: "failed" | "cancelled",
+    reason?: string,
+    opts?: { allowOverridePaid?: boolean; reviewedBy?: string }
+  ): CheckoutSessionRecord => {
+    if (session.status === "paid" && !opts?.allowOverridePaid) {
+      return session;
+    }
+    if (session.status === "paid" && opts?.allowOverridePaid && session.transactionId) {
+      usedTransactionRefs.delete(session.transactionId);
+    }
+    session.status = nextStatus;
+    if (reason) {
+      session.rejectionReason = String(reason).slice(0, 240);
+    }
+    if (opts?.reviewedBy) {
+      session.reviewedBy = opts.reviewedBy;
+      session.reviewedAt = new Date().toISOString();
+      session.verifiedBy = `admin_paytrust_rejected:${opts.reviewedBy}`;
+    }
+    if (opts?.allowOverridePaid) {
+      session.activatedAt = undefined;
+      session.expiresAt = undefined;
+    }
+    session.updatedAt = Date.now();
+    checkoutSessions.set(session.checkoutToken, session);
+    persistCheckoutSessions();
+    sanctuaryDb.putKvRecord("payment_sessions", session.checkoutToken, session).catch(() => {});
+
+    try {
+      const targetUid = session.uid && !session.uid.startsWith("local_") && !session.uid.startsWith("guest_") ? session.uid : null;
+      if (targetUid) {
+        dispatchWebPushToUsers([targetUid], {
+          title: nextStatus === "cancelled" ? "PayTrust Checkout Cancelled" : "PayTrust Payment Not Confirmed",
+          body:
+            session.rejectionReason ||
+            "Your PayTrust payment was not confirmed. Your Premium package was not activated.",
+          type: "system",
+          actionUrl: "/premium",
+          tag: `paytrust-notpaid-${session.checkoutToken}`,
+        });
+      }
+      emitStoreEvent(`payment_sessions/${session.checkoutToken}`, "payment_sessions", {
+        checkoutToken: session.checkoutToken,
+        status: nextStatus,
+        uid: session.uid,
+      });
+    } catch {}
+
+    return session;
   };
 
   app.post("/api/payments/checkout-session", async (req, res) => {
@@ -4113,7 +4330,7 @@ Your output MUST be a valid JSON array of these objects. Do not include markdown
     const uidHint = String(req.query.uid || "").trim();
     const emailHint = String(req.query.email || "").trim().toLowerCase();
     if (!token && !uidHint && !emailHint) {
-      return res.status(400).json({ found: false, status: "pending", error: "token is required" });
+      return res.status(400).json({ found: false, paid: false, activated: false, status: "pending", error: "token is required" });
     }
     let session = token ? checkoutSessions.get(token) : undefined;
     if (!session && token) {
@@ -4149,20 +4366,28 @@ Your output MUST be a valid JSON array of these objects. Do not include markdown
       }
     }
     if (!session) {
-      return res.json({ found: false, status: "pending" });
+      return res.json({ found: false, paid: false, activated: false, status: "pending" });
     }
     if (session.status === "pending" && resolvePaytrustVerifyConfig()) {
-      const remoteCheck = await verifyPaytrustRemoteTransaction(session.transactionId || token || session.checkoutToken);
+      const remoteCheck = await verifyPaytrustRemoteTransaction(
+        session.submittedTransactionId || session.transactionId || token || session.checkoutToken,
+        session.amount
+      );
       if (remoteCheck.verified) {
         session = await markCheckoutSessionPaid(
           session,
           remoteCheck.transactionId || `PT-${session.checkoutToken.slice(-10).toUpperCase()}`,
           "paytrust_api_verify"
         );
+      } else if (remoteCheck.failed) {
+        session = markCheckoutSessionNotPaid(session, "failed", remoteCheck.message);
       }
     }
+    const isPaid = session.status === "paid";
     return res.json({
       found: true,
+      paid: isPaid,
+      activated: isPaid,
       uid: session.uid || undefined,
       status: session.status,
       planId: session.planId,
@@ -4170,17 +4395,31 @@ Your output MUST be a valid JSON array of these objects. Do not include markdown
       amount: session.amount,
       daysGranted: session.daysGranted,
       hasanatBonus: session.hasanatBonus,
-      activatedAt: session.activatedAt,
-      expiresAt: session.expiresAt,
-      transactionId: session.transactionId,
+      activatedAt: isPaid ? session.activatedAt : undefined,
+      expiresAt: isPaid ? session.expiresAt : undefined,
+      transactionId: isPaid ? session.transactionId : undefined,
+      submittedTransactionId: session.submittedTransactionId || undefined,
+      verifiedBy: isPaid ? session.verifiedBy : undefined,
+      rejectionReason: !isPaid ? session.rejectionReason : undefined,
+      message: !isPaid
+        ? session.rejectionReason ||
+          (session.status === "cancelled"
+            ? "PayTrust checkout was cancelled. Premium was not activated."
+            : session.status === "failed"
+              ? "PayTrust did not confirm this payment. Premium was not activated."
+              : session.submittedTransactionId
+                ? "Receipt submitted — waiting for PayTrust confirmation before Premium activates."
+                : "Awaiting PayTrust confirmation before Premium activates.")
+        : "PayTrust payment confirmed. Premium is active.",
     });
   });
 
   app.post("/api/payments/confirm-checkout", async (req, res) => {
     try {
-      const { checkoutToken, transactionId } = req.body || {};
+      const { checkoutToken, transactionId, action } = req.body || {};
       const cleanToken = String(checkoutToken || "").trim();
       const cleanTxn = String(transactionId || "").trim();
+      const cleanAction = String(action || "").trim().toLowerCase();
 
       let session = cleanToken ? checkoutSessions.get(cleanToken) : undefined;
       if (!session && cleanToken) {
@@ -4191,12 +4430,20 @@ Your output MUST be a valid JSON array of these objects. Do not include markdown
       }
 
       if (!session) {
-        return res.status(404).json({ success: false, message: "Checkout session not found." });
+        return res.status(404).json({
+          success: false,
+          paid: false,
+          activated: false,
+          status: "failed",
+          message: "Checkout session not found. Premium package was not activated.",
+        });
       }
 
       if (session.status === "paid") {
         return res.json({
           success: true,
+          paid: true,
+          activated: true,
           uid: session.uid || undefined,
           status: "paid",
           planId: session.planId,
@@ -4207,12 +4454,39 @@ Your output MUST be a valid JSON array of these objects. Do not include markdown
           activatedAt: session.activatedAt,
           expiresAt: session.expiresAt,
           transactionId: session.transactionId,
+          message: "PayTrust payment confirmed. Premium is active.",
         });
       }
 
-      if (!cleanTxn || !/^[A-Za-z0-9_-]{6,64}$/.test(cleanTxn)) {
+      if (cleanAction === "cancel") {
+        markCheckoutSessionNotPaid(session, "cancelled", "Checkout cancelled before PayTrust confirmation.");
         return res.json({
           success: false,
+          paid: false,
+          activated: false,
+          status: "cancelled",
+          message: "PayTrust checkout cancelled. Premium was not activated.",
+        });
+      }
+
+      if (session.status === "failed" || session.status === "cancelled") {
+        return res.json({
+          success: false,
+          paid: false,
+          activated: false,
+          status: session.status,
+          rejectionReason: session.rejectionReason,
+          message:
+            session.rejectionReason ||
+            "This PayTrust checkout was not confirmed or was cancelled. Premium package was not activated.",
+        });
+      }
+
+      if (!cleanTxn || !/^[A-Za-z0-9._:-]{6,128}$/.test(cleanTxn)) {
+        return res.json({
+          success: false,
+          paid: false,
+          activated: false,
           status: session.status,
           message: "Please enter a valid PayTrust transaction / receipt reference (6+ letters or digits).",
         });
@@ -4221,39 +4495,88 @@ Your output MUST be a valid JSON array of these objects. Do not include markdown
       if (usedTransactionRefs.has(cleanTxn)) {
         return res.status(409).json({
           success: false,
+          paid: false,
+          activated: false,
           status: session.status,
           message: "This transaction reference has already been used.",
         });
       }
 
-      // Optional live PayTrust server verification when PAYTRUST_API_KEY & a valid PAYTRUST_VERIFY_URL are configured
+      // Persist submitted receipt reference on the pending session (NEVER activates Premium by itself!)
+      session.submittedTransactionId = cleanTxn;
+      session.submittedAt = new Date().toISOString();
+      session.updatedAt = Date.now();
+      checkoutSessions.set(session.checkoutToken, session);
+      persistCheckoutSessions();
+      sanctuaryDb.putKvRecord("payment_sessions", session.checkoutToken, session).catch(() => {});
+
+      // Live PayTrust server verification when PAYTRUST_API_KEY & PAYTRUST_VERIFY_URL are configured
       if (resolvePaytrustVerifyConfig()) {
-        const remoteCheck = await verifyPaytrustRemoteTransaction(cleanTxn);
-        if (!remoteCheck.verified && remoteCheck.message) {
+        const remoteCheck = await verifyPaytrustRemoteTransaction(cleanTxn, session.amount);
+        if (remoteCheck.verified) {
+          const paidSession = await markCheckoutSessionPaid(
+            session,
+            remoteCheck.transactionId || cleanTxn,
+            "paytrust_api_verify"
+          );
+          return res.json({
+            success: true,
+            paid: true,
+            activated: true,
+            uid: paidSession.uid || undefined,
+            status: paidSession.status,
+            planId: paidSession.planId,
+            tier: paidSession.tier,
+            amount: paidSession.amount,
+            daysGranted: paidSession.daysGranted,
+            hasanatBonus: paidSession.hasanatBonus,
+            activatedAt: paidSession.activatedAt,
+            expiresAt: paidSession.expiresAt,
+            transactionId: paidSession.transactionId,
+            message: "PayTrust verified your payment! Premium is now active.",
+          });
+        } else if (remoteCheck.failed) {
+          markCheckoutSessionNotPaid(session, "failed", remoteCheck.message);
           return res.json({
             success: false,
+            paid: false,
+            activated: false,
+            status: "failed",
+            rejectionReason: remoteCheck.message,
+            message: remoteCheck.message || "PayTrust reports this payment failed or was not paid. Premium package was not activated.",
+          });
+        } else {
+          return res.json({
+            success: false,
+            paid: false,
+            activated: false,
             status: "pending",
-            message: remoteCheck.message,
+            receiptSubmitted: true,
+            submittedTransactionId: cleanTxn,
+            message: remoteCheck.message || "Receipt recorded. PayTrust has not confirmed payment yet, so Premium is not active yet.",
           });
         }
       }
 
-      const paidSession = await markCheckoutSessionPaid(session, cleanTxn, "manual_reference");
+      // Without live PayTrust API verification or webhook confirmation, NEVER activate an unverified receipt.
+      // It is now queued with its PayTrust receipt ID for automatic webhook matching or Owner PayTrust confirmation/denial.
       return res.json({
-        success: true,
-        uid: paidSession.uid || undefined,
-        status: paidSession.status,
-        planId: paidSession.planId,
-        tier: paidSession.tier,
-        amount: paidSession.amount,
-        daysGranted: paidSession.daysGranted,
-        hasanatBonus: paidSession.hasanatBonus,
-        activatedAt: paidSession.activatedAt,
-        expiresAt: paidSession.expiresAt,
-        transactionId: paidSession.transactionId,
+        success: false,
+        paid: false,
+        activated: false,
+        status: "pending",
+        receiptSubmitted: true,
+        submittedTransactionId: cleanTxn,
+        message:
+          "Receipt reference recorded! Waiting for PayTrust confirmation — Premium will activate automatically once confirmed (or stay locked if not confirmed).",
       });
     } catch (err: any) {
-      return res.status(500).json({ success: false, error: err?.message || "Failed to confirm checkout" });
+      return res.status(500).json({
+        success: false,
+        paid: false,
+        activated: false,
+        error: err?.message || "Failed to confirm checkout",
+      });
     }
   });
 
@@ -4263,111 +4586,215 @@ Your output MUST be a valid JSON array of these objects. Do not include markdown
       const checkoutToken = String(
         q.checkout_token || q.reference || q.client_reference_id || q.session_id || ""
       ).trim();
-      const statusRaw = String(q.status || q.payment_status || q.event || q.payment || "").toLowerCase();
-      const paidFlag = String(q.paid || "").toLowerCase();
+      const callbackStage = String(q.callback_stage || "").trim().toLowerCase();
+      const paidFlag = String(q.paid ?? "").trim().toLowerCase();
       const platform = q.platform === "apk" ? "apk" : "web";
-      const txnRef = String(
-        q.transaction_id || q.payment_id || q.tx_ref || q.ref || (checkoutToken ? `PT-${checkoutToken.slice(-10).toUpperCase()}` : `PT-${Date.now()}`)
+      const gatewayTxnRef = String(
+        q.transaction_id || q.payment_id || q.tx_ref || q.trx_id || q.receipt_id || q.order_id || ""
       ).trim();
+      const hasDistinctGatewayTxn =
+        Boolean(gatewayTxnRef) &&
+        gatewayTxnRef !== checkoutToken &&
+        /^[A-Za-z0-9._:-]{6,128}$/.test(gatewayTxnRef);
+      const txnRef = hasDistinctGatewayTxn
+        ? gatewayTxnRef
+        : checkoutToken
+          ? `PT-${checkoutToken.slice(-10).toUpperCase()}`
+          : `PT-${Date.now()}`;
 
       let session = checkoutToken ? checkoutSessions.get(checkoutToken) : undefined;
       if (!session && checkoutToken) {
         try {
           const kvSession = await sanctuaryDb.getKvRecord<CheckoutSessionRecord>("payment_sessions", checkoutToken);
-          if (kvSession) session = kvSession;
+          if (kvSession) {
+            session = kvSession;
+            checkoutSessions.set(checkoutToken, kvSession);
+          }
         } catch {}
       }
 
       const uidHint = typeof q.uid === "string" ? q.uid.trim() : undefined;
       const emailHint = typeof q.email === "string" ? q.email.trim().toLowerCase() : undefined;
-
-      const plan = resolveCheckoutPlan(q.amount ?? session?.amount, q.plan ?? session?.planId);
-      if (!session && checkoutToken) {
-        session = {
-          checkoutToken,
-          planId: plan.planId,
-          tier: plan.tier,
-          amount: plan.amount,
-          daysGranted: plan.daysGranted,
-          hasanatBonus: plan.hasanatBonus,
-          uid: uidHint || undefined,
-          email: emailHint || undefined,
-          platform,
-          status: "pending",
-          createdAt: Date.now(),
-          updatedAt: Date.now(),
-        };
-      } else if (session) {
+      if (session) {
         if (!session.uid && uidHint) session.uid = uidHint;
         if (!session.email && emailHint) session.email = emailHint;
       }
 
-      const allStatuses = [q.status, q.payment_status, q.payment, q.event].map((v) =>
-        String(v || "").toLowerCase()
-      );
-      const isCancelled =
-        allStatuses.some((s) => s === "cancelled" || s === "canceled" || s === "failed" || s === "error") ||
-        paidFlag === "false";
+      const plan = resolveCheckoutPlan(session?.amount ?? q.amount, session?.planId ?? q.plan);
 
-      let finalStatus: "paid" | "cancelled" | "pending" = session?.status === "paid" ? "paid" : "pending";
-      if (isCancelled && finalStatus !== "paid") {
+      const allStatuses = [q.status, q.payment_status, q.payment, q.state, q.result, q.event]
+        .map((v) => String(v || "").trim().toLowerCase())
+        .filter(Boolean);
+
+      const hasFailedSignal =
+        allStatuses.some((s) => PAYTRUST_FAILED_STATUSES.has(s)) ||
+        callbackStage === "failed" ||
+        paidFlag === "false" ||
+        paidFlag === "0" ||
+        Boolean(q.error || q.error_code || q.failure_reason);
+
+      const hasCancelledSignal =
+        allStatuses.some((s) => PAYTRUST_CANCELLED_STATUSES.has(s)) ||
+        callbackStage === "cancel";
+
+      const hasPendingSignal =
+        allStatuses.some((s) => PAYTRUST_PENDING_STATUSES.has(s));
+
+      const hasExplicitPaidSignal =
+        (allStatuses.some((s) => PAYTRUST_PAID_STATUSES.has(s)) || paidFlag === "true" || paidFlag === "1") &&
+        !hasFailedSignal &&
+        !hasCancelledSignal &&
+        !hasPendingSignal;
+
+      // Explicit PayTrust verification decision tree:
+      // - IF paid successfully through the app -> mark paid, return to app, and activate Premium package.
+      // - IF NOT paid, failed, cancelled, or unverified -> still call the return callback back to the app, and DO NOT activate Premium.
+      let finalStatus: "paid" | "failed" | "cancelled" | "pending" = "failed";
+      let shouldActivate = false;
+      let callbackMessage = "Payment was not completed. Premium package was not activated.";
+
+      if (!session) {
+        // Payment was not initiated through the app checkout session -> callback returns safely without activating
+        finalStatus = hasCancelledSignal ? "cancelled" : "failed";
+        shouldActivate = false;
+        callbackMessage = "No active app checkout session was found. Premium package was not activated.";
+      } else if (session.status === "paid" && session.activatedAt) {
+        // Already confirmed paid (e.g. via signed PayTrust webhook or prior PayTrust API verification)
+        finalStatus = "paid";
+        shouldActivate = true;
+        callbackMessage = "Payment verified. Returning to Habibi Sanctuary to activate your Premium package.";
+      } else if (hasFailedSignal) {
+        // Explicitly failed / declined / unpaid -> mark failed, run callback back to app, DO NOT activate
+        session = markCheckoutSessionNotPaid(
+          session,
+          "failed",
+          String(q.failure_reason || q.error || "PayTrust payment failed or was declined.")
+        );
+        finalStatus = "failed";
+        shouldActivate = false;
+        callbackMessage = "PayTrust payment failed or was not paid. Premium package was not activated.";
+      } else if (hasCancelledSignal) {
+        // Explicitly cancelled -> mark cancelled, run callback back to app, DO NOT activate
+        session = markCheckoutSessionNotPaid(session, "cancelled", "PayTrust checkout was cancelled.");
         finalStatus = "cancelled";
-        if (session) {
-          session.status = "cancelled";
+        shouldActivate = false;
+        callbackMessage = "PayTrust checkout was cancelled. Premium package was not activated.";
+      } else if (resolvePaytrustVerifyConfig()) {
+        // Server-to-server PayTrust verification API is configured -> authoritative check
+        const remoteCheck = await verifyPaytrustRemoteTransaction(
+          hasDistinctGatewayTxn ? gatewayTxnRef : checkoutToken,
+          session.amount
+        );
+        if (remoteCheck.verified) {
+          session = await markCheckoutSessionPaid(
+            session,
+            remoteCheck.transactionId || txnRef,
+            "paytrust_api_verify"
+          );
+          finalStatus = "paid";
+          shouldActivate = true;
+          callbackMessage = "PayTrust payment verified. Returning to Habibi Sanctuary to activate your Premium package.";
+        } else if (remoteCheck.failed) {
+          session = markCheckoutSessionNotPaid(session, "failed", remoteCheck.message);
+          finalStatus = "failed";
+          shouldActivate = false;
+          callbackMessage = remoteCheck.message || "PayTrust payment failed or was not paid. Premium package was not activated.";
+        } else {
+          if (hasDistinctGatewayTxn) {
+            session.submittedTransactionId = gatewayTxnRef;
+            session.submittedAt = new Date().toISOString();
+            session.updatedAt = Date.now();
+            checkoutSessions.set(session.checkoutToken, session);
+            persistCheckoutSessions();
+            sanctuaryDb.putKvRecord("payment_sessions", session.checkoutToken, session).catch(() => {});
+          }
+          finalStatus = "pending";
+          shouldActivate = false;
+          callbackMessage = remoteCheck.message || "PayTrust payment is still pending. Premium package was not activated.";
+        }
+      } else if (hasExplicitPaidSignal || hasPendingSignal) {
+        // CRITICAL SECURITY RULE:
+        // Never activate Premium solely from an unsigned browser redirect URL!
+        // Keep the session pending (storing any gateway transaction reference for PayTrust webhook/Admin verification)
+        // so Premium ONLY activates once PayTrust confirms via signed webhook, PayTrust Verify API, or Admin confirmation.
+        if (hasDistinctGatewayTxn && !usedTransactionRefs.has(gatewayTxnRef)) {
+          session.submittedTransactionId = gatewayTxnRef;
+          session.submittedAt = new Date().toISOString();
           session.updatedAt = Date.now();
           checkoutSessions.set(session.checkoutToken, session);
           persistCheckoutSessions();
+          sanctuaryDb.putKvRecord("payment_sessions", session.checkoutToken, session).catch(() => {});
         }
+        finalStatus = "pending";
+        shouldActivate = false;
+        callbackMessage =
+          "Awaiting PayTrust confirmation. Your Premium package will activate automatically once PayTrust confirms your payment.";
       } else {
-        const hasPositiveConfirm =
-          statusRaw === "success" ||
-          statusRaw === "completed" ||
-          statusRaw === "paid" ||
-          statusRaw === "succeeded" ||
-          paidFlag === "true" ||
-          Boolean(q.payment_id || q.transaction_id || q.tx_ref);
+        // Callback hit without verified paid proof (not paid / abandoned / failed without params)
+        // Still complete the return callback back to the app, and DO NOT activate Premium!
+        session = markCheckoutSessionNotPaid(
+          session,
+          "failed",
+          "PayTrust did not confirm payment on return. Premium was not activated."
+        );
+        finalStatus = "failed";
+        shouldActivate = false;
+        callbackMessage = "Payment was not paid or could not be confirmed by PayTrust. Premium package was not activated.";
+      }
 
-        if (session && session.status === "pending" && resolvePaytrustVerifyConfig()) {
-          const remoteCheck = await verifyPaytrustRemoteTransaction(q.transaction_id || q.payment_id || checkoutToken);
-          if (remoteCheck.verified) {
-            session = await markCheckoutSessionPaid(
-              session,
-              remoteCheck.transactionId || txnRef,
-              "paytrust_api_verify"
-            );
-            finalStatus = "paid";
-          }
-        }
-
-        if (session && finalStatus !== "paid" && hasPositiveConfirm) {
-          await markCheckoutSessionPaid(session, txnRef, "paytrust_callback");
-          finalStatus = "paid";
-        }
+      const wantsJson =
+        String(req.headers.accept || "").includes("application/json") &&
+        !String(req.headers.accept || "").includes("text/html");
+      if (wantsJson) {
+        return res.json({
+          success: shouldActivate,
+          paid: shouldActivate,
+          activated: shouldActivate,
+          status: finalStatus,
+          checkoutToken,
+          plan: session?.planId || plan.planId,
+          amount: session?.amount || plan.amount,
+          transactionId: shouldActivate ? session?.transactionId || txnRef : undefined,
+          message: callbackMessage,
+        });
       }
 
       if (platform === "apk") {
         const deepLinkParams = new URLSearchParams({
           checkout_token: checkoutToken,
           status: finalStatus,
+          paid: shouldActivate ? "true" : "false",
+          activated: shouldActivate ? "true" : "false",
           plan: session?.planId || plan.planId,
           amount: String(session?.amount || plan.amount),
           days: String(session?.daysGranted || plan.daysGranted),
-          transaction_id: session?.transactionId || txnRef,
+          transaction_id: shouldActivate ? session?.transactionId || txnRef : "",
         }).toString();
         const deepLinkUrl = `sanctuary://payment-return?${deepLinkParams}`;
         const intentUrl = `intent://payment-return?${deepLinkParams}#Intent;scheme=sanctuary;package=com.habibisanctuary.app;end`;
         const safeDeepLink = escapeHtml(deepLinkUrl);
         const safeIntentUrl = escapeHtml(intentUrl);
         const heading =
-          finalStatus === "paid"
+          shouldActivate && finalStatus === "paid"
             ? "Payment Verified"
             : finalStatus === "cancelled"
-            ? "Checkout Cancelled"
-            : "Returning to Sanctuary";
+              ? "Checkout Cancelled"
+              : finalStatus === "pending"
+                ? "Payment Pending Verification"
+                : "Payment Not Completed";
+        const badgeLabel =
+          shouldActivate && finalStatus === "paid"
+            ? "Aurora Pass Active"
+            : finalStatus === "cancelled"
+              ? "Not Activated"
+              : "Payment Not Verified";
+        const badgeBg = shouldActivate ? "#ecfdf5" : "#fef2f2";
+        const badgeColor = shouldActivate ? "#047857" : "#b91c1c";
+        const borderColor = shouldActivate ? "#047857" : "#dc2626";
         const summary =
-          finalStatus === "paid"
-            ? `${plan.planId === "vip" ? "VIP Pass ($21.00 / 365 Days)" : "Standard Pass ($3.00 / 30 Days)"} confirmed. Returning to Habibi Sanctuary...`
-            : "Tap the button below to return to Habibi Sanctuary.";
+          shouldActivate && finalStatus === "paid"
+            ? `${plan.planId === "vip" ? "VIP Pass ($21.00 / 365 Days)" : "Standard Pass ($3.00 / 30 Days)"} confirmed. Returning to Habibi Sanctuary to activate your pass...`
+            : `${callbackMessage} Returning to Habibi Sanctuary...`;
 
         res.setHeader("Content-Type", "text/html; charset=utf-8");
         return res.send(`<!DOCTYPE html>
@@ -4378,8 +4805,8 @@ Your output MUST be a valid JSON array of these objects. Do not include markdown
   <title>${escapeHtml(heading)} - Habibi Sanctuary</title>
   <style>
     body { margin: 0; font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif; background: #f8fafc; color: #0f172a; min-height: 100vh; display: flex; align-items: center; justify-content: center; padding: 24px; text-align: center; }
-    .card { max-width: 400px; width: 100%; background: #ffffff; border: 1.5px solid #047857; border-radius: 24px; padding: 28px; box-shadow: 0 20px 50px rgba(15, 23, 42, 0.14); }
-    .badge { display: inline-block; padding: 5px 12px; border-radius: 999px; background: #ecfdf5; color: #047857; font-size: 11px; font-weight: 800; letter-spacing: 0.08em; text-transform: uppercase; margin-bottom: 12px; }
+    .card { max-width: 400px; width: 100%; background: #ffffff; border: 1.5px solid ${borderColor}; border-radius: 24px; padding: 28px; box-shadow: 0 20px 50px rgba(15, 23, 42, 0.14); }
+    .badge { display: inline-block; padding: 5px 12px; border-radius: 999px; background: ${badgeBg}; color: ${badgeColor}; font-size: 11px; font-weight: 800; letter-spacing: 0.08em; text-transform: uppercase; margin-bottom: 12px; }
     h1 { font-size: 20px; margin: 0 0 10px; color: #0f172a; }
     p { font-size: 14px; line-height: 1.5; color: #334155; margin: 0 0 22px; }
     a.btn { display: inline-block; width: 100%; box-sizing: border-box; padding: 14px 20px; border-radius: 14px; background: linear-gradient(135deg, #047857, #059669); color: #f8fafc; font-weight: 800; text-decoration: none; font-size: 14px; text-transform: uppercase; letter-spacing: 0.05em; box-shadow: 0 4px 0 #064e3b; }
@@ -4388,7 +4815,7 @@ Your output MUST be a valid JSON array of these objects. Do not include markdown
 </head>
 <body>
   <div class="card">
-    <div class="badge">${finalStatus === "paid" ? "Aurora Pass Active" : "Sanctuary Return"}</div>
+    <div class="badge">${escapeHtml(badgeLabel)}</div>
     <h1>${escapeHtml(heading)}</h1>
     <p>${escapeHtml(summary)}</p>
     <a class="btn" href="${safeDeepLink}">Return to Habibi Sanctuary</a>
@@ -4414,15 +4841,18 @@ Your output MUST be a valid JSON array of these objects. Do not include markdown
         payment_callback: "1",
         checkout_token: checkoutToken,
         status: finalStatus,
+        paid: shouldActivate ? "true" : "false",
+        activated: shouldActivate ? "true" : "false",
         plan: session?.planId || plan.planId,
         amount: String(session?.amount || plan.amount),
-        transaction_id: session?.transactionId || txnRef,
+        transaction_id: shouldActivate ? session?.transactionId || txnRef : "",
       }).toString();
       const targetUrl = safeReturnOrigin ? `${safeReturnOrigin}/?${webRedirectParams}` : `/?${webRedirectParams}`;
       return res.redirect(302, targetUrl);
     } catch (err: any) {
       const fallbackOrigin = sanitizeWebReturnOrigin((req.query as Record<string, any>)?.return_origin);
-      return res.redirect(302, fallbackOrigin ? `${fallbackOrigin}/premium` : "/premium");
+      const failRedirect = `/?payment_callback=1&status=failed&paid=false&activated=false`;
+      return res.redirect(302, fallbackOrigin ? `${fallbackOrigin}${failRedirect}` : failRedirect);
     }
   };
 
@@ -4431,63 +4861,78 @@ Your output MUST be a valid JSON array of these objects. Do not include markdown
 
   app.post("/api/payments/process-transaction", async (req, res) => {
     try {
-      const { payload, user } = req.body;
+      const { payload } = req.body || {};
       if (!payload) {
-        return res.status(400).json({ error: "Missing payment payload" });
+        return res.status(400).json({
+          success: false,
+          paid: false,
+          activated: false,
+          error: "Missing payment payload",
+        });
       }
 
-      const rawAmount = Number(payload.amount);
-      const planStr = String(payload.planId || "").toLowerCase();
-      const isVip =
-        Number.isFinite(rawAmount) && rawAmount > 0 && rawAmount !== 300
-          ? rawAmount >= 15
-          : planStr.includes("vip") || planStr === "annual" || planStr === "21";
+      const checkoutToken = String(
+        payload.checkoutToken || payload.customMetadata?.checkoutToken || ""
+      ).trim();
+      if (!checkoutToken) {
+        return res.status(402).json({
+          success: false,
+          paid: false,
+          activated: false,
+          error: "Unverified payment request. Complete payment through PayTrust or Google Play first.",
+        });
+      }
 
-      const daysGranted = isVip ? 365 : 30;
-      const paidAmount = isVip ? 21 : 3;
-      const tierGranted = isVip ? "vip_yearly" : "standard_monthly";
-      const hasanatBonus = isVip ? 7500 : 1000;
-      const now = new Date();
-      const expiresDate = new Date(now.getTime() + daysGranted * 24 * 60 * 60 * 1000);
-      const txnId = "TXN-" + (payload.gateway ? String(payload.gateway).toUpperCase() : "SRV") + "-" + Math.floor(100000 + Math.random() * 900000);
-
-      // Upgrade SQL user document if user is signed in
-      if (user && user.uid) {
+      let session = checkoutSessions.get(checkoutToken);
+      if (!session) {
         try {
-          const existingSqlUser = await sanctuaryDb.getUserByUid(user.uid);
-          if (existingSqlUser) {
-            await sanctuaryDb.syncUserByUid(user.uid, {
-              isPremium: true,
-              subscriptionTier: tierGranted,
-              premiumExpiresAt: expiresDate.toISOString(),
-              hasanat: existingSqlUser.hasanat + hasanatBonus
-            });
+          const kvSession = await sanctuaryDb.getKvRecord<CheckoutSessionRecord>("payment_sessions", checkoutToken);
+          if (kvSession) {
+            session = kvSession;
+            checkoutSessions.set(checkoutToken, kvSession);
           }
         } catch {}
       }
 
+      if (!session || session.status !== "paid") {
+        return res.status(402).json({
+          success: false,
+          paid: false,
+          activated: false,
+          status: session?.status || "failed",
+          error: "Payment has not been verified as paid. Premium package was not activated.",
+        });
+      }
+
       return res.json({
         success: true,
-        transactionId: txnId,
-        planGranted: tierGranted,
-        paidAmount,
-        daysGranted,
-        hasanatBonus,
-        activatedAt: now.toISOString(),
-        expiresAt: expiresDate.toISOString(),
-        message: `Payment successfully completed ($${paidAmount}.00 USD) via ${payload.gateway || "PayTrust Gateway"}.`,
-        metadata: payload.customMetadata || {}
+        paid: true,
+        activated: true,
+        transactionId: session.transactionId || `PT-${session.checkoutToken.slice(-10).toUpperCase()}`,
+        planGranted: session.tier,
+        paidAmount: session.amount,
+        daysGranted: session.daysGranted,
+        hasanatBonus: session.hasanatBonus,
+        activatedAt: session.activatedAt || new Date().toISOString(),
+        expiresAt: session.expiresAt || new Date(Date.now() + session.daysGranted * 86_400_000).toISOString(),
+        message: `Payment verified ($${session.amount}.00 USD) via ${payload.gateway || "PayTrust Gateway"}.`,
+        metadata: payload.customMetadata || {},
       });
     } catch (err: any) {
       console.error("Payment transaction error:", err);
-      res.status(500).json({ error: "Failed to process payment transaction", details: err?.message });
+      res.status(500).json({
+        success: false,
+        paid: false,
+        activated: false,
+        error: "Failed to verify payment transaction",
+      });
     }
   });
 
   // Webhook handler for PayTrust and external payment gateways
   const handlePaytrustWebhook = async (req: express.Request, res: express.Response) => {
     try {
-      const secret = process.env.PAYTRUST_WEBHOOK_SECRET;
+      const secret = (process.env.PAYTRUST_WEBHOOK_SECRET || "").trim();
       const rawApiKey = (process.env.PAYTRUST_API_KEY || "").trim();
       const rawVerifyUrl = (process.env.PAYTRUST_VERIFY_URL || "").trim();
       const apiKey =
@@ -4495,61 +4940,115 @@ Your output MUST be a valid JSON array of these objects. Do not include markdown
           ? rawApiKey
           : rawVerifyUrl && !/^https?:\/\//i.test(rawVerifyUrl)
           ? rawVerifyUrl
-          : rawApiKey;
+          : "";
       const authHeader = String(req.headers["authorization"] || "");
       const bearerToken = authHeader.toLowerCase().startsWith("bearer ")
         ? authHeader.slice(7).trim()
         : String(req.headers["x-api-key"] || "").trim();
 
-      if (secret) {
-        const providedSig = String(
-          req.headers["x-paytrust-signature"] || req.headers["x-webhook-signature"] || ""
-        );
-        const expectedSig = crypto
+      if (!secret && !apiKey) {
+        return res.status(503).json({
+          received: false,
+          paid: false,
+          activated: false,
+          error: "PayTrust webhook authentication is not configured on the server.",
+        });
+      }
+
+      const timingSafeMatch = (a: string, b: string): boolean => {
+        if (!a || !b) return false;
+        const aBuf = Buffer.from(a);
+        const bBuf = Buffer.from(b);
+        return aBuf.length === bBuf.length && crypto.timingSafeEqual(aBuf, bBuf);
+      };
+
+      const providedSigRaw = String(
+        req.headers["x-paytrust-signature"] ||
+          req.headers["x-webhook-signature"] ||
+          req.headers["x-signature"] ||
+          ""
+      ).trim();
+      const providedSig = providedSigRaw.replace(/^sha256=/i, "").trim();
+      const providedHeaderSecret = String(
+        req.headers["x-webhook-secret"] || req.headers["x-paytrust-secret"] || ""
+      ).trim();
+
+      let sigValid = false;
+      if (secret && providedSig) {
+        const rawPayload: Buffer | string =
+          Buffer.isBuffer((req as any).rawBody) && (req as any).rawBody.length > 0
+            ? (req as any).rawBody
+            : JSON.stringify(req.body || {});
+        const expectedHex = crypto.createHmac("sha256", secret).update(rawPayload).digest("hex");
+        const expectedJsonHex = crypto
           .createHmac("sha256", secret)
           .update(JSON.stringify(req.body || {}))
           .digest("hex");
-        const providedBuf = Buffer.from(providedSig);
-        const expectedBuf = Buffer.from(expectedSig);
-        const sigValid =
-          Boolean(providedSig) &&
-          providedBuf.length === expectedBuf.length &&
-          crypto.timingSafeEqual(providedBuf, expectedBuf);
+        sigValid = timingSafeMatch(providedSig.toLowerCase(), expectedHex) || timingSafeMatch(providedSig.toLowerCase(), expectedJsonHex);
+      }
 
-        const apiKeyBuf = apiKey ? Buffer.from(apiKey) : null;
-        const bearerBuf = bearerToken ? Buffer.from(bearerToken) : null;
-        const keyValid =
-          Boolean(apiKeyBuf && bearerBuf) &&
-          apiKeyBuf!.length === bearerBuf!.length &&
-          crypto.timingSafeEqual(apiKeyBuf!, bearerBuf!);
+      const secretHeaderValid =
+        (secret && timingSafeMatch(providedHeaderSecret, secret)) ||
+        (secret && timingSafeMatch(bearerToken, secret));
+      const keyValid = Boolean(apiKey && (timingSafeMatch(bearerToken, apiKey) || timingSafeMatch(providedHeaderSecret, apiKey)));
 
-        if (!sigValid && !keyValid) {
-          return res.status(401).json({ error: "Invalid webhook signature" });
-        }
+      if (!sigValid && !secretHeaderValid && !keyValid) {
+        return res.status(401).json({ received: false, paid: false, activated: false, error: "Invalid webhook signature" });
       }
 
       const body = req.body || {};
-      const dataObj = body.data || body.payload || body;
-      const eventStr = String(body.type || body.event || dataObj.status || dataObj.payment_status || "").toLowerCase();
+      const dataObj = body.data || body.payload || body.transaction || body.payment || body;
+      const eventStr = String(
+        body.type || body.event || dataObj.status || dataObj.payment_status || dataObj.state || ""
+      )
+        .trim()
+        .toLowerCase();
       const checkoutToken = String(
         dataObj.checkout_token ||
           dataObj.reference ||
           dataObj.client_reference_id ||
           dataObj.session_id ||
           dataObj.metadata?.checkout_token ||
+          body.checkout_token ||
           ""
       ).trim();
-      const email = String(dataObj.customer_email || dataObj.email || dataObj.metadata?.email || "").trim().toLowerCase();
+      const email = String(
+        dataObj.customer_email || dataObj.email || dataObj.customer?.email || dataObj.metadata?.email || ""
+      )
+        .trim()
+        .toLowerCase();
       const uid = String(dataObj.uid || dataObj.user_id || dataObj.metadata?.uid || "").trim();
       const txnId = String(
-        dataObj.transaction_id || dataObj.payment_id || dataObj.tx_ref || dataObj.id || `WH-${Date.now()}`
+        dataObj.transaction_id || dataObj.payment_id || dataObj.tx_ref || dataObj.receipt_id || dataObj.id || `WH-${Date.now()}`
       ).trim();
 
+      const isFailedEvent =
+        dataObj.paid === false ||
+        body.paid === false ||
+        eventStr.includes("fail") ||
+        eventStr.includes("declin") ||
+        eventStr.includes("reject") ||
+        eventStr.includes("expir") ||
+        eventStr.includes("unpaid") ||
+        eventStr.includes("not_paid") ||
+        eventStr.includes("revers") ||
+        eventStr.includes("void") ||
+        eventStr.includes("error");
+
+      const isCancelledEvent =
+        eventStr.includes("cancel") || eventStr.includes("abandon");
+
       const isPaidEvent =
-        eventStr.includes("paid") ||
-        eventStr.includes("success") ||
-        eventStr.includes("completed") ||
-        dataObj.paid === true;
+        !isFailedEvent &&
+        !isCancelledEvent &&
+        (eventStr.includes("paid") ||
+          eventStr.includes("success") ||
+          eventStr.includes("completed") ||
+          eventStr.includes("approved") ||
+          eventStr.includes("captured") ||
+          eventStr.includes("confirm") ||
+          dataObj.paid === true ||
+          body.paid === true);
 
       let targetSession = checkoutToken ? checkoutSessions.get(checkoutToken) : undefined;
       if (!targetSession && checkoutToken) {
@@ -4561,16 +5060,24 @@ Your output MUST be a valid JSON array of these objects. Do not include markdown
           }
         } catch {}
       }
-      if (!targetSession && email) {
+      // Match by submitted PayTrust receipt/transaction ID if user pasted it in the app
+      if (!targetSession && txnId) {
         targetSession = Array.from(checkoutSessions.values())
-          .filter((s) => s.email === email && s.status === "pending")
+          .filter((s) => s.status === "pending" && (s.submittedTransactionId === txnId || s.transactionId === txnId))
+          .sort((a, b) => b.updatedAt - a.updatedAt)[0];
+      }
+      if (!targetSession && (uid || email)) {
+        const matchesUser = (s: CheckoutSessionRecord) =>
+          (uid && s.uid === uid) || (email && s.email === email);
+        targetSession = Array.from(checkoutSessions.values())
+          .filter((s) => s.status === "pending" && matchesUser(s))
           .sort((a, b) => b.createdAt - a.createdAt)[0];
         if (!targetSession) {
           try {
             const kvList = await sanctuaryDb.listKvCollection<CheckoutSessionRecord>("payment_sessions", 200);
             const matched = kvList
               .map((r) => r.data)
-              .filter((s) => s?.email === email && s.status === "pending")
+              .filter((s) => s && s.status === "pending" && matchesUser(s))
               .sort((a, b) => b.createdAt - a.createdAt)[0];
             if (matched) {
               targetSession = matched;
@@ -4600,707 +5107,215 @@ Your output MUST be a valid JSON array of these objects. Do not include markdown
       }
 
       if (targetSession && isPaidEvent) {
+        const reportedAmount = dataObj.amount ?? dataObj.paid_amount ?? body.amount;
+        const reportedCurrency = dataObj.currency ?? body.currency;
+        if (!isValidPaytrustAmount(reportedAmount, targetSession.amount, reportedCurrency)) {
+          markCheckoutSessionNotPaid(
+            targetSession,
+            "failed",
+            "PayTrust webhook amount did not match the selected plan price. Premium was not activated."
+          );
+          return res.json({
+            received: true,
+            matched: true,
+            paid: false,
+            activated: false,
+            status: "failed",
+            reason: "amount_mismatch",
+          });
+        }
         await markCheckoutSessionPaid(targetSession, txnId, "paytrust_webhook");
-      } else if (targetSession && (eventStr.includes("cancel") || eventStr.includes("fail"))) {
-        targetSession.status = "cancelled";
-        targetSession.updatedAt = Date.now();
-        checkoutSessions.set(targetSession.checkoutToken, targetSession);
-        persistCheckoutSessions();
-        sanctuaryDb.putKvRecord("payment_sessions", targetSession.checkoutToken, targetSession).catch(() => {});
+        return res.json({ received: true, matched: true, paid: true, activated: true, status: "paid" });
+      } else if (targetSession && isFailedEvent) {
+        markCheckoutSessionNotPaid(
+          targetSession,
+          "failed",
+          String(dataObj.failure_reason || dataObj.reason || "PayTrust confirmed payment failed or was declined.")
+        );
+        return res.json({ received: true, matched: true, paid: false, activated: false, status: "failed" });
+      } else if (targetSession && isCancelledEvent) {
+        markCheckoutSessionNotPaid(
+          targetSession,
+          "cancelled",
+          String(dataObj.reason || "PayTrust checkout was cancelled.")
+        );
+        return res.json({ received: true, matched: true, paid: false, activated: false, status: "cancelled" });
       }
 
-      return res.json({ received: true, matched: Boolean(targetSession), status: targetSession?.status || "ignored" });
+      return res.json({
+        received: true,
+        matched: Boolean(targetSession),
+        paid: false,
+        activated: false,
+        status: targetSession?.status || "ignored",
+      });
     } catch (err: any) {
-      return res.status(400).json({ error: "Webhook verification error" });
+      return res.status(400).json({ received: false, paid: false, activated: false, error: "Webhook verification error" });
     }
   };
 
   app.post("/api/payments/webhook", handlePaytrustWebhook);
   app.post("/api/payments/paytrust-webhook", handlePaytrustWebhook);
 
-  // ==================== GOOGLE PLAY BILLING V3 SERVER-SIDE RECEIPT VERIFICATION ====================
-  const GOOGLE_PLAY_DEFAULT_PACKAGE = "com.habibisanctuary.app";
-  const GOOGLE_PLAY_OAUTH_TOKEN_URL = "https://oauth2.googleapis.com/token";
-  const GOOGLE_PLAY_PUBLISHER_ORIGIN = "https://androidpublisher.googleapis.com";
-  const GOOGLE_PLAY_SCOPE = "https://www.googleapis.com/auth/androidpublisher";
-  const playBillingRateBuckets = new Map<string, number[]>();
-  const inFlightPlayVerifications = new Map<string, { uid: string; promise: Promise<any> }>();
-
-  type GooglePlayCatalogEntry =
-    | {
-        kind: "subscription";
-        productId: string;
-        planId: "standard" | "vip";
-        tier: string;
-        amountUsd: number;
-        daysGranted: number;
-        hasanatBonus: number;
-        label: string;
-      }
-    | {
-        kind: "coins";
-        productId: string;
-        packId: string;
-        amountUsd: number;
-        coinsGranted: number;
-        label: string;
-      };
-
-  const GOOGLE_PLAY_CATALOG: Record<string, GooglePlayCatalogEntry> = {
-    habibi_standard_monthly: {
-      kind: "subscription",
-      productId: "habibi_standard_monthly",
-      planId: "standard",
-      tier: "standard_monthly",
-      amountUsd: 3.0,
-      daysGranted: 30,
-      hasanatBonus: 1000,
-      label: "Standard Sanctuary Pass (30 Days)",
-    },
-    habibi_vip_yearly: {
-      kind: "subscription",
-      productId: "habibi_vip_yearly",
-      planId: "vip",
-      tier: "vip_yearly",
-      amountUsd: 21.0,
-      daysGranted: 365,
-      hasanatBonus: 7500,
-      label: "VIP All-Access Pass (365 Days)",
-    },
-    habibi_weekly_pass: {
-      kind: "subscription",
-      productId: "habibi_weekly_pass",
-      planId: "standard",
-      tier: "standard_weekly",
-      amountUsd: 1.0,
-      daysGranted: 7,
-      hasanatBonus: 250,
-      label: "Weekly Sanctuary Pass (7 Days)",
-    },
-    habibi_coins_250: {
-      kind: "coins",
-      productId: "habibi_coins_250",
-      packId: "m1",
-      amountUsd: 1.99,
-      coinsGranted: 250,
-      label: "Starter Coin Sack (250 Noor Coins)",
-    },
-    habibi_coins_875: {
-      kind: "coins",
-      productId: "habibi_coins_875",
-      packId: "m2",
-      amountUsd: 4.99,
-      coinsGranted: 875,
-      label: "Spiritual Trader Cache (875 Noor Coins)",
-    },
-    habibi_coins_2250: {
-      kind: "coins",
-      productId: "habibi_coins_2250",
-      packId: "m3",
-      amountUsd: 9.99,
-      coinsGranted: 2250,
-      label: "Sultan Gold Treasury (2,250 Noor Coins)",
-    },
-    habibi_coins_6000: {
-      kind: "coins",
-      productId: "habibi_coins_6000",
-      packId: "m4",
-      amountUsd: 19.99,
-      coinsGranted: 6000,
-      label: "Grand Ummah Vault (6,000 Noor Coins)",
-    },
-  };
-
-  let cachedPlayOAuthToken: { accessToken: string; expiresAtMs: number } | null = null;
-
-  const getGooglePlayPackageName = (): string => {
-    const raw = String(process.env.GOOGLE_PLAY_PACKAGE_NAME || GOOGLE_PLAY_DEFAULT_PACKAGE).trim();
-    return /^[a-zA-Z][a-zA-Z0-9_]*(\.[a-zA-Z][a-zA-Z0-9_]*)+$/.test(raw) ? raw : GOOGLE_PLAY_DEFAULT_PACKAGE;
-  };
-
-  const getGooglePlayServiceAccount = (): { clientEmail: string; privateKey: string } | null => {
-    const rawJson = String(process.env.GOOGLE_PLAY_SERVICE_ACCOUNT_JSON || "").trim();
-    if (rawJson) {
-      try {
-        const parsed = JSON.parse(rawJson);
-        const clientEmail = typeof parsed?.client_email === "string" ? parsed.client_email.trim() : "";
-        const privateKey = typeof parsed?.private_key === "string" ? parsed.private_key.replace(/\\n/g, "\n").trim() : "";
-        if (clientEmail && privateKey.includes("BEGIN PRIVATE KEY")) {
-          return { clientEmail, privateKey };
-        }
-      } catch {
-        // invalid JSON ignored safely without logging secret contents
-      }
-    }
-    const clientEmail = String(process.env.GOOGLE_PLAY_CLIENT_EMAIL || "").trim();
-    const privateKey = String(process.env.GOOGLE_PLAY_PRIVATE_KEY || "").replace(/\\n/g, "\n").trim();
-    if (clientEmail && privateKey.includes("BEGIN PRIVATE KEY")) {
-      return { clientEmail, privateKey };
-    }
-    return null;
-  };
-
-  const getGooglePlayAccessToken = async (): Promise<string> => {
-    if (cachedPlayOAuthToken && cachedPlayOAuthToken.expiresAtMs - Date.now() > 60_000) {
-      return cachedPlayOAuthToken.accessToken;
-    }
-    const creds = getGooglePlayServiceAccount();
-    if (!creds) {
-      throw new Error("BILLING_NOT_CONFIGURED");
-    }
-    const nowSec = Math.floor(Date.now() / 1000);
-    const header = Buffer.from(JSON.stringify({ alg: "RS256", typ: "JWT" })).toString("base64url");
-    const claimSet = Buffer.from(
-      JSON.stringify({
-        iss: creds.clientEmail,
-        scope: GOOGLE_PLAY_SCOPE,
-        aud: GOOGLE_PLAY_OAUTH_TOKEN_URL,
-        iat: nowSec,
-        exp: nowSec + 3600,
-      })
-    ).toString("base64url");
-    const unsigned = `${header}.${claimSet}`;
-    const signer = crypto.createSign("RSA-SHA256");
-    signer.update(unsigned);
-    signer.end();
-    const signature = signer.sign(creds.privateKey, "base64url");
-    const assertion = `${unsigned}.${signature}`;
-
-    const body = new URLSearchParams({
-      grant_type: "urn:ietf:params:oauth:grant-type:jwt-bearer",
-      assertion,
-    });
-    const resp = await fetch(GOOGLE_PLAY_OAUTH_TOKEN_URL, {
-      method: "POST",
-      headers: { "Content-Type": "application/x-www-form-urlencoded" },
-      body: body.toString(),
-    });
-    if (!resp.ok) {
-      throw new Error(`Google Play OAuth failed (HTTP ${resp.status})`);
-    }
-    const data: any = await resp.json();
-    if (!data?.access_token) {
-      throw new Error("Google Play OAuth response missing access token");
-    }
-    const expiresInSec = Math.max(120, Math.min(3600, Number(data.expires_in) || 3500));
-    cachedPlayOAuthToken = {
-      accessToken: String(data.access_token),
-      expiresAtMs: Date.now() + expiresInSec * 1000,
-    };
-    return cachedPlayOAuthToken.accessToken;
-  };
-
-  const checkPlayBillingRateLimit = (req: express.Request, uid: string): boolean => {
-    const ip = String(req.ip || req.socket?.remoteAddress || "unknown").slice(0, 64);
-    const key = `${uid.slice(0, 64)}:${ip}`;
-    const now = Date.now();
-    const windowMs = 15 * 60 * 1000;
-    const recent = (playBillingRateBuckets.get(key) || []).filter((ts) => now - ts < windowMs);
-    if (recent.length >= 25) return false;
-    recent.push(now);
-    playBillingRateBuckets.set(key, recent);
-    if (playBillingRateBuckets.size > 500) {
-      for (const [k, stamps] of playBillingRateBuckets.entries()) {
-        if (stamps.every((ts) => now - ts >= windowMs)) playBillingRateBuckets.delete(k);
-      }
-    }
-    return true;
-  };
-
-  const fetchGooglePlayWithRetry = async (
-    url: string,
-    init?: { method?: string; body?: string; contentType?: string }
-  ): Promise<globalThis.Response> => {
-    let refreshedOAuth = false;
-    let transientRetried = false;
-    while (true) {
-      const accessToken = await getGooglePlayAccessToken();
-      const headers: Record<string, string> = {
-        Authorization: `Bearer ${accessToken}`,
-        Accept: "application/json",
-      };
-      if (init?.contentType) {
-        headers["Content-Type"] = init.contentType;
-      }
-      try {
-        const resp = await fetch(url, {
-          method: init?.method || "GET",
-          headers,
-          body: init?.body,
-        });
-        if (resp.status === 401 && !refreshedOAuth) {
-          refreshedOAuth = true;
-          cachedPlayOAuthToken = null;
-          continue;
-        }
-        if (resp.status >= 500 && !transientRetried) {
-          transientRetried = true;
-          await new Promise((r) => setTimeout(r, 450));
-          continue;
-        }
-        return resp;
-      } catch (err) {
-        if (!transientRetried) {
-          transientRetried = true;
-          await new Promise((r) => setTimeout(r, 450));
-          continue;
-        }
-        throw err;
-      }
-    }
-  };
-
-  const executeSingleGooglePlayVerification = async (
-    params: {
-      uid: string;
-      email: string;
-      displayName?: string;
-      productId: string;
-      productType: "subs" | "inapp";
-      purchaseToken: string;
-      clientOrderId?: string;
-    },
-    catalogEntry: GooglePlayCatalogEntry,
-    tokenHash: string
-  ) => {
-    const { uid, email, displayName, purchaseToken, clientOrderId } = params;
-    const existingRecord = await sanctuaryDb.getKvRecord<Record<string, any>>("_internal_billing_tokens", tokenHash);
-    if (existingRecord && existingRecord.uid && existingRecord.uid !== uid) {
-      return {
-        ok: false,
-        status: 409,
-        code: "TOKEN_OWNED_BY_OTHER_ACCOUNT",
-        error: "This Google Play purchase is already linked to a different Habibi Sanctuary account.",
-      };
-    }
-
-    if (catalogEntry.kind === "coins" && existingRecord?.credited === true) {
-      return {
-        ok: true,
-        status: 200,
-        verified: true,
-        alreadyProcessed: true,
-        shouldConsume: true,
-        shouldAcknowledge: false,
-        kind: "coins",
-        productId: catalogEntry.productId,
-        packId: catalogEntry.packId,
-        coinsGranted: 0,
-        orderId: existingRecord.orderId || clientOrderId || "",
-      };
-    }
-
-    const pkg = getGooglePlayPackageName();
-    let resolvedEntry: GooglePlayCatalogEntry = catalogEntry;
-    let verifiedOrderId = (clientOrderId || "").slice(0, 128);
-    let expiresAtIso: string | undefined;
-    let needsAck = false;
-    let resolvedType: "subs" | "inapp" = catalogEntry.kind === "coins" ? "inapp" : params.productType;
-
-    const verifyAsOneTimeProduct = async () => {
-      const url = `${GOOGLE_PLAY_PUBLISHER_ORIGIN}/androidpublisher/v3/applications/${encodeURIComponent(pkg)}/purchases/products/${encodeURIComponent(catalogEntry.productId)}/tokens/${encodeURIComponent(purchaseToken)}`;
-      const resp = await fetchGooglePlayWithRetry(url);
-      if (!resp.ok) {
-        return { found: resp.status !== 404, valid: false, pending: false, status: resp.status, data: null as any };
-      }
-      const data: any = await resp.json();
-      const pState = Number(data?.purchaseState);
-      if (pState === 4) {
-        return { found: true, valid: false, pending: true, status: 200, data };
-      }
-      if (pState !== 0) {
-        return { found: true, valid: false, pending: false, status: 200, data };
-      }
-      return { found: true, valid: true, pending: false, status: 200, data };
-    };
-
-    if (catalogEntry.kind === "subscription") {
-      const subUrl = `${GOOGLE_PLAY_PUBLISHER_ORIGIN}/androidpublisher/v3/applications/${encodeURIComponent(pkg)}/purchases/subscriptionsv2/tokens/${encodeURIComponent(purchaseToken)}`;
-      const subResp = await fetchGooglePlayWithRetry(subUrl);
-      if (subResp.ok) {
-        const subData: any = await subResp.json();
-        const subState = String(subData?.subscriptionState || "");
-        if (subState === "SUBSCRIPTION_STATE_PENDING") {
-          return {
-            ok: false,
-            status: 202,
-            pending: true,
-            code: "PURCHASE_PENDING",
-            error: "Your Google Play payment is waiting for confirmation (for example, Mobile Money approval). Access unlocks automatically once confirmed.",
-          };
-        }
-        const activeStates = new Set(["SUBSCRIPTION_STATE_ACTIVE", "SUBSCRIPTION_STATE_IN_GRACE_PERIOD"]);
-        const lineItems: any[] = Array.isArray(subData?.lineItems) ? subData.lineItems : [];
-        const matchedLine = lineItems.find((li) => li?.productId && GOOGLE_PLAY_CATALOG[String(li.productId)]) || lineItems[0];
-        const authoritativeId = String(matchedLine?.productId || "");
-        const expiryMs = matchedLine?.expiryTime ? Date.parse(String(matchedLine.expiryTime)) : 0;
-        const canceledWithPaidTimeLeft = subState === "SUBSCRIPTION_STATE_CANCELED" && expiryMs > Date.now();
-        const isCurrentlyActive = activeStates.has(subState) && (expiryMs === 0 || expiryMs > Date.now());
-        if (!isCurrentlyActive && !canceledWithPaidTimeLeft) {
-          return {
-            ok: false,
-            status: 400,
-            code: "SUBSCRIPTION_INACTIVE",
-            error: "This Google Play subscription is expired, cancelled, or on hold.",
-          };
-        }
-        if (authoritativeId && GOOGLE_PLAY_CATALOG[authoritativeId]) {
-          resolvedEntry = GOOGLE_PLAY_CATALOG[authoritativeId];
-        }
-        verifiedOrderId = String(subData?.latestOrderId || verifiedOrderId || "").slice(0, 128);
-        expiresAtIso =
-          expiryMs > Date.now()
-            ? new Date(expiryMs).toISOString()
-            : new Date(Date.now() + (resolvedEntry.kind === "subscription" ? resolvedEntry.daysGranted : 30) * 86_400_000).toISOString();
-        needsAck = String(subData?.acknowledgementState || "") !== "ACKNOWLEDGEMENT_STATE_ACKNOWLEDGED";
-        resolvedType = "subs";
-
-        if (needsAck) {
-          const ackUrl = `${GOOGLE_PLAY_PUBLISHER_ORIGIN}/androidpublisher/v3/applications/${encodeURIComponent(pkg)}/purchases/subscriptions/${encodeURIComponent(resolvedEntry.productId)}/tokens/${encodeURIComponent(purchaseToken)}:acknowledge`;
-          const ackResp = await fetchGooglePlayWithRetry(ackUrl, {
-            method: "POST",
-            contentType: "application/json",
-            body: JSON.stringify({ developerPayload: uid.slice(0, 64) }),
-          }).catch(() => null);
-          if (ackResp?.ok) {
-            needsAck = false;
-          }
-        }
-      } else if (subResp.status === 404 || subResp.status === 400) {
-        // Fallback when owner configured the pass SKU as a one-time In-App Product in Play Console
-        const oneTime = await verifyAsOneTimeProduct();
-        if (oneTime.pending) {
-          return {
-            ok: false,
-            status: 202,
-            pending: true,
-            code: "PURCHASE_PENDING",
-            error: "Your Google Play payment is pending confirmation.",
-          };
-        }
-        if (!oneTime.valid) {
-          return {
-            ok: false,
-            status: oneTime.status >= 500 ? 503 : 400,
-            code: oneTime.status >= 500 ? "PLAY_UPSTREAM_ERROR" : "INVALID_PURCHASE",
-            error: "Google Play could not verify an active purchase for this token.",
-          };
-        }
-        verifiedOrderId = String(oneTime.data?.orderId || verifiedOrderId || "").slice(0, 128);
-        const purchaseMs = Number(oneTime.data?.purchaseTimeMillis) || Date.now();
-        const computedExpiry = purchaseMs + catalogEntry.daysGranted * 86_400_000;
-        if (computedExpiry <= Date.now()) {
-          return { ok: false, status: 400, code: "PASS_EXPIRED", error: "This pass has already expired." };
-        }
-        expiresAtIso = new Date(computedExpiry).toISOString();
-        needsAck = Number(oneTime.data?.acknowledgementState) === 0;
-        resolvedType = "inapp";
-        if (needsAck) {
-          const ackUrl = `${GOOGLE_PLAY_PUBLISHER_ORIGIN}/androidpublisher/v3/applications/${encodeURIComponent(pkg)}/purchases/products/${encodeURIComponent(catalogEntry.productId)}/tokens/${encodeURIComponent(purchaseToken)}:acknowledge`;
-          const ackResp = await fetchGooglePlayWithRetry(ackUrl, {
-            method: "POST",
-            contentType: "application/json",
-            body: JSON.stringify({}),
-          }).catch(() => null);
-          if (ackResp?.ok) {
-            needsAck = false;
-          }
-        }
-      } else {
-        return {
-          ok: false,
-          status: subResp.status >= 500 ? 503 : 400,
-          code: subResp.status >= 500 ? "PLAY_UPSTREAM_ERROR" : "PLAY_VERIFY_FAILED",
-          error: `Google Play rejected purchase verification (HTTP ${subResp.status}).`,
-        };
-      }
-    } else {
-      const oneTime = await verifyAsOneTimeProduct();
-      if (oneTime.pending) {
-        return {
-          ok: false,
-          status: 202,
-          pending: true,
-          code: "PURCHASE_PENDING",
-          error: "Your Google Play payment is pending confirmation.",
-        };
-      }
-      if (!oneTime.valid) {
-        return {
-          ok: false,
-          status: oneTime.status >= 500 ? 503 : 400,
-          code: oneTime.status >= 500 ? "PLAY_UPSTREAM_ERROR" : "INVALID_PURCHASE",
-          error: "Google Play could not verify this Noor Coins purchase.",
-        };
-      }
-      if (Number(oneTime.data?.consumptionState) === 1) {
-        return {
-          ok: true,
-          status: 200,
-          verified: true,
-          alreadyProcessed: true,
-          shouldConsume: false,
-          shouldAcknowledge: false,
-          kind: "coins",
-          productId: catalogEntry.productId,
-          packId: catalogEntry.packId,
-          coinsGranted: 0,
-          orderId: String(oneTime.data?.orderId || verifiedOrderId || ""),
-        };
-      }
-      verifiedOrderId = String(oneTime.data?.orderId || verifiedOrderId || "").slice(0, 128);
-      resolvedType = "inapp";
-    }
-
-    const nowIso = new Date().toISOString();
-
-    if (resolvedEntry.kind === "subscription") {
-      const previousOrderId = String(existingRecord?.lastOrderId || existingRecord?.orderId || "");
-      const isRenewal = Boolean(existingRecord?.credited && verifiedOrderId && previousOrderId && previousOrderId !== verifiedOrderId);
-      const grantBonus = !existingRecord?.credited || isRenewal;
-      const finalExpiresAt =
-        expiresAtIso || new Date(Date.now() + resolvedEntry.daysGranted * 86_400_000).toISOString();
-
-      await sanctuaryDb.putKvRecord("_internal_billing_tokens", tokenHash, {
-        id: tokenHash,
-        uid,
-        email,
-        kind: "subscription",
-        productId: resolvedEntry.productId,
-        productType: resolvedType,
-        orderId: verifiedOrderId || previousOrderId,
-        lastOrderId: verifiedOrderId || previousOrderId,
-        expiresAt: finalExpiresAt,
-        credited: true,
-        firstVerifiedAt: existingRecord?.firstVerifiedAt || nowIso,
-        updatedAt: nowIso,
-      });
-
-      try {
-        let targetUser = await sanctuaryDb.getUserByUid(uid);
-        if (!targetUser) {
-          targetUser = await sanctuaryDb.upsertExternalUser({
-            uid,
-            email: email || `${uid}@firebase.habibisanctuary.local`,
-            displayName: displayName || (email ? email.split("@")[0] : "Sanctuary Member"),
-          });
-        }
-        if (targetUser) {
-          const existingExp = targetUser.premiumExpiresAt ? Date.parse(targetUser.premiumExpiresAt) : 0;
-          const nextExp = Math.max(existingExp, Date.parse(finalExpiresAt) || 0);
-          await sanctuaryDb.syncUserByUid(targetUser.uid, {
-            isPremium: true,
-            subscriptionTier: resolvedEntry.tier,
-            premiumExpiresAt: new Date(nextExp || Date.now() + resolvedEntry.daysGranted * 86_400_000).toISOString(),
-            hasanat: targetUser.hasanat + (grantBonus ? resolvedEntry.hasanatBonus : 0),
-          });
-        }
-      } catch (syncErr) {
-        console.warn("Google Play user entitlement sync warning:", syncErr);
-      }
-
-      return {
-        ok: true,
-        status: 200,
-        verified: true,
-        alreadyProcessed: !grantBonus,
-        shouldAcknowledge: needsAck,
-        shouldConsume: false,
-        kind: "subscription",
-        productId: resolvedEntry.productId,
-        planId: resolvedEntry.planId,
-        tier: resolvedEntry.tier,
-        amountUsd: resolvedEntry.amountUsd,
-        daysGranted: resolvedEntry.daysGranted,
-        hasanatBonus: grantBonus ? resolvedEntry.hasanatBonus : 0,
-        expiresAt: finalExpiresAt,
-        activatedAt: existingRecord?.firstVerifiedAt || nowIso,
-        orderId: verifiedOrderId || previousOrderId,
-      };
-    }
-
-    // Consumable Noor Coins grant (strictly one-time per tokenHash)
-    await sanctuaryDb.putKvRecord("_internal_billing_tokens", tokenHash, {
-      id: tokenHash,
-      uid,
-      email,
-      kind: "coins",
-      productId: resolvedEntry.productId,
-      packId: resolvedEntry.packId,
-      productType: "inapp",
-      orderId: verifiedOrderId,
-      coinsGranted: resolvedEntry.coinsGranted,
-      credited: true,
-      firstVerifiedAt: nowIso,
-      updatedAt: nowIso,
-    });
-
-    return {
-      ok: true,
-      status: 200,
-      verified: true,
-      alreadyProcessed: false,
-      shouldAcknowledge: false,
-      shouldConsume: true,
-      kind: "coins",
-      productId: resolvedEntry.productId,
-      packId: resolvedEntry.packId,
-      coinsGranted: resolvedEntry.coinsGranted,
-      orderId: verifiedOrderId,
-    };
-  };
-
-  const verifySingleGooglePlayPurchase = async (params: {
-    uid: string;
-    email: string;
-    displayName?: string;
-    productId: string;
-    productType: "subs" | "inapp";
-    purchaseToken: string;
-    clientOrderId?: string;
-  }) => {
-    const catalogEntry = GOOGLE_PLAY_CATALOG[params.productId];
-    if (!catalogEntry) {
-      return { ok: false, status: 400, code: "UNKNOWN_PRODUCT", error: "Unrecognized Google Play product ID." };
-    }
-    if (!/^[a-zA-Z0-9._:+/=-]{16,1200}$/.test(params.purchaseToken)) {
-      return { ok: false, status: 400, code: "INVALID_TOKEN", error: "Invalid Google Play purchase token format." };
-    }
-    if (!getGooglePlayServiceAccount()) {
-      return {
-        ok: false,
-        status: 503,
-        code: "BILLING_NOT_CONFIGURED",
-        error:
-          "Google Play receipt verification is not yet configured on the server. Add GOOGLE_PLAY_SERVICE_ACCOUNT_JSON (or GOOGLE_PLAY_CLIENT_EMAIL and GOOGLE_PLAY_PRIVATE_KEY) in server secrets to activate live purchases.",
-      };
-    }
-
-    const tokenHash = crypto.createHash("sha256").update(params.purchaseToken).digest("hex");
-    const existingFlight = inFlightPlayVerifications.get(tokenHash);
-    if (existingFlight) {
-      if (existingFlight.uid !== params.uid) {
-        return {
-          ok: false,
-          status: 409,
-          code: "TOKEN_OWNED_BY_OTHER_ACCOUNT",
-          error: "This Google Play purchase is already being verified for a different account.",
-        };
-      }
-      return existingFlight.promise;
-    }
-    const promise = executeSingleGooglePlayVerification(params, catalogEntry, tokenHash).finally(() => {
-      inFlightPlayVerifications.delete(tokenHash);
-    });
-    inFlightPlayVerifications.set(tokenHash, { uid: params.uid, promise });
-    return promise;
-  };
-
-  app.get("/api/payments/google-play/status", (_req, res) => {
-    return res.json({
-      configured: Boolean(getGooglePlayServiceAccount()),
-      packageName: getGooglePlayPackageName(),
-      products: Object.values(GOOGLE_PLAY_CATALOG).map((p) => ({
-        productId: p.productId,
-        kind: p.kind,
-        amountUsd: p.amountUsd,
-        label: p.label,
-      })),
-    });
-  });
-
-  app.post("/api/payments/google-play/verify", async (req, res) => {
-    applyRestrictedAuthCors(req, res);
-    const caller = await verifyCaller(req).catch(() => null);
-    if (!caller?.uid) {
-      return res.status(401).json({ verified: false, error: "Please sign in to verify your Google Play purchase." });
-    }
-    if (!checkPlayBillingRateLimit(req, caller.uid)) {
-      return res.status(429).json({ verified: false, error: "Too many verification attempts. Please try again shortly." });
-    }
+  const loadAllCheckoutSessions = async (): Promise<CheckoutSessionRecord[]> => {
+    const merged = new Map<string, CheckoutSessionRecord>();
     try {
-      const productId = typeof req.body?.productId === "string" ? req.body.productId.trim() : "";
-      const productType: "subs" | "inapp" = req.body?.productType === "inapp" ? "inapp" : "subs";
-      const purchaseToken = typeof req.body?.purchaseToken === "string" ? req.body.purchaseToken.trim() : "";
-      const orderId = typeof req.body?.orderId === "string" ? req.body.orderId.trim() : "";
-      const result = await verifySingleGooglePlayPurchase({
-        uid: caller.uid,
-        email: caller.email || "",
-        displayName: caller.displayName || "",
-        productId,
-        productType,
-        purchaseToken,
-        clientOrderId: orderId,
-      });
-      return res.status(result.status).json(result);
-    } catch (err: any) {
-      const isUnset = err?.message === "BILLING_NOT_CONFIGURED";
-      return res.status(isUnset ? 503 : 500).json({
-        verified: false,
-        code: isUnset ? "BILLING_NOT_CONFIGURED" : "VERIFY_ERROR",
-        error: isUnset ? "Google Play verification is not configured on the server yet." : "Could not verify purchase right now.",
-      });
-    }
-  });
-
-  app.post("/api/payments/google-play/restore", async (req, res) => {
-    applyRestrictedAuthCors(req, res);
-    const caller = await verifyCaller(req).catch(() => null);
-    if (!caller?.uid) {
-      return res.status(401).json({ restored: false, error: "Please sign in to restore Google Play purchases." });
-    }
-    if (!checkPlayBillingRateLimit(req, caller.uid)) {
-      return res.status(429).json({ restored: false, error: "Too many restore attempts. Please try again shortly." });
-    }
-    const rawList = Array.isArray(req.body?.purchases) ? req.body.purchases.slice(0, 20) : [];
-    if (rawList.length === 0) {
-      return res.json({ restored: false, activeSubscription: null, coinsGranted: 0, results: [] });
-    }
-    if (!getGooglePlayServiceAccount()) {
-      return res.status(503).json({
-        restored: false,
-        code: "BILLING_NOT_CONFIGURED",
-        error: "Google Play receipt verification is not yet configured on the server.",
-      });
-    }
-    try {
-      const results: any[] = [];
-      let bestSub: any = null;
-      let totalCoins = 0;
-      for (const item of rawList) {
-        const productId = typeof item?.productId === "string" ? item.productId.trim() : "";
-        const purchaseToken = typeof item?.purchaseToken === "string" ? item.purchaseToken.trim() : "";
-        const productType: "subs" | "inapp" = item?.productType === "inapp" ? "inapp" : "subs";
-        if (!productId || !purchaseToken || !GOOGLE_PLAY_CATALOG[productId]) continue;
-        const r: any = await verifySingleGooglePlayPurchase({
-          uid: caller.uid,
-          email: caller.email || "",
-          displayName: caller.displayName || "",
-          productId,
-          productType,
-          purchaseToken,
-          clientOrderId: typeof item?.orderId === "string" ? item.orderId.trim() : "",
-        });
-        results.push({ productId, purchaseToken, ...r });
-        if (r.verified && r.kind === "subscription") {
-          const curExp = r.expiresAt ? Date.parse(r.expiresAt) : 0;
-          const bestExp = bestSub?.expiresAt ? Date.parse(bestSub.expiresAt) : 0;
-          if (!bestSub || curExp > bestExp || (r.planId === "vip" && bestSub.planId !== "vip")) {
-            bestSub = r;
-          }
-        } else if (r.verified && r.kind === "coins" && r.coinsGranted > 0) {
-          totalCoins += r.coinsGranted;
+      const kvRows = await sanctuaryDb.listKvCollection<CheckoutSessionRecord>("payment_sessions", 300);
+      for (const row of kvRows) {
+        if (row?.data?.checkoutToken) {
+          merged.set(row.data.checkoutToken, row.data);
         }
       }
+    } catch {}
+    for (const [token, session] of checkoutSessions.entries()) {
+      const existing = merged.get(token);
+      if (!existing || session.updatedAt >= existing.updatedAt) {
+        merged.set(token, session);
+      }
+    }
+    return Array.from(merged.values()).sort((a, b) => b.updatedAt - a.updatedAt);
+  };
+
+  app.get("/api/payments/admin/sessions", async (req, res) => {
+    try {
+      const caller = await verifyCaller(req);
+      if (!caller) {
+        return res.status(401).json({ error: "Authentication required" });
+      }
+      const allowed = await isAdminCaller(caller);
+      if (!allowed) {
+        return res.status(403).json({ error: "Admin access required" });
+      }
+      const sessions = await loadAllCheckoutSessions();
+      const summary = {
+        total: sessions.length,
+        pending: sessions.filter((s) => s.status === "pending").length,
+        paid: sessions.filter((s) => s.status === "paid").length,
+        failed: sessions.filter((s) => s.status === "failed").length,
+        cancelled: sessions.filter((s) => s.status === "cancelled").length,
+      };
+      const paytrustVerifyConfigured = Boolean(resolvePaytrustVerifyConfig());
+      const paytrustWebhookConfigured = Boolean(
+        (process.env.PAYTRUST_WEBHOOK_SECRET || "").trim() ||
+          ((process.env.PAYTRUST_API_KEY || "").trim() && !/^https?:\/\//i.test((process.env.PAYTRUST_API_KEY || "").trim()))
+      );
+      const origin = `${req.protocol}://${req.get("host")}`;
       return res.json({
-        restored: Boolean(bestSub || totalCoins > 0),
-        activeSubscription: bestSub,
-        coinsGranted: totalCoins,
-        results,
+        sessions,
+        summary,
+        config: {
+          verifyApiConfigured: paytrustVerifyConfigured,
+          webhookConfigured: paytrustWebhookConfigured,
+          callbackUrl: `${origin}/api/payments/paytrust-callback`,
+          webhookUrl: `${origin}/api/payments/paytrust-webhook`,
+        },
       });
-    } catch {
-      return res.status(500).json({ restored: false, error: "Could not restore purchases right now." });
+    } catch (err: any) {
+      return res.status(500).json({ error: err?.message || "Failed to load PayTrust sessions" });
     }
+  });
+
+  app.post("/api/payments/admin/review", async (req, res) => {
+    try {
+      const caller = await verifyCaller(req);
+      if (!caller) {
+        return res.status(401).json({ error: "Authentication required" });
+      }
+      const allowed = await isAdminCaller(caller);
+      if (!allowed) {
+        return res.status(403).json({ error: "Admin access required" });
+      }
+
+      const { checkoutToken, decision, transactionId, reason } = req.body || {};
+      const cleanToken = String(checkoutToken || "").trim();
+      const cleanDecision = String(decision || "").trim().toLowerCase();
+      if (!cleanToken || cleanToken.length > 128) {
+        return res.status(400).json({ error: "Valid checkoutToken is required" });
+      }
+      if (cleanDecision !== "confirm" && cleanDecision !== "reject") {
+        return res.status(400).json({ error: "decision must be 'confirm' or 'reject'" });
+      }
+
+      let session = checkoutSessions.get(cleanToken);
+      if (!session) {
+        try {
+          const kvSession = await sanctuaryDb.getKvRecord<CheckoutSessionRecord>("payment_sessions", cleanToken);
+          if (kvSession) {
+            session = kvSession;
+            checkoutSessions.set(cleanToken, kvSession);
+          }
+        } catch {}
+      }
+      if (!session) {
+        return res.status(404).json({ error: "PayTrust checkout session not found" });
+      }
+
+      const reviewerLabel = caller.email || caller.uid;
+
+      if (cleanDecision === "confirm") {
+        const cleanTxn = String(transactionId || session.submittedTransactionId || "").trim();
+        const finalTxn =
+          cleanTxn && /^[A-Za-z0-9._:-]{4,128}$/.test(cleanTxn)
+            ? cleanTxn
+            : `PT-ADMIN-${session.checkoutToken.slice(-8).toUpperCase()}`;
+        session.reviewedBy = reviewerLabel;
+        session.reviewedAt = new Date().toISOString();
+        const paidSession = await markCheckoutSessionPaid(session, finalTxn, `admin_paytrust_confirmed:${reviewerLabel}`);
+        return res.json({
+          success: true,
+          paid: true,
+          activated: true,
+          session: paidSession,
+          message: `PayTrust payment confirmed! ${paidSession.planId === "vip" ? "VIP" : "Standard"} Premium activated.`,
+        });
+      }
+
+      const rejectReason =
+        String(reason || "").trim().slice(0, 240) ||
+        "PayTrust payment was not confirmed. Premium package was not activated.";
+      const wasPaid = session.status === "paid";
+      const rejectedSession = markCheckoutSessionNotPaid(session, "failed", rejectReason, {
+        allowOverridePaid: true,
+        reviewedBy: reviewerLabel,
+      });
+
+      if (wasPaid && rejectedSession.uid && !rejectedSession.uid.startsWith("local_") && !rejectedSession.uid.startsWith("guest_")) {
+        try {
+          await sanctuaryDb.syncUserByUid(rejectedSession.uid, {
+            isPremium: false,
+            subscriptionTier: "free",
+            premiumExpiresAt: null,
+          });
+        } catch {}
+      }
+
+      return res.json({
+        success: true,
+        paid: false,
+        activated: false,
+        session: rejectedSession,
+        message: "PayTrust payment marked NOT CONFIRMED. Premium was not activated.",
+      });
+    } catch (err: any) {
+      return res.status(500).json({ error: err?.message || "Failed to review PayTrust payment" });
+    }
+  });
+
+  app.get("/api/payments/status", (_req, res) => {
+    const paytrustVerifyConfigured = Boolean(resolvePaytrustVerifyConfig());
+    const paytrustWebhookConfigured = Boolean(
+      (process.env.PAYTRUST_WEBHOOK_SECRET || "").trim() ||
+        ((process.env.PAYTRUST_API_KEY || "").trim() && !/^https?:\/\//i.test((process.env.PAYTRUST_API_KEY || "").trim()))
+    );
+    return res.json({
+      gateway: "paytrust",
+      paytrust: {
+        verifyApiConfigured: paytrustVerifyConfigured,
+        webhookConfigured: paytrustWebhookConfigured,
+        callbackPath: "/api/payments/paytrust-callback",
+        webhookPath: "/api/payments/paytrust-webhook",
+      },
+    });
   });
 
   // ==================== WEB PUSH VAPID LOCK-SCREEN & BACKGROUND NOTIFICATION ENGINE ====================
@@ -5338,6 +5353,13 @@ Your output MUST be a valid JSON array of these objects. Do not include markdown
     id: string;
     subscription: any;
     userId?: string;
+    timezoneOffsetMin?: number;
+    lat?: number;
+    lng?: number;
+    prayerMethod?: string;
+    prayersEnabled?: boolean;
+    disabledPrayers?: string[];
+    lastAppActiveAt?: number;
     updatedAt: number;
   }
 
@@ -5401,6 +5423,65 @@ Your output MUST be a valid JSON array of these objects. Do not include markdown
     res.json({ publicKey: vapidKeys.publicKey });
   });
 
+  const sanitizePrayerProfileFields = (
+    body: any,
+    previous?: {
+      timezoneOffsetMin?: number;
+      lat?: number;
+      lng?: number;
+      prayerMethod?: string;
+      prayersEnabled?: boolean;
+      disabledPrayers?: string[];
+    }
+  ) => {
+    const parsedTz = Number(body?.timezoneOffsetMin);
+    const timezoneOffsetMin =
+      Number.isFinite(parsedTz) && parsedTz >= -840 && parsedTz <= 840
+        ? Math.round(parsedTz)
+        : previous?.timezoneOffsetMin;
+
+    const parsedLat = Number(body?.lat);
+    const parsedLng = Number(body?.lng);
+    const hasValidCoords =
+      Number.isFinite(parsedLat) &&
+      Number.isFinite(parsedLng) &&
+      parsedLat >= -90 &&
+      parsedLat <= 90 &&
+      parsedLng >= -180 &&
+      parsedLng <= 180 &&
+      !(parsedLat === 0 && parsedLng === 0);
+
+    const lat = hasValidCoords ? parsedLat : previous?.lat;
+    const lng = hasValidCoords ? parsedLng : previous?.lng;
+
+    const rawMethod = typeof body?.prayerMethod === "string" ? body.prayerMethod.trim().slice(0, 48) : "";
+    const prayerMethod = rawMethod || previous?.prayerMethod || "MuslimWorldLeague";
+
+    const prayersEnabled =
+      typeof body?.prayersEnabled === "boolean"
+        ? body.prayersEnabled
+        : previous?.prayersEnabled !== false;
+
+    const validPrayerNames = new Set(["Fajr", "Dhuhr", "Asr", "Maghrib", "Isha"]);
+    const disabledPrayers: string[] | undefined = Array.isArray(body?.disabledPrayers)
+      ? Array.from(
+          new Set<string>(
+            body.disabledPrayers
+              .map((p: any) => String(p || "").trim())
+              .filter((p: string) => validPrayerNames.has(p))
+          )
+        )
+      : previous?.disabledPrayers;
+
+    return {
+      ...(timezoneOffsetMin !== undefined ? { timezoneOffsetMin } : {}),
+      ...(lat !== undefined && lng !== undefined ? { lat, lng } : {}),
+      prayerMethod,
+      prayersEnabled,
+      ...(disabledPrayers && disabledPrayers.length > 0 ? { disabledPrayers } : {}),
+    };
+  };
+
   app.post("/api/push/subscribe", (req, res) => {
     try {
       const { subscription, userId } = req.body || {};
@@ -5417,11 +5498,15 @@ Your output MUST be a valid JSON array of these objects. Do not include markdown
         }
         persistPushAlerts();
       }
+      const prayerProfile = sanitizePrayerProfileFields(req.body, previous);
+      const now = Date.now();
       pushSubscribers.set(subscriberId, {
         id: subscriberId,
         subscription,
         userId: userId || undefined,
-        updatedAt: Date.now(),
+        ...prayerProfile,
+        lastAppActiveAt: now,
+        updatedAt: now,
       });
       persistPushSubscribers();
       return res.json({ success: true, subscriberId });
@@ -5509,22 +5594,61 @@ Your output MUST be a valid JSON array of these objects. Do not include markdown
 
   app.post("/api/push/test", async (req, res) => {
     try {
-      const { endpoint, title, body, actionUrl } = req.body || {};
-      if (!vapidKeys) return res.status(503).json({ error: "VAPID not configured" });
-      const subscriberId = endpoint ? getSubscriberId(endpoint) : null;
-      const targetSub = subscriberId ? pushSubscribers.get(subscriberId) : Array.from(pushSubscribers.values())[0];
-      if (!targetSub) {
+      const { endpoint, title, body, actionUrl, type, delayMs } = req.body || {};
+      const caller = await verifyCaller(req).catch(() => null);
+      const safeTitle =
+        typeof title === "string" && title.trim()
+          ? title.trim().slice(0, 160)
+          : "🕌 Loud Alert Verified — Habibi Sanctuary";
+      const safeBody =
+        typeof body === "string" && body.trim()
+          ? body.trim().slice(0, 400)
+          : "Alhamdulillah! Loud background & lock-screen notifications are active on this device.";
+      const safeType =
+        typeof type === "string" && type.trim() ? type.trim().toLowerCase().slice(0, 48) : "community";
+      const safeActionUrl = sanitizeInternalActionUrl(actionUrl, "/#/notifications");
+
+      let deliveredAndroid = false;
+      if (caller?.uid) {
+        const clampedDelay = Math.max(0, Math.min(30_000, Number(delayMs) || 0));
+        const dispatchToAndroid = () => {
+          enqueueAndroidPush([caller.uid], {
+            title: safeTitle,
+            body: safeBody,
+            type: safeType,
+            actionUrl: safeActionUrl,
+            tag: `test_loud_${Date.now()}`,
+          });
+        };
+        if (clampedDelay > 0) {
+          setTimeout(dispatchToAndroid, clampedDelay);
+        } else {
+          dispatchToAndroid();
+        }
+        deliveredAndroid = true;
+      }
+
+      let deliveredWeb = false;
+      if (vapidKeys) {
+        const subscriberId = endpoint ? getSubscriberId(endpoint) : null;
+        const targetSub = subscriberId ? pushSubscribers.get(subscriberId) : Array.from(pushSubscribers.values())[0];
+        if (targetSub) {
+          const payload = JSON.stringify({
+            title: safeTitle,
+            body: safeBody,
+            type: safeType,
+            prayerName: "Sanctuary",
+            actionUrl: safeActionUrl,
+          });
+          await webpush.sendNotification(targetSub.subscription, payload, { urgency: "high", TTL: 300 });
+          deliveredWeb = true;
+        }
+      }
+
+      if (!deliveredAndroid && !deliveredWeb) {
         return res.status(404).json({ error: "No active push subscription found" });
       }
-      const payload = JSON.stringify({
-        title: title || "🕌 Lock-Screen Notification Verified",
-        body: body || "Alhamdulillah! Background & locked-screen notifications are active on this device.",
-        type: "prayer",
-        prayerName: "Sanctuary",
-        actionUrl: actionUrl || "/#/notifications",
-      });
-      await webpush.sendNotification(targetSub.subscription, payload, { urgency: "high", TTL: 300 });
-      return res.json({ success: true });
+      return res.json({ success: true, deliveredAndroid, deliveredWeb });
     } catch (err: any) {
       if (err?.statusCode === 404 || err?.statusCode === 410) {
         const sid = req.body?.endpoint ? getSubscriberId(req.body.endpoint) : null;
@@ -5538,11 +5662,14 @@ Your output MUST be a valid JSON array of these objects. Do not include markdown
   const userPushRateBuckets = new Map<string, number[]>();
   const ALLOWED_USER_PUSH_TYPES = new Set([
     "feed_new_post",
+    "feed_new_story",
     "feed_follow",
     "feed_follow_back",
     "feed_comment",
     "feed_reply",
     "post_like",
+    "story_like",
+    "story_comment",
     "noortalk",
     "feed",
     "community",
@@ -5551,8 +5678,20 @@ Your output MUST be a valid JSON array of these objects. Do not include markdown
     "chat_request",
     "chat_request_accepted",
     "friend_request",
+    "market",
+    "market_listing",
+    "market_inquiry",
     "khatam",
     "khatam_video",
+    "video",
+    "prayer",
+    "adhkar",
+    "hadith",
+    "tahajjud",
+    "whitedays",
+    "islamicdays",
+    "ramadan",
+    "announcement",
     "premium",
     "system",
   ]);
@@ -5677,7 +5816,7 @@ Your output MUST be a valid JSON array of these objects. Do not include markdown
     }
   };
 
-  // ==================== PERSISTENT KILLED-APP ANDROID PUSH QUEUE & SYNC API ====================
+  // ==================== PERSISTENT KILLED-APP ANDROID PUSH QUEUE & LIVE SSE STREAM API ====================
   const ANDROID_DEVICES_FILE = path.join(process.cwd(), ".sanctuary_android_devices.json");
   const ANDROID_QUEUE_FILE = path.join(process.cwd(), ".sanctuary_push_queue.json");
   const ANDROID_QUEUE_MAX_ITEMS = 1500;
@@ -5688,6 +5827,13 @@ Your output MUST be a valid JSON array of these objects. Do not include markdown
     uid: string;
     deviceId: string;
     lastSeq: number;
+    timezoneOffsetMin?: number;
+    lat?: number;
+    lng?: number;
+    prayerMethod?: string;
+    prayersEnabled?: boolean;
+    disabledPrayers?: string[];
+    lastAppActiveAt?: number;
     updatedAt: number;
   }
 
@@ -5703,10 +5849,23 @@ Your output MUST be a valid JSON array of these objects. Do not include markdown
     tag?: string;
     videoId?: string;
     postId?: string;
+    prayerName?: string;
+    prayerTime?: string;
+    adhanUrl?: string;
     createdAt: number;
   }
 
+  interface AndroidStreamClient {
+    id: string;
+    tokenHash: string;
+    uid: string;
+    res: express.Response;
+    keepaliveTimer: ReturnType<typeof setInterval>;
+    connectedAt: number;
+  }
+
   const androidDevicesByHash = new Map<string, AndroidDevicePushRecord>();
+  const androidStreamClients = new Map<string, AndroidStreamClient>();
   let androidPushQueue: QueuedAndroidPushItem[] = [];
   let androidQueueSeq = 0;
 
@@ -5720,60 +5879,124 @@ Your output MUST be a valid JSON array of these objects. Do not include markdown
   };
 
   const normalizeServerPushChannel = (rawType?: string): string => {
-    const t = String(rawType || "community").trim().toLowerCase();
-    if (t === "whitedays" || t === "whitedays_v2" || t === "whitedays_v3") {
-      return "whitedays_v3";
-    }
-    if (t === "islamicdays" || t === "islamic_days" || t === "special_days" || t === "islamicdays_v2") {
-      return "islamicdays_v2";
-    }
-    if (t.endsWith("_v2") || t.endsWith("_v3")) return t;
-    switch (t) {
+    const raw = String(rawType || "community").trim().toLowerCase();
+    const base = raw.replace(/_v[234]$/, "");
+    switch (base) {
+      case "whitedays":
+      case "white_days":
+        return "whitedays_v4";
+      case "islamicdays":
+      case "islamic_days":
+      case "special_days":
+        return "islamicdays_v4";
       case "ramadan":
-        return "ramadan_v2";
+        return "ramadan_v4";
       case "tahajjud":
-        return "tahajjud_v2";
+        return "tahajjud_v4";
       case "khatam":
       case "khatam_video":
       case "video":
-        return "khatam_v2";
+        return "khatam_v4";
       case "premium":
       case "billing":
       case "subscription":
-        return "premium_v2";
+        return "premium_v4";
       case "noortalk":
       case "feed":
       case "feed_new_post":
+      case "feed_new_story":
       case "feed_follow":
       case "feed_follow_back":
       case "feed_comment":
       case "feed_reply":
       case "post_like":
+      case "story_like":
+      case "story_comment":
       case "follow":
       case "followers":
       case "following":
-        return "noortalk_v2";
+        return "noortalk_v4";
+      case "market":
+      case "market_listing":
+      case "market_inquiry":
+      case "halal_suq":
+        return "market_v4";
       case "adhkar":
       case "hadith":
-        return "adhkar_v2";
+        return "adhkar_v4";
       case "community":
-      case "market":
       case "chat":
       case "chat_message":
       case "chat_request":
       case "chat_request_accepted":
       case "friend_request":
-        return "community_v2";
+        return "community_v4";
       case "system":
       case "updates":
       case "rewards":
-        return "system_v2";
+      case "announcement":
+        return "system_v4";
       case "athan":
       case "prayer":
       case "prayers":
       case "next_prayer":
       default:
-        return "prayer_v2";
+        return "prayer_v4";
+    }
+  };
+
+  const serializeAndroidPushItem = (item: QueuedAndroidPushItem) => ({
+    seq: item.seq,
+    title: item.title,
+    body: item.body,
+    type: item.type,
+    channelId:
+      item.channelId === "prayer_adhan_v5" || item.type === "athan"
+        ? "prayer_adhan_v5"
+        : normalizeServerPushChannel(item.channelId || item.type),
+    actionUrl: item.actionUrl,
+    ...(item.tag ? { tag: item.tag } : {}),
+    ...(item.videoId ? { videoId: item.videoId } : {}),
+    ...(item.postId ? { postId: item.postId } : {}),
+    ...(item.prayerName ? { prayerName: item.prayerName } : {}),
+    ...(item.prayerTime ? { prayerTime: item.prayerTime } : {}),
+    ...(item.adhanUrl ? { adhanUrl: item.adhanUrl } : {}),
+    createdAt: item.createdAt,
+  });
+
+  const closeAndroidStreamClient = (clientId: string) => {
+    const client = androidStreamClients.get(clientId);
+    if (!client) return;
+    androidStreamClients.delete(clientId);
+    try {
+      clearInterval(client.keepaliveTimer);
+    } catch {}
+    try {
+      if (!client.res.writableEnded) client.res.end();
+    } catch {}
+  };
+
+  const broadcastItemToAndroidStreams = (item: QueuedAndroidPushItem) => {
+    if (androidStreamClients.size === 0) return;
+    const payloadStr = JSON.stringify(serializeAndroidPushItem(item));
+    const sseFrame = `id: ${item.seq}\nevent: push\ndata: ${payloadStr}\n\n`;
+    for (const [clientId, client] of androidStreamClients.entries()) {
+      if (item.excludeUserId && item.excludeUserId === client.uid) continue;
+      if (item.targets !== "ALL" && !item.targets.includes(client.uid)) continue;
+      try {
+        if (client.res.writableEnded || client.res.destroyed) {
+          closeAndroidStreamClient(clientId);
+          continue;
+        }
+        client.res.write(sseFrame);
+        const device = androidDevicesByHash.get(client.tokenHash);
+        if (device) {
+          device.lastSeq = Math.max(device.lastSeq, item.seq);
+          device.updatedAt = Date.now();
+        }
+      } catch {
+        closeAndroidStreamClient(clientId);
+      }
     }
   };
 
@@ -5789,6 +6012,20 @@ Your output MUST be a valid JSON array of these objects. Do not include markdown
                 uid: String(rec.uid),
                 deviceId: String(rec.deviceId || ""),
                 lastSeq: Math.max(0, Number(rec.lastSeq) || 0),
+                ...(Number.isFinite(Number(rec.timezoneOffsetMin))
+                  ? { timezoneOffsetMin: Math.round(Number(rec.timezoneOffsetMin)) }
+                  : {}),
+                ...(Number.isFinite(Number(rec.lat)) && Number.isFinite(Number(rec.lng))
+                  ? { lat: Number(rec.lat), lng: Number(rec.lng) }
+                  : {}),
+                ...(typeof rec.prayerMethod === "string" && rec.prayerMethod.trim()
+                  ? { prayerMethod: rec.prayerMethod.trim() }
+                  : {}),
+                ...(typeof rec.prayersEnabled === "boolean" ? { prayersEnabled: rec.prayersEnabled } : {}),
+                ...(Array.isArray(rec.disabledPrayers) ? { disabledPrayers: rec.disabledPrayers } : {}),
+                ...(Number.isFinite(Number(rec.lastAppActiveAt))
+                  ? { lastAppActiveAt: Number(rec.lastAppActiveAt) }
+                  : {}),
                 updatedAt: Number(rec.updatedAt) || Date.now(),
               });
             }
@@ -5811,7 +6048,7 @@ Your output MUST be a valid JSON array of these objects. Do not include markdown
 
   const persistAndroidDevices = () => {
     try {
-      const staleCutoff = Date.now() - 90 * 24 * 60 * 60 * 1000;
+      const staleCutoff = Date.now() - 365 * 24 * 60 * 60 * 1000;
       const active = Array.from(androidDevicesByHash.values()).filter((d) => d.updatedAt >= staleCutoff);
       fs.writeFileSync(ANDROID_DEVICES_FILE, JSON.stringify(active), "utf-8");
     } catch {}
@@ -5840,6 +6077,9 @@ Your output MUST be a valid JSON array of these objects. Do not include markdown
       postId?: string;
       videoId?: string;
       tag?: string;
+      prayerName?: string;
+      prayerTime?: string;
+      adhanUrl?: string;
     }
   ) => {
     const cleanTargets: "ALL" | string[] =
@@ -5850,21 +6090,26 @@ Your output MUST be a valid JSON array of these objects. Do not include markdown
 
     androidQueueSeq += 1;
     const safeType = String(payload.type || "community").trim().toLowerCase() || "community";
-    androidPushQueue.push({
+    const queuedItem: QueuedAndroidPushItem = {
       seq: androidQueueSeq,
       targets: cleanTargets,
       ...(payload.excludeUserId ? { excludeUserId: String(payload.excludeUserId) } : {}),
       title: String(payload.title || "Habibi Sanctuary").slice(0, 160),
       body: String(payload.body || "New update from Habibi Sanctuary").slice(0, 400),
       type: safeType,
-      channelId: normalizeServerPushChannel(safeType),
+      channelId: safeType === "athan" ? "prayer_adhan_v5" : normalizeServerPushChannel(safeType),
       actionUrl: sanitizeInternalActionUrl(payload.actionUrl, "/#/notifications"),
       ...(payload.tag ? { tag: String(payload.tag).slice(0, 128) } : {}),
       ...(payload.videoId ? { videoId: String(payload.videoId).slice(0, 128) } : {}),
       ...(payload.postId ? { postId: String(payload.postId).slice(0, 128) } : {}),
+      ...(payload.prayerName ? { prayerName: String(payload.prayerName).slice(0, 64) } : {}),
+      ...(payload.prayerTime ? { prayerTime: String(payload.prayerTime).slice(0, 32) } : {}),
+      ...(payload.adhanUrl ? { adhanUrl: String(payload.adhanUrl).slice(0, 512) } : {}),
       createdAt: Date.now(),
-    });
+    };
+    androidPushQueue.push(queuedItem);
     persistAndroidQueue();
+    broadcastItemToAndroidStreams(queuedItem);
   };
 
   const authenticateAndroidDevice = (req: express.Request): AndroidDevicePushRecord | null => {
@@ -5890,23 +6135,32 @@ Your output MUST be a valid JSON array of these objects. Do not include markdown
       const deviceId = rawDeviceId.replace(/[^a-zA-Z0-9._-]/g, "").slice(0, 120) || `android_${caller.uid.slice(0, 16)}`;
 
       let preservedSeq: number | null = null;
+      let previousRecord: AndroidDevicePushRecord | undefined;
       for (const [hash, existing] of androidDevicesByHash.entries()) {
         if (existing.uid === caller.uid && existing.deviceId === deviceId) {
           preservedSeq = preservedSeq === null ? existing.lastSeq : Math.max(preservedSeq, existing.lastSeq);
+          previousRecord = existing;
           androidDevicesByHash.delete(hash);
+          for (const [cid, c] of androidStreamClients.entries()) {
+            if (c.tokenHash === hash) closeAndroidStreamClient(cid);
+          }
         }
       }
 
+      const prayerProfile = sanitizePrayerProfileFields(req.body, previousRecord);
       const deviceToken = crypto.randomBytes(32).toString("hex");
       const tokenHash = sha256Hex(deviceToken);
       const initialSeq = preservedSeq !== null ? preservedSeq : androidQueueSeq;
+      const now = Date.now();
 
       androidDevicesByHash.set(tokenHash, {
         tokenHash,
         uid: caller.uid,
         deviceId,
         lastSeq: initialSeq,
-        updatedAt: Date.now(),
+        ...prayerProfile,
+        lastAppActiveAt: now,
+        updatedAt: now,
       });
       persistAndroidDevices();
 
@@ -5916,12 +6170,76 @@ Your output MUST be a valid JSON array of these objects. Do not include markdown
     }
   });
 
+  app.post("/api/push/sync-prayer-profile", async (req, res) => {
+    applyRestrictedAuthCors(req, res);
+    try {
+      const caller = await verifyCaller(req).catch(() => null);
+      const endpoint = typeof req.body?.endpoint === "string" ? req.body.endpoint.trim() : "";
+      const now = Date.now();
+      let updatedWeb = 0;
+      let updatedAndroid = 0;
+
+      if (endpoint) {
+        const sid = getSubscriberId(endpoint);
+        const existingSub = pushSubscribers.get(sid);
+        if (existingSub) {
+          const merged = sanitizePrayerProfileFields(req.body, existingSub);
+          pushSubscribers.set(sid, {
+            ...existingSub,
+            ...(caller?.uid ? { userId: caller.uid } : {}),
+            ...merged,
+            lastAppActiveAt: now,
+            updatedAt: now,
+          });
+          updatedWeb++;
+        }
+      }
+
+      if (caller?.uid) {
+        for (const [sid, sub] of pushSubscribers.entries()) {
+          if (sub.userId === caller.uid) {
+            const merged = sanitizePrayerProfileFields(req.body, sub);
+            pushSubscribers.set(sid, {
+              ...sub,
+              ...merged,
+              lastAppActiveAt: now,
+              updatedAt: now,
+            });
+            updatedWeb++;
+          }
+        }
+        for (const [hash, dev] of androidDevicesByHash.entries()) {
+          if (dev.uid === caller.uid) {
+            const merged = sanitizePrayerProfileFields(req.body, dev);
+            androidDevicesByHash.set(hash, {
+              ...dev,
+              ...merged,
+              lastAppActiveAt: now,
+              updatedAt: now,
+            });
+            updatedAndroid++;
+          }
+        }
+      }
+
+      if (updatedWeb > 0) persistPushSubscribers();
+      if (updatedAndroid > 0) persistAndroidDevices();
+
+      return res.json({ success: true, updatedWeb, updatedAndroid });
+    } catch (err: any) {
+      return res.status(500).json({ error: err?.message || "Failed to sync prayer profile" });
+    }
+  });
+
   app.post("/api/push/unregister-android-device", async (req, res) => {
     applyRestrictedAuthCors(req, res);
     try {
       const deviceRec = authenticateAndroidDevice(req);
       if (deviceRec) {
         androidDevicesByHash.delete(deviceRec.tokenHash);
+        for (const [cid, c] of androidStreamClients.entries()) {
+          if (c.tokenHash === deviceRec.tokenHash) closeAndroidStreamClient(cid);
+        }
         persistAndroidDevices();
         return res.json({ success: true });
       }
@@ -5935,6 +6253,9 @@ Your output MUST be a valid JSON array of these objects. Do not include markdown
       for (const [hash, existing] of androidDevicesByHash.entries()) {
         if (existing.uid === caller.uid && (!deviceId || existing.deviceId === deviceId)) {
           androidDevicesByHash.delete(hash);
+          for (const [cid, c] of androidStreamClients.entries()) {
+            if (c.tokenHash === hash) closeAndroidStreamClient(cid);
+          }
           removed = true;
         }
       }
@@ -5973,20 +6294,92 @@ Your output MUST be a valid JSON array of these objects. Do not include markdown
     }
 
     return res.json({
-      items: matching.map(({ seq, title, body, type, channelId, actionUrl, tag, videoId, postId, createdAt }) => ({
-        seq,
-        title,
-        body,
-        type,
-        channelId,
-        actionUrl,
-        ...(tag ? { tag } : {}),
-        ...(videoId ? { videoId } : {}),
-        ...(postId ? { postId } : {}),
-        createdAt,
-      })),
+      items: matching.map(serializeAndroidPushItem),
       latestSeq,
     });
+  });
+
+  app.get("/api/push/android-stream", (req, res) => {
+    applyRestrictedAuthCors(req, res);
+    const device = authenticateAndroidDevice(req);
+    if (!device) {
+      return res.status(401).json({ error: "Invalid or expired device token" });
+    }
+
+    // Keep at most 2 active streams per device token (close stale sockets cleanly)
+    const sameDeviceClients = Array.from(androidStreamClients.values())
+      .filter((c) => c.tokenHash === device.tokenHash)
+      .sort((a, b) => a.connectedAt - b.connectedAt);
+    while (sameDeviceClients.length >= 2) {
+      const oldest = sameDeviceClients.shift();
+      if (oldest) closeAndroidStreamClient(oldest.id);
+    }
+
+    res.status(200);
+    res.setHeader("Content-Type", "text/event-stream; charset=utf-8");
+    res.setHeader("Cache-Control", "no-cache, no-transform");
+    res.setHeader("Connection", "keep-alive");
+    res.setHeader("X-Accel-Buffering", "no");
+    res.flushHeaders?.();
+
+    const rawSince = Number(req.query?.since ?? req.headers["last-event-id"]);
+    const parsedSince = Number.isFinite(rawSince) && rawSince >= 0 ? Math.floor(rawSince) : device.lastSeq;
+    const effectiveSince = Math.max(device.lastSeq, parsedSince);
+
+    // Send connected banner with latestSeq so Android stays in lockstep
+    try {
+      res.write(`event: connected\ndata: ${JSON.stringify({ latestSeq: androidQueueSeq, connectedAt: Date.now() })}\n\n`);
+    } catch {}
+
+    // Flush any missed notifications immediately on connect
+    const backlog: QueuedAndroidPushItem[] = [];
+    for (const item of androidPushQueue) {
+      if (item.seq <= effectiveSince) continue;
+      if (item.excludeUserId && item.excludeUserId === device.uid) continue;
+      if (item.targets !== "ALL" && !item.targets.includes(device.uid)) continue;
+      backlog.push(item);
+      if (backlog.length >= 25) break;
+    }
+
+    let highestSentSeq = effectiveSince;
+    for (const item of backlog) {
+      try {
+        res.write(`id: ${item.seq}\nevent: push\ndata: ${JSON.stringify(serializeAndroidPushItem(item))}\n\n`);
+        highestSentSeq = Math.max(highestSentSeq, item.seq);
+      } catch {
+        break;
+      }
+    }
+
+    device.lastSeq = Math.max(device.lastSeq, highestSentSeq);
+    device.updatedAt = Date.now();
+    persistAndroidDevices();
+
+    const clientId = `stream_${crypto.randomBytes(8).toString("hex")}`;
+    const keepaliveTimer = setInterval(() => {
+      try {
+        if (res.writableEnded || res.destroyed) {
+          closeAndroidStreamClient(clientId);
+          return;
+        }
+        res.write(`: keepalive ${Date.now()}\n\n`);
+      } catch {
+        closeAndroidStreamClient(clientId);
+      }
+    }, 25_000);
+
+    androidStreamClients.set(clientId, {
+      id: clientId,
+      tokenHash: device.tokenHash,
+      uid: device.uid,
+      res,
+      keepaliveTimer,
+      connectedAt: Date.now(),
+    });
+
+    req.on("close", () => closeAndroidStreamClient(clientId));
+    req.on("error", () => closeAndroidStreamClient(clientId));
+    res.on("error", () => closeAndroidStreamClient(clientId));
   });
 
   // ==================== FIRDAUS CHARITY QUICK-MANAGER (HIDDEN SHORTCUT) API ====================
@@ -7721,13 +8114,64 @@ Your output MUST be a valid JSON array of these objects. Do not include markdown
     if (subsChanged) persistPushSubscribers();
   };
 
-  // Check and deliver due lock-screen Web Push & Android queued alerts every 30 seconds
+  const ENGAGEMENT_STATE_FILE = path.join(process.cwd(), ".sanctuary_engagement_state.json");
+  const engagementSentLog = new Map<string, number>();
+
+  const loadEngagementState = () => {
+    try {
+      if (fs.existsSync(ENGAGEMENT_STATE_FILE)) {
+        const raw = JSON.parse(fs.readFileSync(ENGAGEMENT_STATE_FILE, "utf-8"));
+        if (raw && typeof raw === "object") {
+          const cutoff = Date.now() - 14 * 24 * 60 * 60 * 1000;
+          for (const [k, ts] of Object.entries(raw)) {
+            const num = Number(ts);
+            if (Number.isFinite(num) && num >= cutoff) {
+              engagementSentLog.set(k, num);
+            }
+          }
+        }
+      }
+    } catch {}
+  };
+  loadEngagementState();
+
+  const persistEngagementState = () => {
+    try {
+      const cutoff = Date.now() - 14 * 24 * 60 * 60 * 1000;
+      const obj: Record<string, number> = {};
+      for (const [k, ts] of engagementSentLog.entries()) {
+        if (ts >= cutoff) obj[k] = ts;
+        else engagementSentLog.delete(k);
+      }
+      fs.writeFileSync(ENGAGEMENT_STATE_FILE, JSON.stringify(obj), "utf-8");
+    } catch {}
+  };
+
+  const SERVER_NOTIFICATION_PACE_MS = 10 * 60 * 1000;
+  const getRecipientLastPushAt = (recipKey: string): number => {
+    return engagementSentLog.get(`${recipKey}:last_push_at`) || 0;
+  };
+  const markRecipientPushSent = (recipKey: string, ts: number) => {
+    engagementSentLog.set(`${recipKey}:last_push_at`, ts);
+  };
+
+  // Check and deliver due lock-screen Web Push & Android queued alerts every 30 seconds (max 1 per recipient every 10 minutes)
   setInterval(async () => {
     if (scheduledPushAlerts.size === 0) return;
     const now = Date.now();
     let dirty = false;
+    let engagementDirty = false;
 
-    for (const [key, alert] of scheduledPushAlerts.entries()) {
+    const sortedEntries = Array.from(scheduledPushAlerts.entries()).sort((a, b) => {
+      const aType = String(a[1].type || "").toLowerCase();
+      const bType = String(b[1].type || "").toLowerCase();
+      const aExact = (aType === "athan" || aType === "prayer") && Boolean(a[1].prayerName) ? 0 : 1;
+      const bExact = (bType === "athan" || bType === "prayer") && Boolean(b[1].prayerName) ? 0 : 1;
+      if (aExact !== bExact) return aExact - bExact;
+      return a[1].triggerAt - b[1].triggerAt;
+    });
+
+    for (const [key, alert] of sortedEntries) {
       if (alert.dispatched) {
         scheduledPushAlerts.delete(key);
         dirty = true;
@@ -7740,16 +8184,53 @@ Your output MUST be a valid JSON array of these objects. Do not include markdown
         continue;
       }
       if (alert.triggerAt <= now) {
+        const subRecord = pushSubscribers.get(alert.subscriberId);
+        const tzOffset = typeof subRecord?.timezoneOffsetMin === "number" ? subRecord.timezoneOffsetMin : 0;
+        const localAlertDate = new Date(alert.triggerAt - tzOffset * 60 * 1000);
+        const dateStr = `${localAlertDate.getUTCFullYear()}-${String(localAlertDate.getUTCMonth() + 1).padStart(2, "0")}-${String(localAlertDate.getUTCDate()).padStart(2, "0")}`;
+        const recipKey = subRecord?.userId ? `uid:${subRecord.userId}` : `sub:${alert.subscriberId}`;
+        const lowerType = String(alert.type || "").toLowerCase();
+        const isPrayerExact = (lowerType === "athan" || lowerType === "prayer") && Boolean(alert.prayerName);
+        const isPrayerPre = lowerType === "next_prayer" && Boolean(alert.prayerName);
+
+        // Enforce 10-minute wait between notifications per recipient (exact prayer Adhan stays on time)
+        const lastPushAt = getRecipientLastPushAt(recipKey);
+        if (!isPrayerExact && lastPushAt > 0 && now - lastPushAt < SERVER_NOTIFICATION_PACE_MS) {
+          alert.triggerAt = lastPushAt + SERVER_NOTIFICATION_PACE_MS;
+          dirty = true;
+          continue;
+        }
+
         alert.dispatched = true;
         dirty = true;
-        const subRecord = pushSubscribers.get(alert.subscriberId);
+        const dedupSlotKey = isPrayerExact
+          ? `${recipKey}:prayer-exact:${dateStr}:${alert.prayerName}`
+          : isPrayerPre
+          ? `${recipKey}:prayer-pre:${dateStr}:${alert.prayerName}`
+          : "";
+        const deterministicTag = isPrayerExact
+          ? `prayer-exact-${dateStr}-${alert.prayerName}`
+          : isPrayerPre
+          ? `prayer-pre-${dateStr}-${alert.prayerName}`
+          : `sched-${alert.id}`;
+
+        if (dedupSlotKey && engagementSentLog.has(dedupSlotKey)) {
+          scheduledPushAlerts.delete(key);
+          continue;
+        }
+        if (dedupSlotKey) {
+          engagementSentLog.set(dedupSlotKey, now);
+        }
+        markRecipientPushSent(recipKey, now);
+        engagementDirty = true;
+
         if (subRecord?.userId) {
           enqueueAndroidPush([subRecord.userId], {
             title: alert.title,
             body: alert.body,
             type: alert.type,
             actionUrl: alert.actionUrl || "/#/prayers",
-            tag: `sched-${alert.id}`,
+            tag: deterministicTag,
           });
         }
         if (vapidKeys && subRecord?.subscription) {
@@ -7760,6 +8241,7 @@ Your output MUST be a valid JSON array of these objects. Do not include markdown
             prayerName: alert.prayerName || "",
             prayerTime: alert.prayerTime || "",
             actionUrl: alert.actionUrl || "/#/prayers",
+            tag: deterministicTag,
           });
           webpush
             .sendNotification(subRecord.subscription, payload, { urgency: "high", TTL: 86400 })
@@ -7774,6 +8256,7 @@ Your output MUST be a valid JSON array of these objects. Do not include markdown
       }
     }
 
+    if (engagementDirty) persistEngagementState();
     if (dirty) persistPushAlerts();
   }, 30 * 1000);
 
@@ -7793,14 +8276,528 @@ Your output MUST be a valid JSON array of these objects. Do not include markdown
     void runExpiredStoriesCleanup();
   }, 15 * 60 * 1000);
 
-  // Automated background interval: runs every 12 hours
-  setInterval(async () => {
+  // ==================== AUTOMATED INACTIVE-APP & DAILY ENGAGEMENT PUSH ENGINE ====================
+  // Keeps notifications firing automatically on Web Push AND Android closed-app devices even when
+  // users haven't opened the app for days or weeks.
+
+  const MORNING_ADHKAR_PROMPTS = [
+    { title: "☀️ Morning Adhkar & Barakah", body: "Begin your morning with remembrance of Allah — recite Ayat al-Kursi & morning adhkar for protection all day." },
+    { title: "🌅 Start With Bismillah", body: "\"In the remembrance of Allah do hearts find rest.\" Take 60 seconds for your Morning Adhkar in Habibi Sanctuary." },
+    { title: "✨ Morning Light Reminder", body: "Say SubhanAllah, Alhamdulillah, and Allahu Akbar this morning — earn effortless Hasanat and peace." },
+    { title: "🤲 Morning Protection Du'a", body: "Protect your day with morning duas & Surah Al-Ikhlas, Al-Falaq, and An-Nas." },
+  ];
+
+  const MIDDAY_QURAN_HADITH_PROMPTS = [
+    { title: "📖 Daily Quran Reflection", body: "\"Indeed, with hardship comes ease.\" (94:6) — Pause for 2 minutes to read a few verses today.", actionUrl: "/#/quran" },
+    { title: "✨ Hadith of the Day", body: "\"The best among you is the one who learns the Quran and teaches it.\" (Bukhari) — Continue your reading.", actionUrl: "/#/resources?resId=hadith" },
+    { title: "💎 Earn Hasanat Today", body: "Every single letter recited from the Noble Quran brings ten rewards. Open your Surah right where you left off.", actionUrl: "/#/quran" },
+    { title: "🌿 Midday Spiritual Reset", body: "\"Whoever treads a path seeking knowledge, Allah makes easy for him the path to Paradise.\" Tap to reflect.", actionUrl: "/#/resources?resId=hadith" },
+    { title: "🕌 Remember Your Prayers", body: "Check upcoming prayer times, Qibla direction, and today's spiritual checklist in Habibi Sanctuary.", actionUrl: "/#/prayers" },
+  ];
+
+  const EVENING_ADHKAR_PROMPTS = [
+    { title: "🌆 Evening Adhkar & Gratitude", body: "Close the day in tranquility — recite your Evening Adhkar and thank Allah for today's blessings." },
+    { title: "🌙 Night Peace & Surah Al-Mulk", body: "A few minutes of Evening Dhikr and Surah Al-Mulk bring calm to the heart and protection through the night." },
+    { title: "🤲 Istighfar & Evening Reflection", body: "Seek forgiveness and send Salawat upon the Prophet ﷺ before resting tonight." },
+    { title: "✨ Protect Your Evening", body: "Your Evening Adhkar are ready in Habibi Sanctuary — tap to listen or recite along." },
+  ];
+
+  const RETURN_ENGAGEMENT_PROMPTS = [
+    { title: "💚 Your Sanctuary Misses You", body: "Keep your spiritual momentum alive! Return today for a quick verse, daily adhkar, and fresh NoorTalk reflections.", actionUrl: "/#/home" },
+    { title: "🔥 Keep Your Streak Growing", body: "Even 2 minutes of Quran or Dhikr today keeps your heart connected. Tap to return to Habibi Sanctuary.", actionUrl: "/#/quran" },
+    { title: "🌙 New Reflections Waiting", body: "Explore new Khatam recitations, NoorTalk posts, and daily Islamic wisdom waiting for you.", actionUrl: "/#/home" },
+  ];
+
+  const runDailyInactiveEngagementDispatch = () => {
     try {
-      console.log("[Background Cron] Running automated 7-day inactivity email & push scanner...");
+      const nowMs = Date.now();
+      const dayIndex = Math.floor(nowMs / (24 * 60 * 60 * 1000));
+
+      interface RecipientTarget {
+        key: string;
+        uid?: string;
+        timezoneOffsetMin: number;
+        lastAppActiveAt: number;
+        webSubIds: string[];
+        hasAndroid: boolean;
+      }
+
+      const targets = new Map<string, RecipientTarget>();
+
+      for (const dev of androidDevicesByHash.values()) {
+        if (!dev?.uid) continue;
+        const key = `uid:${dev.uid}`;
+        const existing = targets.get(key);
+        const tz = typeof dev.timezoneOffsetMin === "number" ? dev.timezoneOffsetMin : 0;
+        const activeAt = dev.lastAppActiveAt || dev.updatedAt || nowMs;
+        if (!existing) {
+          targets.set(key, {
+            key,
+            uid: dev.uid,
+            timezoneOffsetMin: tz,
+            lastAppActiveAt: activeAt,
+            webSubIds: [],
+            hasAndroid: true,
+          });
+        } else {
+          existing.hasAndroid = true;
+          if (typeof dev.timezoneOffsetMin === "number") existing.timezoneOffsetMin = dev.timezoneOffsetMin;
+          existing.lastAppActiveAt = Math.max(existing.lastAppActiveAt, activeAt);
+        }
+      }
+
+      for (const [sid, sub] of pushSubscribers.entries()) {
+        if (!sub?.subscription) continue;
+        const key = sub.userId ? `uid:${sub.userId}` : `sub:${sid}`;
+        const existing = targets.get(key);
+        const tz = typeof sub.timezoneOffsetMin === "number" ? sub.timezoneOffsetMin : 0;
+        const activeAt = sub.lastAppActiveAt || sub.updatedAt || nowMs;
+        if (!existing) {
+          targets.set(key, {
+            key,
+            uid: sub.userId,
+            timezoneOffsetMin: tz,
+            lastAppActiveAt: activeAt,
+            webSubIds: [sid],
+            hasAndroid: false,
+          });
+        } else {
+          if (!existing.webSubIds.includes(sid)) existing.webSubIds.push(sid);
+          if (typeof sub.timezoneOffsetMin === "number" && existing.timezoneOffsetMin === 0) {
+            existing.timezoneOffsetMin = sub.timezoneOffsetMin;
+          }
+          existing.lastAppActiveAt = Math.max(existing.lastAppActiveAt, activeAt);
+        }
+      }
+
+      let stateDirty = false;
+      let subsDirty = false;
+
+      const sendToRecipient = (
+        target: RecipientTarget,
+        slotKey: string,
+        payload: { title: string; body: string; type: string; actionUrl: string; tag: string }
+      ) => {
+        engagementSentLog.set(slotKey, nowMs);
+        markRecipientPushSent(target.key, nowMs);
+        stateDirty = true;
+
+        if (target.hasAndroid && target.uid) {
+          enqueueAndroidPush([target.uid], {
+            title: payload.title,
+            body: payload.body,
+            type: payload.type,
+            actionUrl: payload.actionUrl,
+            tag: payload.tag,
+          });
+        }
+
+        if (vapidKeys && target.webSubIds.length > 0) {
+          const jsonPayload = JSON.stringify({
+            title: payload.title,
+            body: payload.body,
+            type: payload.type,
+            actionUrl: payload.actionUrl,
+            tag: payload.tag,
+          });
+          for (const sid of target.webSubIds) {
+            const subRec = pushSubscribers.get(sid);
+            if (!subRec?.subscription) continue;
+            webpush
+              .sendNotification(subRec.subscription, jsonPayload, { urgency: "high", TTL: 86400 })
+              .catch((pushErr: any) => {
+                if (pushErr?.statusCode === 404 || pushErr?.statusCode === 410) {
+                  pushSubscribers.delete(sid);
+                  subsDirty = true;
+                  persistPushSubscribers();
+                }
+              });
+          }
+        }
+      };
+
+      for (const target of targets.values()) {
+        // Respect 10-minute wait since any previous push to this recipient; send at most ONE per cycle
+        const lastPushAt = getRecipientLastPushAt(target.key);
+        if (lastPushAt > 0 && nowMs - lastPushAt < SERVER_NOTIFICATION_PACE_MS) {
+          continue;
+        }
+
+        // getTimezoneOffset() returns minutes behind UTC (e.g., -180 for UTC+3, +300 for UTC-5)
+        const localDate = new Date(nowMs - target.timezoneOffsetMin * 60 * 1000);
+        const localYear = localDate.getUTCFullYear();
+        const localMonth = String(localDate.getUTCMonth() + 1).padStart(2, "0");
+        const localDay = String(localDate.getUTCDate()).padStart(2, "0");
+        const localDateStr = `${localYear}-${localMonth}-${localDay}`;
+        const localHour = localDate.getUTCHours();
+        const localMin = localDate.getUTCMinutes();
+        const localMinutesOfDay = localHour * 60 + localMin;
+        const localDow = localDate.getUTCDay(); // 5 = Friday
+
+        // 1. Morning Adhkar (07:30 - 09:59 local)
+        if (localMinutesOfDay >= 7 * 60 + 30 && localMinutesOfDay < 10 * 60) {
+          const slotKey = `${target.key}:${localDateStr}:morning`;
+          if (!engagementSentLog.has(slotKey)) {
+            const pick = MORNING_ADHKAR_PROMPTS[dayIndex % MORNING_ADHKAR_PROMPTS.length];
+            sendToRecipient(target, slotKey, {
+              title: pick.title,
+              body: pick.body,
+              type: "adhkar",
+              actionUrl: "/#/resources?resId=adhkar",
+              tag: `engage-morning-${localDateStr}`,
+            });
+            continue;
+          }
+        }
+
+        // 2. Friday Jumu'ah Surah Al-Kahf Reminder (Fridays 10:00 - 12:15 local)
+        if (localDow === 5 && localMinutesOfDay >= 10 * 60 && localMinutesOfDay < 12 * 60 + 15) {
+          const slotKey = `${target.key}:${localDateStr}:jumuah`;
+          if (!engagementSentLog.has(slotKey)) {
+            sendToRecipient(target, slotKey, {
+              title: "🕌 Jumu'ah Mubarak — Surah Al-Kahf",
+              body: "Illuminate your week with Surah Al-Kahf and abundant Salawat upon the Prophet ﷺ today.",
+              type: "islamicdays",
+              actionUrl: "/#/quran",
+              tag: `engage-jumuah-${localDateStr}`,
+            });
+            continue;
+          }
+        }
+
+        // 3. Midday Quran & Hadith Spark (12:30 - 14:59 local)
+        if (localMinutesOfDay >= 12 * 60 + 30 && localMinutesOfDay < 15 * 60) {
+          const slotKey = `${target.key}:${localDateStr}:midday`;
+          if (!engagementSentLog.has(slotKey)) {
+            const pick = MIDDAY_QURAN_HADITH_PROMPTS[dayIndex % MIDDAY_QURAN_HADITH_PROMPTS.length];
+            sendToRecipient(target, slotKey, {
+              title: pick.title,
+              body: pick.body,
+              type: "hadith",
+              actionUrl: pick.actionUrl,
+              tag: `engage-midday-${localDateStr}`,
+            });
+            continue;
+          }
+        }
+
+        // 4. Evening Adhkar & Night Tranquility (17:30 - 19:59 local)
+        if (localMinutesOfDay >= 17 * 60 + 30 && localMinutesOfDay < 20 * 60) {
+          const slotKey = `${target.key}:${localDateStr}:evening`;
+          if (!engagementSentLog.has(slotKey)) {
+            const pick = EVENING_ADHKAR_PROMPTS[dayIndex % EVENING_ADHKAR_PROMPTS.length];
+            sendToRecipient(target, slotKey, {
+              title: pick.title,
+              body: pick.body,
+              type: "adhkar",
+              actionUrl: "/#/resources?resId=adhkar",
+              tag: `engage-evening-${localDateStr}`,
+            });
+            continue;
+          }
+        }
+
+        // 5. Inactive-App Re-Engagement Nudge (19:30 - 21:15 local, if app not opened for >36h, max once every 48h)
+        const inactiveMs = nowMs - target.lastAppActiveAt;
+        if (
+          inactiveMs >= 36 * 60 * 60 * 1000 &&
+          localMinutesOfDay >= 19 * 60 + 30 &&
+          localMinutesOfDay < 21 * 60 + 15
+        ) {
+          const lastReturnTs = engagementSentLog.get(`${target.key}:last_return`) || 0;
+          if (nowMs - lastReturnTs >= 44 * 60 * 60 * 1000) {
+            const pick = RETURN_ENGAGEMENT_PROMPTS[dayIndex % RETURN_ENGAGEMENT_PROMPTS.length];
+            sendToRecipient(target, `${target.key}:last_return`, {
+              title: pick.title,
+              body: pick.body,
+              type: "community",
+              actionUrl: pick.actionUrl,
+              tag: `engage-return-${localDateStr}`,
+            });
+            continue;
+          }
+        }
+      }
+
+      if (stateDirty) persistEngagementState();
+      if (subsDirty) persistPushSubscribers();
     } catch (cronErr) {
-      console.warn("[Background Cron] Error:", cronErr);
+      console.warn("[Background Engagement Engine] Error:", cronErr);
     }
-  }, 12 * 60 * 60 * 1000);
+  };
+
+  // ==================== PERPETUAL SERVER-SIDE 5-DAILY PRAYER TIME PUSH DISPATCHER ====================
+  // Computes exact Fajr, Dhuhr, Asr, Maghrib, and Isha times locally via `adhan` for every active
+  // Web Push subscriber and Android device so prayer alerts NEVER stop even if the app is never opened.
+  const resolveServerCalculationParams = (methodId?: string) => {
+    const clean = String(methodId || "MuslimWorldLeague").trim();
+    const factory = (CalculationMethod as any)[clean];
+    if (typeof factory === "function") {
+      try {
+        return factory();
+      } catch {}
+    }
+    return CalculationMethod.MuslimWorldLeague();
+  };
+
+  const formatLocalHHMM = (utcMs: number, tzOffsetMin: number): { hhmm: string; dateStr: string } => {
+    const localDate = new Date(utcMs - tzOffsetMin * 60 * 1000);
+    const y = localDate.getUTCFullYear();
+    const mo = String(localDate.getUTCMonth() + 1).padStart(2, "0");
+    const d = String(localDate.getUTCDate()).padStart(2, "0");
+    const h = String(localDate.getUTCHours()).padStart(2, "0");
+    const mi = String(localDate.getUTCMinutes()).padStart(2, "0");
+    return { hhmm: `${h}:${mi}`, dateStr: `${y}-${mo}-${d}` };
+  };
+
+  const runServerPrayerTimePushDispatch = () => {
+    try {
+      const nowMs = Date.now();
+
+      interface PrayerRecipient {
+        key: string;
+        uid?: string;
+        timezoneOffsetMin: number;
+        lat: number;
+        lng: number;
+        prayerMethod: string;
+        prayersEnabled: boolean;
+        disabledPrayers: Set<string>;
+        webSubIds: string[];
+        hasAndroid: boolean;
+      }
+
+      const recipients = new Map<string, PrayerRecipient>();
+
+      const inferDefaultCoords = (tzOffsetMin: number): { lat: number; lng: number } => {
+        const approxLng = Math.max(-180, Math.min(180, (-tzOffsetMin / 60) * 15));
+        return { lat: 21.4225, lng: approxLng };
+      };
+
+      for (const dev of androidDevicesByHash.values()) {
+        if (!dev?.uid) continue;
+        const key = `uid:${dev.uid}`;
+        const tz = typeof dev.timezoneOffsetMin === "number" ? dev.timezoneOffsetMin : 0;
+        const fallbackCoords = inferDefaultCoords(tz);
+        const lat = typeof dev.lat === "number" && Number.isFinite(dev.lat) ? dev.lat : fallbackCoords.lat;
+        const lng = typeof dev.lng === "number" && Number.isFinite(dev.lng) ? dev.lng : fallbackCoords.lng;
+        const existing = recipients.get(key);
+        if (!existing) {
+          recipients.set(key, {
+            key,
+            uid: dev.uid,
+            timezoneOffsetMin: tz,
+            lat,
+            lng,
+            prayerMethod: dev.prayerMethod || "MuslimWorldLeague",
+            prayersEnabled: dev.prayersEnabled !== false,
+            disabledPrayers: new Set(Array.isArray(dev.disabledPrayers) ? dev.disabledPrayers : []),
+            webSubIds: [],
+            hasAndroid: true,
+          });
+        } else {
+          existing.hasAndroid = true;
+          if (typeof dev.lat === "number" && typeof dev.lng === "number") {
+            existing.lat = dev.lat;
+            existing.lng = dev.lng;
+          }
+          if (typeof dev.timezoneOffsetMin === "number") existing.timezoneOffsetMin = dev.timezoneOffsetMin;
+          if (dev.prayerMethod) existing.prayerMethod = dev.prayerMethod;
+          if (dev.prayersEnabled === false) existing.prayersEnabled = false;
+        }
+      }
+
+      for (const [sid, sub] of pushSubscribers.entries()) {
+        if (!sub?.subscription) continue;
+        const key = sub.userId ? `uid:${sub.userId}` : `sub:${sid}`;
+        const tz = typeof sub.timezoneOffsetMin === "number" ? sub.timezoneOffsetMin : 0;
+        const fallbackCoords = inferDefaultCoords(tz);
+        const lat = typeof sub.lat === "number" && Number.isFinite(sub.lat) ? sub.lat : fallbackCoords.lat;
+        const lng = typeof sub.lng === "number" && Number.isFinite(sub.lng) ? sub.lng : fallbackCoords.lng;
+        const existing = recipients.get(key);
+        if (!existing) {
+          recipients.set(key, {
+            key,
+            uid: sub.userId,
+            timezoneOffsetMin: tz,
+            lat,
+            lng,
+            prayerMethod: sub.prayerMethod || "MuslimWorldLeague",
+            prayersEnabled: sub.prayersEnabled !== false,
+            disabledPrayers: new Set(Array.isArray(sub.disabledPrayers) ? sub.disabledPrayers : []),
+            webSubIds: [sid],
+            hasAndroid: false,
+          });
+        } else {
+          if (!existing.webSubIds.includes(sid)) existing.webSubIds.push(sid);
+          if (typeof sub.lat === "number" && typeof sub.lng === "number") {
+            existing.lat = sub.lat;
+            existing.lng = sub.lng;
+          }
+          if (typeof sub.timezoneOffsetMin === "number" && existing.timezoneOffsetMin === 0) {
+            existing.timezoneOffsetMin = sub.timezoneOffsetMin;
+          }
+          if (sub.prayersEnabled === false) existing.prayersEnabled = false;
+        }
+      }
+
+      if (recipients.size === 0) return;
+
+      let stateDirty = false;
+      let subsDirty = false;
+      const CATCHUP_WINDOW_MS = 4 * 60 * 1000;
+      const PRE_REMINDER_MS = 15 * 60 * 1000;
+
+      const dispatchPrayerPush = (
+        target: PrayerRecipient,
+        slotKey: string,
+        payload: {
+          title: string;
+          body: string;
+          type: string;
+          prayerName: string;
+          prayerTime: string;
+          actionUrl: string;
+          tag: string;
+        }
+      ) => {
+        engagementSentLog.set(slotKey, nowMs);
+        markRecipientPushSent(target.key, nowMs);
+        stateDirty = true;
+
+        if (target.hasAndroid && target.uid) {
+          enqueueAndroidPush([target.uid], {
+            title: payload.title,
+            body: payload.body,
+            type: payload.type,
+            actionUrl: payload.actionUrl,
+            tag: payload.tag,
+            prayerName: payload.prayerName,
+            prayerTime: payload.prayerTime,
+          });
+        }
+
+        if (vapidKeys && target.webSubIds.length > 0) {
+          const jsonPayload = JSON.stringify({
+            title: payload.title,
+            body: payload.body,
+            type: payload.type,
+            prayerName: payload.prayerName,
+            prayerTime: payload.prayerTime,
+            actionUrl: payload.actionUrl,
+            tag: payload.tag,
+          });
+          for (const sid of target.webSubIds) {
+            const subRec = pushSubscribers.get(sid);
+            if (!subRec?.subscription) continue;
+            webpush
+              .sendNotification(subRec.subscription, jsonPayload, { urgency: "high", TTL: 3600 })
+              .catch((pushErr: any) => {
+                if (pushErr?.statusCode === 404 || pushErr?.statusCode === 410) {
+                  pushSubscribers.delete(sid);
+                  subsDirty = true;
+                  persistPushSubscribers();
+                }
+              });
+          }
+        }
+      };
+
+      // Check local yesterday, today, and tomorrow date anchors so UTC midnight rollovers never miss Fajr/Isha
+      const dayOffsets = [-1, 0, 1];
+
+      for (const target of recipients.values()) {
+        if (!target.prayersEnabled) continue;
+
+        let coords: Coordinates;
+        try {
+          coords = new Coordinates(target.lat, target.lng);
+        } catch {
+          continue;
+        }
+        const params = resolveServerCalculationParams(target.prayerMethod);
+        const localNow = new Date(nowMs - target.timezoneOffsetMin * 60 * 1000);
+
+        for (const offset of dayOffsets) {
+          const anchorDate = new Date(
+            Date.UTC(
+              localNow.getUTCFullYear(),
+              localNow.getUTCMonth(),
+              localNow.getUTCDate() + offset,
+              12,
+              0,
+              0
+            )
+          );
+          let pt: PrayerTimes;
+          try {
+            pt = new PrayerTimes(coords, anchorDate, params);
+          } catch {
+            continue;
+          }
+
+          const prayers: Array<{ name: string; at: Date }> = [
+            { name: "Fajr", at: pt.fajr },
+            { name: "Dhuhr", at: pt.dhuhr },
+            { name: "Asr", at: pt.asr },
+            { name: "Maghrib", at: pt.maghrib },
+            { name: "Isha", at: pt.isha },
+          ];
+
+          for (const p of prayers) {
+            if (target.disabledPrayers.has(p.name)) continue;
+            const exactMs = p.at?.getTime?.();
+            if (!Number.isFinite(exactMs)) continue;
+
+            const { hhmm, dateStr } = formatLocalHHMM(exactMs, target.timezoneOffsetMin);
+
+            // 1. Exact Prayer / Adhan Alert
+            if (nowMs >= exactMs && nowMs <= exactMs + CATCHUP_WINDOW_MS) {
+              const slotKey = `${target.key}:prayer-exact:${dateStr}:${p.name}`;
+              if (!engagementSentLog.has(slotKey)) {
+                dispatchPrayerPush(target, slotKey, {
+                  title: `🕌 Time for ${p.name} (${hhmm})`,
+                  body: `The sacred call to ${p.name} prayer has begun. Come to prayer, come to success.`,
+                  type: "athan",
+                  prayerName: p.name,
+                  prayerTime: hhmm,
+                  actionUrl: `/?athan=${encodeURIComponent(p.name)}&time=${encodeURIComponent(hhmm)}&autoplay=true#/adhan`,
+                  tag: `prayer-exact-${dateStr}-${p.name}`,
+                });
+              }
+            }
+
+            // 2. 15-Minute Advance Alert
+            const preMs = exactMs - PRE_REMINDER_MS;
+            if (nowMs >= preMs && nowMs <= preMs + CATCHUP_WINDOW_MS) {
+              const preSlotKey = `${target.key}:prayer-pre:${dateStr}:${p.name}`;
+              if (!engagementSentLog.has(preSlotKey)) {
+                dispatchPrayerPush(target, preSlotKey, {
+                  title: `⏳ Next Prayer: ${p.name} in 15 min (${hhmm})`,
+                  body: `Prepare Wudu & serenity. ${p.name} enters in 15 minutes.`,
+                  type: "next_prayer",
+                  prayerName: p.name,
+                  prayerTime: hhmm,
+                  actionUrl: "/#/prayers",
+                  tag: `prayer-pre-${dateStr}-${p.name}`,
+                });
+              }
+            }
+          }
+        }
+      }
+
+      if (stateDirty) persistEngagementState();
+      if (subsDirty) persistPushSubscribers();
+    } catch (prayerCronErr) {
+      console.warn("[Perpetual Prayer Push Engine] Error:", prayerCronErr);
+    }
+  };
+
+  setTimeout(() => runDailyInactiveEngagementDispatch(), 20 * 1000);
+  setInterval(() => runDailyInactiveEngagementDispatch(), 5 * 60 * 1000);
+  setTimeout(() => runServerPrayerTimePushDispatch(), 10 * 1000);
+  setInterval(() => runServerPrayerTimePushDispatch(), 30 * 1000);
 
   // Vite middleware for development
   if (process.env.NODE_ENV !== "production") {

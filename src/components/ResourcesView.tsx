@@ -163,8 +163,6 @@ export default function ResourcesView({
     'dua_categories',
     'quran',
     'chat',
-    'feed',
-    'noortalk',
     'offline',
     'readlater',
     'read_later',
@@ -343,7 +341,7 @@ export default function ResourcesView({
         { id: 'readlater', title: 'Read Later Queue', arabic: 'قائمة القراءة', subtitle: 'Saved Study', icon: Clock, image: salamSoulBg, premium: false },
         { id: 'creators', title: 'About App Creators', arabic: 'عن المطورين', subtitle: 'Vision & Team', icon: Heart, image: splashLanternBg, premium: false },
         { id: 'chat', title: 'Community Chat', arabic: 'مجتمع المحبين', subtitle: 'Live Circles', icon: Users, image: kaabaPilgrimageBg, premium: false },
-        { id: 'feed', title: 'NoorTalk Feed', arabic: 'مجتمع نور توك', subtitle: 'Reflections', icon: Compass, image: duaTasbihBg, premium: false },
+        { id: 'feed', title: 'NoorTalk Feed', arabic: 'مجتمع نور توك', subtitle: 'Reflections', icon: Compass, image: duaTasbihBg, premium: true },
         { id: 'offline', title: 'Offline Sanctuary', arabic: 'الوضع دون إنترنت', subtitle: 'Saved Audio', icon: WifiOff, image: islamicGeometryBg, premium: false }
       ]
     },
@@ -924,7 +922,7 @@ export default function ResourcesView({
                        </div>
                     </div>
                   )}
-                  {(activeRes === 'feed' || (activeRes as string) === 'noortalk') && (
+                  {(activeRes === 'feed' || (activeRes as string) === 'noortalk') && isPremium && (
                    <FeedView addHasanat={addHasanat} isPremium={isPremium} onShowPremium={onShowPremium} />
                  )}
                  {((activeRes as string) === 'five_pillars' || (activeRes as string) === 'pillars' || (activeRes as string) === 'arkan') && (

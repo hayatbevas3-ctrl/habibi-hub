@@ -1,4 +1,4 @@
-import React, { useEffect } from 'react';
+import React, { useEffect, useState } from 'react';
 import { AlertTriangle, Trash2, ShieldAlert, X } from 'lucide-react';
 
 export type ConfirmDialogVariant = 'danger' | 'warning' | 'primary';
@@ -11,6 +11,7 @@ export interface ConfirmDialogProps {
   cancelLabel?: string;
   variant?: ConfirmDialogVariant;
   isLoading?: boolean;
+  requireConfirmationText?: string;
   onConfirm: () => void | Promise<void>;
   onCancel: () => void;
 }
@@ -23,11 +24,18 @@ export default function ConfirmDialog({
   cancelLabel = 'Cancel',
   variant = 'danger',
   isLoading = false,
+  requireConfirmationText,
   onConfirm,
   onCancel,
 }: ConfirmDialogProps) {
+  const [typedText, setTypedText] = useState('');
+
   useEffect(() => {
-    if (!isOpen) return;
+    if (!isOpen) {
+      setTypedText('');
+      return;
+    }
+    setTypedText('');
     const handleKey = (e: KeyboardEvent) => {
       if (e.key === 'Escape' && !isLoading) {
         onCancel();
@@ -38,6 +46,10 @@ export default function ConfirmDialog({
   }, [isOpen, isLoading, onCancel]);
 
   if (!isOpen) return null;
+
+  const expectedText = (requireConfirmationText || '').trim();
+  const isTextMatched =
+    !expectedText || typedText.trim().toUpperCase() === expectedText.toUpperCase();
 
   const iconBoxStyle =
     variant === 'danger'
@@ -92,6 +104,23 @@ export default function ConfirmDialog({
           </div>
         </div>
 
+        {expectedText && (
+          <div className="space-y-2 pt-1">
+            <label className="block text-xs font-semibold text-app-text-muted">
+              Type <span className="font-mono font-bold text-rose-400">{expectedText}</span> to confirm:
+            </label>
+            <input
+              type="text"
+              value={typedText}
+              onChange={(e) => setTypedText(e.target.value)}
+              disabled={isLoading}
+              placeholder={expectedText}
+              autoComplete="off"
+              className="w-full rounded-xl bg-white/5 border border-white/15 px-3.5 py-2.5 text-sm font-mono tracking-wider text-app-text placeholder-slate-500 focus:outline-none focus:border-rose-500"
+            />
+          </div>
+        )}
+
         <div className="flex items-center justify-end gap-2.5 pt-2">
           <button
             type="button"
@@ -104,8 +133,8 @@ export default function ConfirmDialog({
           <button
             type="button"
             onClick={onConfirm}
-            disabled={isLoading}
-            className={`px-5 py-2.5 rounded-xl text-xs font-bold transition-all cursor-pointer disabled:opacity-50 ${confirmBtnStyle}`}
+            disabled={isLoading || !isTextMatched}
+            className={`px-5 py-2.5 rounded-xl text-xs font-bold transition-all cursor-pointer disabled:opacity-40 disabled:cursor-not-allowed ${confirmBtnStyle}`}
           >
             {isLoading ? 'Working...' : confirmLabel}
           </button>

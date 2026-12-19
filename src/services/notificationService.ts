@@ -90,6 +90,12 @@ class NotificationService {
   private lastSyncedPushUserId: string | undefined = undefined;
   private lastResyncMs = 0;
   private activeNotifUid: string = '';
+  private static readonly NOTIFICATION_PACE_MS = 10 * 60 * 1000;
+  private static readonly LAST_ALERT_STORAGE_KEY = 'sanctuary_last_system_alert_at';
+  private static readonly PACED_QUEUE_STORAGE_KEY = 'sanctuary_paced_notif_queue';
+  private static readonly MAX_PACED_QUEUE = 30;
+  private pacedDrainTimer: any = null;
+  private drainingPacedQueue = false;
   private watchdogTimer: any = null;
   private lastWatchdogDay: string = '';
 
@@ -110,13 +116,14 @@ class NotificationService {
         this.reloadForUser(nextUid);
       });
       setTimeout(() => {
-        void this.checkMissedKhatamVideos();
+        void this.drainPacedNotificationQueue();
         void this.checkMissedOrDueNotifications();
         void this.resyncNativeSchedules();
       }, 1800);
-      // 3-minute daily background watchdog: catches due Prayer/Athan/Adhkar/Tahajjud/WhiteDays/Khatam/NoorTalk alerts & rolls 7-day schedules forward at midnight
+      // 3-minute daily background watchdog: drains one paced notification every 10 min, catches due alerts & rolls schedules forward at midnight
       this.watchdogTimer = setInterval(() => {
         const todayStr = new Date().toDateString();
+        void this.drainPacedNotificationQueue();
         void this.checkMissedOrDueNotifications();
         if (todayStr !== this.lastWatchdogDay) {
           this.lastWatchdogDay = todayStr;
@@ -167,6 +174,7 @@ class NotificationService {
     NativeAudioBridge.onAppResume(() => {
       void this.checkMissedOrDueNotifications();
       void this.resyncNativeSchedules();
+      void this.syncAndroidBackgroundPush(undefined, false);
       this.initGlobalBroadcastStream();
     });
   }
@@ -236,6 +244,7 @@ class NotificationService {
     notificationGranted: boolean;
     exactAlarmsGranted: boolean;
     batteryOptimizationIgnored: boolean;
+    livePushActive: boolean;
   }> {
     if (!Capacitor.isNativePlatform()) {
       const granted = typeof Notification !== 'undefined' && Notification.permission === 'granted';
@@ -243,13 +252,15 @@ class NotificationService {
         isNative: false,
         notificationGranted: granted,
         exactAlarmsGranted: true,
-        batteryOptimizationIgnored: true
+        batteryOptimizationIgnored: true,
+        livePushActive: false
       };
     }
 
     let notificationGranted = false;
     let exactAlarmsGranted = true;
     let batteryOptimizationIgnored = true;
+    let livePushActive = false;
 
     try {
       const perms = await LocalNotifications.checkPermissions();
@@ -276,13 +287,17 @@ class NotificationService {
       if (bridge && typeof bridge.isBatteryOptimizationIgnored === 'function') {
         batteryOptimizationIgnored = Boolean(bridge.isBatteryOptimizationIgnored());
       }
+      if (bridge && typeof bridge.isLivePushServiceActive === 'function') {
+        livePushActive = Boolean(bridge.isLivePushServiceActive());
+      }
     } catch {}
 
     return {
       isNative: true,
       notificationGranted,
       exactAlarmsGranted,
-      batteryOptimizationIgnored
+      batteryOptimizationIgnored,
+      livePushActive
     };
   }
 
@@ -375,7 +390,7 @@ class NotificationService {
           triggerAtMs: atMs,
           title: n.title,
           body: n.body,
-          channelId: n.channelId || 'prayer_v2',
+          channelId: n.channelId || 'prayer_v4',
           actionUrl: n.extra?.actionUrl || '/#/notifications',
           prayerName: n.extra?.prayerName || '',
           prayerTime: n.extra?.prayerTime || '',
@@ -386,6 +401,24 @@ class NotificationService {
       .filter((x): x is NonNullable<typeof x> => x !== null);
 
     if (payload.length === 0) return true;
+    // Stagger non-exact-prayer scheduled alarms by at least 10 minutes so alarms never fire in a burst
+    payload.sort((a, b) => a.triggerAtMs - b.triggerAtMs);
+    const placedTimes: number[] = [];
+    for (const item of payload) {
+      if (!item.isExactPrayerAdhan) {
+        let adjusted = item.triggerAtMs;
+        let guard = 0;
+        while (
+          guard < 24 &&
+          placedTimes.some((t) => Math.abs(adjusted - t) < NotificationService.NOTIFICATION_PACE_MS)
+        ) {
+          adjusted += NotificationService.NOTIFICATION_PACE_MS;
+          guard++;
+        }
+        item.triggerAtMs = adjusted;
+      }
+      placedTimes.push(item.triggerAtMs);
+    }
     return NativeAudioBridge.scheduleNativeAlarms(payload);
   }
 
@@ -396,6 +429,94 @@ class NotificationService {
       if (registration?.sync && typeof registration.sync.register === 'function') {
         await registration.sync.register('sanctuary-alarm-sync');
       }
+    } catch {}
+  }
+
+  getCurrentPrayerPushProfile(): {
+    timezoneOffsetMin: number;
+    lat?: number;
+    lng?: number;
+    prayerMethod: string;
+    prayersEnabled: boolean;
+    disabledPrayers: string[];
+  } {
+    const timezoneOffsetMin = new Date().getTimezoneOffset();
+    let lat: number | undefined;
+    let lng: number | undefined;
+    let prayerMethod = 'MuslimWorldLeague';
+    let prayersEnabled = true;
+    const disabledPrayers: string[] = [];
+
+    try {
+      const rawLat = localStorage.getItem('prayer-lat');
+      const rawLng = localStorage.getItem('prayer-lng');
+      if (rawLat && rawLng) {
+        const parsedLat = parseFloat(rawLat);
+        const parsedLng = parseFloat(rawLng);
+        if (
+          Number.isFinite(parsedLat) &&
+          Number.isFinite(parsedLng) &&
+          !(parsedLat === 0 && parsedLng === 0)
+        ) {
+          lat = parsedLat;
+          lng = parsedLng;
+        }
+      }
+      const savedMethod = localStorage.getItem('prayer-method');
+      if (savedMethod && savedMethod.trim()) {
+        prayerMethod = savedMethod.trim();
+      }
+      const rawReminders = localStorage.getItem('prayer-reminders');
+      if (rawReminders) {
+        const parsed = JSON.parse(rawReminders);
+        if (parsed && typeof parsed === 'object') {
+          if (parsed.Global === false) prayersEnabled = false;
+          for (const p of ['Fajr', 'Dhuhr', 'Asr', 'Maghrib', 'Isha']) {
+            if (parsed[p] === false) disabledPrayers.push(p);
+          }
+        }
+      }
+    } catch {}
+
+    return {
+      timezoneOffsetMin,
+      ...(lat !== undefined && lng !== undefined ? { lat, lng } : {}),
+      prayerMethod,
+      prayersEnabled,
+      disabledPrayers,
+    };
+  }
+
+  async syncPrayerProfileToServer(userId?: string): Promise<void> {
+    try {
+      const profile = this.getCurrentPrayerPushProfile();
+      const headers: Record<string, string> = { 'Content-Type': 'application/json' };
+      const activeUser = auth.currentUser;
+      if (activeUser && typeof activeUser.getIdToken === 'function') {
+        const idToken = await activeUser.getIdToken().catch(() => null);
+        if (idToken) headers.Authorization = `Bearer ${idToken}`;
+      }
+
+      let endpoint = '';
+      if (!Capacitor.isNativePlatform() && typeof navigator !== 'undefined' && 'serviceWorker' in navigator) {
+        try {
+          const reg = await navigator.serviceWorker.getRegistration();
+          const sub = reg?.pushManager ? await reg.pushManager.getSubscription() : null;
+          if (sub?.endpoint) endpoint = sub.endpoint;
+        } catch {}
+      }
+
+      if (!headers.Authorization && !endpoint) return;
+
+      await apiFetch('/api/push/sync-prayer-profile', {
+        method: 'POST',
+        headers,
+        body: JSON.stringify({
+          ...profile,
+          ...(endpoint ? { endpoint } : {}),
+          ...(userId || activeUser?.uid ? { userId: userId || activeUser?.uid } : {}),
+        }),
+      }).catch(() => {});
     } catch {}
   }
 
@@ -415,7 +536,11 @@ class NotificationService {
         apiFetch('/api/push/subscribe', {
           method: 'POST',
           headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({ subscription: existing, userId: effectiveUserId })
+          body: JSON.stringify({
+            subscription: existing,
+            userId: effectiveUserId,
+            ...this.getCurrentPrayerPushProfile(),
+          })
         }).catch(() => {});
       }
       return existing;
@@ -447,7 +572,11 @@ class NotificationService {
           await apiFetch('/api/push/subscribe', {
             method: 'POST',
             headers: { 'Content-Type': 'application/json' },
-            body: JSON.stringify({ subscription, userId: resolvedUid })
+            body: JSON.stringify({
+              subscription,
+              userId: resolvedUid,
+              ...this.getCurrentPrayerPushProfile(),
+            })
           });
         }
         return subscription;
@@ -528,9 +657,17 @@ class NotificationService {
             if (notifType === 'feed_comment') defaultTitle = `💬 New comment on your reflection`;
             else if (notifType === 'feed_reply') defaultTitle = `💬 New reply in your thread`;
             else if (notifType === 'feed_new_post') defaultTitle = `✨ New post from ${senderName}`;
+            else if (notifType === 'feed_new_story') defaultTitle = `✨ New NoorTalk story from ${senderName}`;
             else if (notifType === 'feed_follow_back') defaultTitle = `🤝 Mutual Follow on NoorTalk`;
             else if (notifType === 'feed_follow') defaultTitle = `🌟 New Follower on NoorTalk`;
             else if (notifType === 'post_like') defaultTitle = `❤️ New like on your reflection`;
+            else if (notifType === 'story_like') defaultTitle = `❤️ ${senderName} liked your Story`;
+            else if (notifType === 'story_comment') defaultTitle = `💬 ${senderName} replied to your Story`;
+            else if (notifType === 'market_inquiry') defaultTitle = `🛍️ New Halal Suq inquiry from ${senderName}`;
+            else if (notifType === 'market_listing') defaultTitle = `🛍️ New Halal Suq listing`;
+            else if (notifType === 'chat_request' || notifType === 'friend_request') defaultTitle = `🤝 New Chat Request from ${senderName}`;
+            else if (notifType === 'chat_message' || notifType === 'chat') defaultTitle = `💬 New message from ${senderName}`;
+            else if (notifType === 'chat_request_accepted') defaultTitle = `🤝 Chat request accepted by ${senderName}`;
             else if (notifType === 'comment_reaction') defaultTitle = `🤲 Reaction on your comment`;
             else if (notifType === 'premium') defaultTitle = `👑 Sanctuary Pass Reminder`;
 
@@ -539,7 +676,11 @@ class NotificationService {
             const type: AppNotification['type'] =
               notifType === 'premium'
                 ? 'premium'
-                : (notifType.startsWith('feed') || notifType.startsWith('post') || notifType.startsWith('comment') || notifType === 'noortalk')
+                : notifType.startsWith('market')
+                ? 'market'
+                : (notifType.startsWith('chat') || notifType === 'friend_request')
+                ? 'community'
+                : (notifType.startsWith('feed') || notifType.startsWith('post') || notifType.startsWith('story') || notifType.startsWith('comment') || notifType === 'noortalk')
                 ? 'feed'
                 : (data.type || 'system');
             const isCommentOrReaction = notifType === 'feed_comment' || notifType === 'feed_reply' || notifType === 'comment_reaction' || notifType === 'comment_reply';
@@ -547,6 +688,14 @@ class NotificationService {
             const fallbackUrl =
               notifType === 'premium'
                 ? '/premium'
+                : notifType === 'market_inquiry'
+                ? '/chat'
+                : notifType.startsWith('market')
+                ? '/market'
+                : (notifType === 'chat_request' || notifType === 'friend_request')
+                ? '/chat?tab=requests'
+                : notifType.startsWith('chat')
+                ? '/chat'
                 : isFollowNotice
                 ? '/feed?tab=followers'
                 : data.postId
@@ -961,128 +1110,95 @@ class NotificationService {
   async initChannels() {
     if (Capacitor.isNativePlatform()) {
       try {
-        await LocalNotifications.createChannel({
-          id: 'prayer_v2',
-          name: 'Prayer Reminders (Adhan)',
-          description: 'Notifications for prayer/Swalah times and Athan calls',
-          importance: 5,
-          visibility: 1,
-          vibration: true,
-          lights: true,
-          lightColor: '#A855F7'
-        });
+        const loudChannels = [
+          {
+            id: 'prayer_v4',
+            name: 'Prayer & Adhan Alarms',
+            description: 'Loud exact prayer time Adhan and 15-minute advance alerts',
+            lightColor: '#10B981'
+          },
+          {
+            id: 'adhkar_v4',
+            name: 'Daily Adhkar & Duas',
+            description: 'Loud morning, evening, and bedtime Athkar and prophetic Duas',
+            lightColor: '#10B981'
+          },
+          {
+            id: 'tahajjud_v4',
+            name: 'Tahajjud & Night Vigil',
+            description: 'Loud last third of the night prayer wake-up alarms',
+            lightColor: '#9333EA'
+          },
+          {
+            id: 'whitedays_v4',
+            name: 'White Days (Ayyam al-Beed) Alarms',
+            description: 'Loud alarm reminders for Sunnah fasting on the 13th, 14th, and 15th of the lunar month',
+            lightColor: '#F59E0B'
+          },
+          {
+            id: 'islamicdays_v4',
+            name: 'Special Islamic Days & New Months',
+            description: 'Loud lock-screen reminders for sacred months and blessed Islamic days',
+            lightColor: '#F59E0B'
+          },
+          {
+            id: 'community_v4',
+            name: 'Habibi Chat & Messages',
+            description: 'Loud instant WhatsApp-style alerts for direct messages, group chats, and friend requests',
+            lightColor: '#10B981'
+          },
+          {
+            id: 'market_v4',
+            name: 'Halal Suq Marketplace',
+            description: 'Loud alerts for new Halal Suq products and buyer/seller inquiries',
+            lightColor: '#0D9488'
+          },
+          {
+            id: 'ramadan_v4',
+            name: 'Ramadan Suhoor & Iftar',
+            description: 'Loud Suhoor, Imsak, Golden Iftar Dua, and Taraweeh background alerts',
+            lightColor: '#F59E0B'
+          },
+          {
+            id: 'khatam_v4',
+            name: 'Khatam Journey & Videos',
+            description: 'Loud alerts for Khatam Journey reminders, Tafsir, and Quran recitation videos',
+            lightColor: '#F59E0B'
+          },
+          {
+            id: 'premium_v4',
+            name: 'Premium & Sanctuary Pass',
+            description: 'Loud alerts for Sanctuary Pass activations, renewals, and perks',
+            lightColor: '#F59E0B'
+          },
+          {
+            id: 'noortalk_v4',
+            name: 'NoorTalk Posts, Stories & Replies',
+            description: 'Loud instant alerts for NoorTalk posts, stories, comments, likes, and followers',
+            lightColor: '#059669'
+          },
+          {
+            id: 'system_v4',
+            name: 'Sanctuary Announcements & Rewards',
+            description: 'Loud alerts for sanctuary announcements, Hasanat rewards, and important updates',
+            lightColor: '#10B981'
+          }
+        ];
 
-        await LocalNotifications.createChannel({
-          id: 'adhkar_v2',
-          name: 'Daily Adhkar & Dua Reminders',
-          description: 'Morning, evening, and bedtime Athkar and prophetic Duas with sound',
-          importance: 5,
-          visibility: 1,
-          vibration: true,
-          lights: true,
-          lightColor: '#10B981'
-        });
+        for (const ch of loudChannels) {
+          await LocalNotifications.createChannel({
+            id: ch.id,
+            name: ch.name,
+            description: ch.description,
+            importance: 5,
+            visibility: 1,
+            vibration: true,
+            lights: true,
+            lightColor: ch.lightColor
+          });
+        }
 
-        await LocalNotifications.createChannel({
-          id: 'tahajjud_v2',
-          name: 'Tahajjud & Qiyam Al-Layl Alarms',
-          description: 'Awaken for the Last Third of the Night and voluntary night prayer',
-          importance: 5,
-          visibility: 1,
-          vibration: true,
-          lights: true,
-          lightColor: '#8B5CF6'
-        });
-
-        await LocalNotifications.createChannel({
-          id: 'whitedays_v3',
-          name: 'White Days (Ayyam al-Beed) Fasting Alarms',
-          description: 'Wake-up alarm reminders for Sunnah fasting on the 13th, 14th, and 15th of the lunar month',
-          importance: 5,
-          visibility: 1,
-          vibration: true,
-          lights: true,
-          lightColor: '#F59E0B'
-        });
-
-        await LocalNotifications.createChannel({
-          id: 'islamicdays_v2',
-          name: 'Special Islamic Days Reminders',
-          description: 'Lock-screen reminders for sacred months and blessed days across every Islamic month',
-          importance: 5,
-          visibility: 1,
-          vibration: true,
-          lights: true,
-          lightColor: '#10B981'
-        });
-
-        await LocalNotifications.createChannel({
-          id: 'community_v2',
-          name: 'Community & Chat Alerts',
-          description: 'Messages, halal community discussions and announcements',
-          importance: 4,
-          visibility: 1,
-          vibration: true,
-          lights: true,
-          lightColor: '#3B82F6'
-        });
-
-        await LocalNotifications.createChannel({
-          id: 'ramadan_v2',
-          name: 'Ramadan Suhoor, Iftar & Taraweeh Alarms',
-          description: 'Pre-dawn Suhoor, Imsak, Golden Iftar Du\'a, Sunset Iftar, and Taraweeh background alerts',
-          importance: 5,
-          visibility: 1,
-          vibration: true,
-          lights: true,
-          lightColor: '#F59E0B'
-        });
-
-        await LocalNotifications.createChannel({
-          id: 'khatam_v2',
-          name: 'Khatam Journey & Video Broadcasts',
-          description: 'Daily Khatam Journey reminders, teachings, Tafsir, and Quran recitation video broadcasts',
-          importance: 5,
-          visibility: 1,
-          vibration: true,
-          lights: true,
-          lightColor: '#F59E0B'
-        });
-
-        await LocalNotifications.createChannel({
-          id: 'premium_v2',
-          name: 'Premium & Sanctuary Pass',
-          description: 'Payment, trial, and renewal reminders for your Habibi Sanctuary Pass',
-          importance: 5,
-          visibility: 1,
-          vibration: true,
-          lights: true,
-          lightColor: '#F59E0B'
-        });
-
-        await LocalNotifications.createChannel({
-          id: 'noortalk_v2',
-          name: 'NoorTalk & Followers',
-          description: 'Daily follower updates, follow-backs, comments, likes, and new NoorTalk reflections',
-          importance: 5,
-          visibility: 1,
-          vibration: true,
-          lights: true,
-          lightColor: '#A855F7'
-        });
-
-        await LocalNotifications.createChannel({
-          id: 'system_v2',
-          name: 'Sanctuary Updates & Rewards',
-          description: 'Daily Hasanat rewards, subscription notices, and Sanctuary updates',
-          importance: 4,
-          visibility: 1,
-          vibration: true,
-          lights: true,
-          lightColor: '#10B981'
-        });
-
-        console.log("Native v2 notification channels initialized successfully for APK build.");
+        console.log("Native loud v4 notification channels initialized successfully for Android build.");
       } catch (e) {
         console.warn("Failed to create native notification channels:", e);
       }
@@ -1212,7 +1328,7 @@ class NotificationService {
           id: 4001 + dayOffset,
           title: `🌌 Time for Tahajjud (${timeFormatted})`,
           body: 'The Lord descends in the last third of the night. Stand in Qiyam and seek forgiveness.',
-          channelId: 'tahajjud_v2',
+          channelId: 'tahajjud_v4',
           smallIcon: 'ic_stat_sanctuary',
           iconColor: '#10b981',
           autoCancel: true,
@@ -1292,7 +1408,7 @@ class NotificationService {
         id: 4049,
         title,
         body,
-        channelId: 'tahajjud_v2',
+        channelId: 'tahajjud_v4',
         schedule: { at: triggerAt },
         extra: {
           actionUrl,
@@ -1310,7 +1426,7 @@ class NotificationService {
               id: 4049,
               title,
               body,
-              channelId: 'tahajjud_v2',
+              channelId: 'tahajjud_v4',
               smallIcon: 'ic_stat_sanctuary',
               iconColor: '#10b981',
               actionTypeId: 'SANCTUARY_TAHAJJUD_ACTIONS',
@@ -1422,7 +1538,7 @@ class NotificationService {
             id: idCounter++,
             title,
             body,
-            channelId: 'whitedays_v3',
+            channelId: 'whitedays_v4',
             smallIcon: 'ic_stat_sanctuary',
             iconColor: '#10b981',
             autoCancel: true,
@@ -1459,7 +1575,7 @@ class NotificationService {
             id: idCounter++,
             title,
             body,
-            channelId: 'whitedays_v3',
+            channelId: 'whitedays_v4',
             smallIcon: 'ic_stat_sanctuary',
             iconColor: '#10b981',
             autoCancel: true,
@@ -1498,7 +1614,7 @@ class NotificationService {
             id: idCounter++,
             title,
             body,
-            channelId: 'whitedays_v3',
+            channelId: 'whitedays_v4',
             smallIcon: 'ic_stat_sanctuary',
             iconColor: '#10b981',
             autoCancel: true,
@@ -1546,7 +1662,7 @@ class NotificationService {
               id: idCounter++,
               title,
               body,
-              channelId: 'whitedays_v3',
+              channelId: 'whitedays_v4',
               smallIcon: 'ic_stat_sanctuary',
               iconColor: '#10b981',
               autoCancel: true,
@@ -1656,7 +1772,7 @@ class NotificationService {
         id: idCounter++,
         title,
         body,
-        channelId: 'islamicdays_v2',
+        channelId: 'islamicdays_v4',
         smallIcon: 'ic_stat_sanctuary',
         iconColor: '#10b981',
         autoCancel: true,
@@ -1806,7 +1922,7 @@ class NotificationService {
           id: idCounter++,
           title,
           body,
-          channelId: 'ramadan_v2',
+          channelId: 'ramadan_v4',
           smallIcon: 'ic_stat_sanctuary',
           iconColor: '#F59E0B',
           autoCancel: true,
@@ -2068,7 +2184,7 @@ class NotificationService {
         id: nextId++,
         title: msg.title,
         body: msg.body,
-        channelId: 'khatam_v2',
+        channelId: 'khatam_v4',
         schedule: { at: target, allowWhileIdle: true },
         actionTypeId: 'SANCTUARY_KHATAM_ACTIONS',
         smallIcon: 'ic_stat_sanctuary',
@@ -2215,7 +2331,7 @@ class NotificationService {
         id: nextId++,
         title,
         body,
-        channelId: 'premium_v2',
+        channelId: 'premium_v4',
         schedule: { at: target, allowWhileIdle: true },
         actionTypeId: 'SANCTUARY_PREMIUM_ACTIONS',
         smallIcon: 'ic_stat_sanctuary',
@@ -2331,7 +2447,7 @@ class NotificationService {
         id: nextId++,
         title,
         body,
-        channelId: 'noortalk_v2',
+        channelId: 'noortalk_v4',
         schedule: { at: target, allowWhileIdle: true },
         actionTypeId: 'SANCTUARY_NOORTALK_ACTIONS',
         smallIcon: 'ic_stat_sanctuary',
@@ -2429,7 +2545,7 @@ class NotificationService {
         id: 9996,
         title,
         body,
-        channelId: 'ramadan_v2',
+        channelId: 'ramadan_v4',
         schedule: { at: triggerAt },
         extra: { actionUrl: '/#/ramadan', type: 'ramadan' }
       }]);
@@ -2440,7 +2556,7 @@ class NotificationService {
               id: 9996,
               title,
               body,
-              channelId: 'ramadan_v2',
+              channelId: 'ramadan_v4',
               smallIcon: 'ic_stat_sanctuary',
               iconColor: '#F59E0B',
               schedule: { at: triggerAt, allowWhileIdle: true },
@@ -2484,7 +2600,7 @@ class NotificationService {
         id: 9998,
         title,
         body,
-        channelId: 'tahajjud_v2',
+        channelId: 'tahajjud_v4',
         schedule: { at: triggerAt },
         extra: {
           actionUrl,
@@ -2501,7 +2617,7 @@ class NotificationService {
               id: 9998,
               title,
               body,
-              channelId: 'tahajjud_v2',
+              channelId: 'tahajjud_v4',
               smallIcon: 'ic_stat_sanctuary',
               iconColor: '#10b981',
               actionTypeId: 'SANCTUARY_TAHAJJUD_ACTIONS',
@@ -2569,7 +2685,7 @@ class NotificationService {
         id: 9997,
         title,
         body,
-        channelId: 'whitedays_v3',
+        channelId: 'whitedays_v4',
         schedule: { at: triggerAt },
         extra: { actionUrl: '/#/resources?resId=calendar', type: 'whitedays' }
       }]);
@@ -2580,7 +2696,7 @@ class NotificationService {
               id: 9997,
               title,
               body,
-              channelId: 'whitedays_v3',
+              channelId: 'whitedays_v4',
               smallIcon: 'ic_stat_sanctuary',
               iconColor: '#10b981',
               schedule: { at: triggerAt, allowWhileIdle: true },
@@ -2715,7 +2831,7 @@ class NotificationService {
             id: rem.id + (dayOffset * 10),
             title: prompt.title,
             body: prompt.body,
-            channelId: 'adhkar_v2',
+            channelId: 'adhkar_v4',
             smallIcon: 'ic_stat_sanctuary',
             iconColor: '#10b981',
             autoCancel: true,
@@ -2795,7 +2911,7 @@ class NotificationService {
         id: 9995,
         title,
         body,
-        channelId: 'adhkar_v2',
+        channelId: 'adhkar_v4',
         schedule: { at: new Date(triggerAtMs) },
         extra: { actionUrl, type: 'adhkar', category, autoplay: true }
       }]);
@@ -2806,7 +2922,7 @@ class NotificationService {
               id: 9995,
               title,
               body,
-              channelId: 'adhkar_v2',
+              channelId: 'adhkar_v4',
               smallIcon: 'ic_stat_sanctuary',
               iconColor: '#10b981',
               schedule: { at: new Date(triggerAtMs), allowWhileIdle: true },
@@ -2875,7 +2991,7 @@ class NotificationService {
     let idCounter = 2000;
     let nextIdCounter = 2500;
 
-    for (let dayOffset = 0; dayOffset <= 6; dayOffset++) {
+    for (let dayOffset = 0; dayOffset <= 13; dayOffset++) {
       const targetDate = new Date();
       targetDate.setDate(targetDate.getDate() + dayOffset);
 
@@ -2890,8 +3006,10 @@ class NotificationService {
         const scheduleTime = new Date(targetDate);
         scheduleTime.setHours(hours, minutes, 0, 0);
 
-        if (scheduleTime.getTime() > Date.now()) {
-          // Exact Prayer Adhan Alarm
+        const nowMs = Date.now();
+        const isRecentTodayPrayer = dayOffset === 0 && scheduleTime.getTime() <= nowMs && nowMs - scheduleTime.getTime() <= 10 * 60 * 1000;
+        if (scheduleTime.getTime() > nowMs || isRecentTodayPrayer) {
+          // Exact Prayer Adhan Alarm (include recently entered today prayer in local catch-up list)
           webScheduleItems.push({
             prayer,
             time: scheduleTime.toISOString(),
@@ -2900,12 +3018,15 @@ class NotificationService {
             adhanUrl,
             adhanId: selectedAdhan.id
           });
+        }
+
+        if (scheduleTime.getTime() > nowMs) {
 
           nativeNotifications.push({
             id: idCounter++,
             title: `🕌 Time for ${prayer} (${cleanDisplayTime})`,
             body: `The sacred call to prayer has begun (${adhanVoice}). Come to success.`,
-            channelId: 'prayer_v2',
+            channelId: 'prayer_v4',
             smallIcon: 'ic_stat_sanctuary',
             iconColor: '#10b981',
             autoCancel: true,
@@ -2942,7 +3063,7 @@ class NotificationService {
               id: nextIdCounter++,
               title: nextTitle,
               body: nextBody,
-              channelId: 'prayer_v2',
+              channelId: 'prayer_v4',
               smallIcon: 'ic_stat_sanctuary',
               iconColor: '#10b981',
               autoCancel: true,
@@ -2984,10 +3105,11 @@ class NotificationService {
       void this.registerBackgroundSync();
     }
 
-    // B. Dispatch to Server Web Push engine for true closed-app / locked-screen wakeup
+    // B. Dispatch to Server Web Push & Perpetual Server Prayer Engine for true closed-app / forever wakeup
     if (typeof Notification !== 'undefined' && Notification.permission === 'granted') {
       void this.ensurePushSubscription();
     }
+    void this.syncPrayerProfileToServer();
     void this.syncAlertsToPushServer(
       webScheduleItems.map((item) => ({
         id: item.id,
@@ -3086,6 +3208,14 @@ class NotificationService {
       loadList('sanctuary_scheduled_premium', 'premium');
       loadList('sanctuary_scheduled_noortalk', 'feed');
 
+      // Prioritize exact Prayer Adhan first, then Tahajjud, then chronological order so notifications trickle 1 at a time (10 min apart)
+      allItems.sort((a, b) => {
+        const rank = (k: string) => (k === 'athan' ? 0 : k === 'tahajjud' ? 1 : 2);
+        const rDiff = rank(a.kind) - rank(b.kind);
+        if (rDiff !== 0) return rDiff;
+        return new Date(a.time).getTime() - new Date(b.time).getTime();
+      });
+
       for (const item of allItems) {
         const id = item.id || `${item.kind}-${item.time}`;
         const t = new Date(item.time).getTime();
@@ -3098,7 +3228,8 @@ class NotificationService {
               `🕌 Time for ${item.prayer} (${item.displayTime})`,
               `The sacred call to prayer for ${item.prayer} has entered.`,
               'prayer',
-              `/?athan=${encodeURIComponent(item.prayer)}&time=${encodeURIComponent(item.displayTime)}&autoplay=true#/adhan`
+              `/?athan=${encodeURIComponent(item.prayer)}&time=${encodeURIComponent(item.displayTime)}&autoplay=true#/adhan`,
+              { prayerName: item.prayer, prayerTime: item.displayTime }
             );
             try {
               const savedReminders = localStorage.getItem('prayer-reminders');
@@ -3168,6 +3299,7 @@ class NotificationService {
       if (changed) {
         localStorage.setItem('sanctuary_fired_alarm_ids', JSON.stringify(Array.from(firedIds).slice(-120)));
       }
+      void this.drainPacedNotificationQueue();
       void this.checkMissedKhatamVideos();
     } catch {}
   }
@@ -3176,31 +3308,113 @@ class NotificationService {
     const granted = await this.requestPermission();
     if (!granted) {
       await this.notify(
-        'Enable Browser Alerts',
-        'Allow notification permission in your browser/device settings to display alerts on your lock screen.',
+        'Enable Alert Permissions',
+        'Allow notification permission in your device settings to receive loud lock-screen and closed-app alerts.',
         'system',
-        '/#/notifications'
+        '/#/notifications',
+        undefined,
+        { immediate: true }
       );
       return false;
     }
 
-    const sub = await this.ensurePushSubscription();
-    if (sub?.endpoint) {
-      try {
+    // Immediate loud verification banner + sound (user-initiated test bypasses 10-min pacing)
+    await this.notify(
+      '🔔 Loud Alert Active — Habibi Sanctuary',
+      'Alhamdulillah! Loud WhatsApp-style notifications are active across Chat, NoorTalk, Prayers, Halal Suq, and Khatam.',
+      'community',
+      '/#/notifications',
+      undefined,
+      { immediate: true }
+    );
+
+    // Also test the live server push pipeline (Android closed-app SSE stream + Web Push)
+    try {
+      const sub = await this.ensurePushSubscription();
+      const idToken = auth.currentUser ? await auth.currentUser.getIdToken().catch(() => '') : '';
+      if (sub?.endpoint || idToken) {
         await apiFetch('/api/push/test', {
           method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
+          headers: {
+            'Content-Type': 'application/json',
+            ...(idToken ? { Authorization: `Bearer ${idToken}` } : {}),
+          },
           body: JSON.stringify({
-            endpoint: sub.endpoint,
-            title: '🕌 Lock-Screen Alert Active',
-            body: 'Prayer Adhan & 15-min Next-Prayer alerts will trigger even when your screen is locked or app is closed.',
-            actionUrl: '/#/prayers'
-          })
+            ...(sub?.endpoint ? { endpoint: sub.endpoint } : {}),
+            title: '💬 Habibi Sanctuary — Instant Push Ready',
+            body: 'Live background push is linked! New messages and alerts will ring even when the app is closed.',
+            type: 'community',
+            actionUrl: '/#/notifications',
+          }),
+        }).catch(() => {});
+      }
+    } catch {}
+
+    return true;
+  }
+
+  async triggerTestClosedAppLoudNotification(delaySeconds: number = 5) {
+    const granted = await this.requestPermission();
+    if (!granted) {
+      return false;
+    }
+
+    const clampedSec = Math.max(3, Math.min(30, Math.round(delaySeconds)));
+    const triggerAtMs = Date.now() + clampedSec * 1000;
+    const title = '💬 Closed-App Loud Alert Verified';
+    const body = 'Alhamdulillah! Even with Habibi Sanctuary closed or locked, loud WhatsApp-style alerts ring right on time.';
+
+    // 1. Schedule exact Android AlarmManager alarm so it rings even if user immediately swipes the app away
+    if (NativeAudioBridge.isAndroidNative()) {
+      NativeAudioBridge.restartLivePushService();
+      NativeAudioBridge.scheduleNativeAlarms([
+        {
+          key: `test-closed-app-${triggerAtMs}`,
+          triggerAtMs,
+          title,
+          body,
+          channelId: 'community_v4',
+          actionUrl: '/#/notifications',
+        },
+      ]);
+    }
+
+    // 2. Also schedule delayed server push over the live closed-app SSE stream
+    try {
+      const idToken = auth.currentUser ? await auth.currentUser.getIdToken().catch(() => '') : '';
+      if (idToken) {
+        void apiFetch('/api/push/test', {
+          method: 'POST',
+          headers: {
+            'Content-Type': 'application/json',
+            Authorization: `Bearer ${idToken}`,
+          },
+          body: JSON.stringify({
+            title: '✨ Instant Background Stream Verified',
+            body: 'Your closed-app instant notification link delivered this alert live from the server.',
+            type: 'noortalk',
+            actionUrl: '/#/notifications',
+            delayMs: clampedSec * 1000,
+          }),
+        }).catch(() => {});
+      }
+    } catch {}
+
+    // 3. Service Worker delayed alert fallback for Web / PWA
+    if ('serviceWorker' in navigator) {
+      try {
+        const reg = await navigator.serviceWorker.ready;
+        reg?.active?.postMessage({
+          type: 'TEST_CUSTOM_ALARM',
+          delayMs: clampedSec * 1000,
+          title,
+          body,
+          actionUrl: '/#/notifications',
+          tag: `closed-app-test-${triggerAtMs}`,
         });
       } catch {}
     }
 
-    await this.triggerTestClosedAppAthan(3, 'Next Prayer');
     return true;
   }
 
@@ -3261,7 +3475,7 @@ class NotificationService {
         id: 9999,
         title: `🕌 Time for ${prayerName} (${timeStr})`,
         body: `The sacred call to prayer has begun (${selectedAdhan.voice}). Come to prayer, come to success.`,
-        channelId: 'prayer_v2',
+        channelId: 'prayer_v4',
         schedule: { at: scheduleTime },
         extra: {
           actionUrl,
@@ -3278,7 +3492,7 @@ class NotificationService {
               id: 9999,
               title: `🕌 Time for ${prayerName} (${timeStr})`,
               body: `The sacred call to prayer has begun (${selectedAdhan.voice}). Come to prayer, come to success.`,
-              channelId: 'prayer_v2',
+              channelId: 'prayer_v4',
               smallIcon: 'ic_stat_sanctuary',
               iconColor: '#10b981',
               schedule: { at: scheduleTime, allowWhileIdle: true },
@@ -3523,6 +3737,8 @@ class NotificationService {
         const permResult = await LocalNotifications.requestPermissions();
         if (permResult.display === 'granted') {
           await this.initChannels();
+          void this.syncAndroidBackgroundPush(auth.currentUser, true);
+          void this.syncPrayerProfileToServer();
           void this.resyncNativeSchedules();
           return true;
         }
@@ -3544,10 +3760,19 @@ class NotificationService {
       } catch {}
     }
 
-    const permission = await Notification.requestPermission();
+    let permission: NotificationPermission = 'default';
+    try {
+      permission = await Notification.requestPermission();
+    } catch (e) {
+      console.warn('Browser Notification.requestPermission unavailable in this context:', e);
+      return false;
+    }
     
     if (permission === 'granted') {
-      void this.ensurePushSubscription(auth.currentUser?.uid);
+      try {
+        await this.ensurePushSubscription(auth.currentUser?.uid);
+      } catch {}
+      void this.syncPrayerProfileToServer(auth.currentUser?.uid);
       void this.registerBackgroundSync();
       void this.resyncNativeSchedules();
     }
@@ -3570,13 +3795,132 @@ class NotificationService {
     return permission === 'granted';
   }
 
+  private getLastSystemAlertAt(): number {
+    try {
+      const raw = localStorage.getItem(NotificationService.LAST_ALERT_STORAGE_KEY);
+      const parsed = raw ? Number(raw) : 0;
+      return Number.isFinite(parsed) && parsed > 0 ? parsed : 0;
+    } catch {
+      return 0;
+    }
+  }
+
+  private setLastSystemAlertAt(ts: number): void {
+    try {
+      localStorage.setItem(NotificationService.LAST_ALERT_STORAGE_KEY, String(ts));
+    } catch {}
+  }
+
+  private loadPacedQueue(): Array<{
+    title: string;
+    body: string;
+    type: AppNotification['type'];
+    actionUrl?: string;
+    meta?: Partial<Pick<AppNotification, 'firestoreDocId' | 'postId' | 'videoId' | 'productId' | 'resId' | 'prayerName' | 'prayerTime' | 'imageUrl'>>;
+    queuedAt: number;
+  }> {
+    try {
+      const raw = localStorage.getItem(NotificationService.PACED_QUEUE_STORAGE_KEY);
+      if (!raw) return [];
+      const parsed = JSON.parse(raw);
+      return Array.isArray(parsed) ? parsed : [];
+    } catch {
+      return [];
+    }
+  }
+
+  private savePacedQueue(queue: Array<any>): void {
+    try {
+      localStorage.setItem(
+        NotificationService.PACED_QUEUE_STORAGE_KEY,
+        JSON.stringify(queue.slice(0, NotificationService.MAX_PACED_QUEUE))
+      );
+    } catch {}
+  }
+
+  private schedulePacedDrain(delayMs: number): void {
+    if (typeof window === 'undefined') return;
+    if (this.pacedDrainTimer) {
+      clearTimeout(this.pacedDrainTimer);
+      this.pacedDrainTimer = null;
+    }
+    const safeDelay = Math.max(1000, delayMs);
+    this.pacedDrainTimer = setTimeout(() => {
+      this.pacedDrainTimer = null;
+      void this.drainPacedNotificationQueue();
+    }, safeDelay);
+  }
+
+  private async drainPacedNotificationQueue(): Promise<void> {
+    if (this.drainingPacedQueue || typeof window === 'undefined') return;
+    const queue = this.loadPacedQueue();
+    if (queue.length === 0) return;
+
+    const now = Date.now();
+    const lastAt = this.getLastSystemAlertAt();
+    const elapsed = now - lastAt;
+    if (lastAt > 0 && elapsed < NotificationService.NOTIFICATION_PACE_MS) {
+      this.schedulePacedDrain(NotificationService.NOTIFICATION_PACE_MS - elapsed + 250);
+      return;
+    }
+
+    this.drainingPacedQueue = true;
+    try {
+      const next = queue.shift();
+      this.savePacedQueue(queue);
+      if (next) {
+        await this.deliverNotificationNow(next.title, next.body, next.type, next.actionUrl, next.meta);
+      }
+      if (queue.length > 0) {
+        this.schedulePacedDrain(NotificationService.NOTIFICATION_PACE_MS + 250);
+      }
+    } finally {
+      this.drainingPacedQueue = false;
+    }
+  }
+
   async notify(
+    title: string,
+    body: string,
+    type: AppNotification['type'],
+    actionUrl?: string,
+    meta?: Partial<Pick<AppNotification, 'firestoreDocId' | 'postId' | 'videoId' | 'productId' | 'resId' | 'prayerName' | 'prayerTime' | 'imageUrl'>>,
+    options?: { immediate?: boolean }
+  ) {
+    const now = Date.now();
+    const lastAt = this.getLastSystemAlertAt();
+    const isExactPrayer = type === 'prayer';
+    const shouldBypassPace = Boolean(options?.immediate) || isExactPrayer;
+
+    if (!shouldBypassPace && lastAt > 0 && now - lastAt < NotificationService.NOTIFICATION_PACE_MS) {
+      // Queue for one-at-a-time delivery after the 10-minute spacing window
+      const queue = this.loadPacedQueue();
+      const dedupKey = `${type}|${title}|${actionUrl || ''}|${meta?.firestoreDocId || meta?.videoId || meta?.postId || ''}`;
+      const alreadyQueued = queue.some(
+        (q) =>
+          `${q.type}|${q.title}|${q.actionUrl || ''}|${q.meta?.firestoreDocId || q.meta?.videoId || q.meta?.postId || ''}` ===
+          dedupKey
+      );
+      if (!alreadyQueued) {
+        queue.push({ title, body, type, actionUrl, meta, queuedAt: now });
+        this.savePacedQueue(queue);
+      }
+      const remainingMs = NotificationService.NOTIFICATION_PACE_MS - (now - lastAt) + 250;
+      this.schedulePacedDrain(remainingMs);
+      return;
+    }
+
+    await this.deliverNotificationNow(title, body, type, actionUrl, meta);
+  }
+
+  private async deliverNotificationNow(
     title: string,
     body: string,
     type: AppNotification['type'],
     actionUrl?: string,
     meta?: Partial<Pick<AppNotification, 'firestoreDocId' | 'postId' | 'videoId' | 'productId' | 'resId' | 'prayerName' | 'prayerTime' | 'imageUrl'>>
   ) {
+    this.setLastSystemAlertAt(Date.now());
     const id = Math.random().toString(36).substring(7);
     const notification: AppNotification = {
       id,
@@ -3622,26 +3966,28 @@ class NotificationService {
     const notifNumericId = Math.floor(10000 + Math.random() * 900000);
     const resolvedChannelId =
       type === 'khatam' || type === 'video'
-        ? 'khatam_v2'
+        ? 'khatam_v4'
         : type === 'premium'
-        ? 'premium_v2'
+        ? 'premium_v4'
         : type === 'feed'
-        ? 'noortalk_v2'
+        ? 'noortalk_v4'
+        : type === 'market'
+        ? 'market_v4'
         : type === 'ramadan'
-        ? 'ramadan_v2'
+        ? 'ramadan_v4'
         : type === 'tahajjud'
-        ? 'tahajjud_v2'
+        ? 'tahajjud_v4'
         : type === 'whitedays'
-        ? 'whitedays_v3'
+        ? 'whitedays_v4'
         : type === 'islamicdays'
-        ? 'islamicdays_v2'
-        : type === 'community' || type === 'market'
-        ? 'community_v2'
+        ? 'islamicdays_v4'
+        : type === 'community'
+        ? 'community_v4'
         : type === 'hadith' || type === 'adhkar'
-        ? 'adhkar_v2'
+        ? 'adhkar_v4'
         : type === 'system'
-        ? 'system_v2'
-        : 'prayer_v2';
+        ? 'system_v4'
+        : 'prayer_v4';
 
     // Native Capacitor & Android APK delivery
     let deliveredViaNative = false;
@@ -3717,19 +4063,7 @@ class NotificationService {
         ...(meta?.imageUrl ? { image: meta.imageUrl } : {}),
         tag: `${type}-${meta?.videoId || id}`,
         vibrate: [500, 110, 500, 110, 450, 110, 200, 110],
-        requireInteraction:
-          type === 'community' ||
-          type === 'feed' ||
-          type === 'premium' ||
-          type === 'prayer' ||
-          type === 'prayers' ||
-          type === 'tahajjud' ||
-          type === 'whitedays' ||
-          type === 'islamicdays' ||
-          type === 'adhkar' ||
-          type === 'ramadan' ||
-          type === 'khatam' ||
-          type === 'video',
+        requireInteraction: true,
         renotify: true,
         silent: false,
         data: {
@@ -3786,14 +4120,14 @@ class NotificationService {
   }
 
   private playNotificationSound() {
-    // Offline-safe & APK-safe chime (avoid double-ringing native + WebAudio together)
+    // Offline-safe & APK-safe loud chime (avoid double-ringing native + WebAudio together)
     try {
       const bridge = NativeAudioBridge.getAndroidBridge();
       if (bridge && typeof bridge.playNotificationSound === 'function') {
         bridge.playNotificationSound();
         return;
       }
-      NativeAudioBridge.playNotificationChime(0.3);
+      NativeAudioBridge.playNotificationChime(0.95);
     } catch {}
   }
 
@@ -3805,7 +4139,7 @@ class NotificationService {
 
   private vibrate() {
     if ('vibrate' in navigator) {
-      navigator.vibrate([100, 50, 100]); // Short double pulse
+      navigator.vibrate([240, 100, 240]); // Crisp WhatsApp-style double pulse
     }
   }
 
@@ -4025,7 +4359,10 @@ class NotificationService {
           'Content-Type': 'application/json',
           Authorization: `Bearer ${idToken}`,
         },
-        body: JSON.stringify({ deviceId }),
+        body: JSON.stringify({
+          deviceId,
+          ...this.getCurrentPrayerPushProfile(),
+        }),
       });
       if (!res.ok) return false;
       const data = await res.json();
@@ -4288,6 +4625,198 @@ class NotificationService {
 
     await this.notify(title, body, 'feed', actionUrl, { postId });
     console.log(`[NotificationService] Comment thread reply notification triggered:`, { title, postId });
+  }
+
+  async notifyFollowersOfNewStory(params: {
+    authorId: string;
+    authorName: string;
+    storyId: string;
+    caption?: string;
+  }) {
+    const { authorId, authorName, storyId, caption } = params;
+    if (!authorId || !storyId) return;
+
+    try {
+      const followerIdSet = new Set<string>();
+      const [followsSnap, userFollowsSnap] = await Promise.all([
+        getDocs(query(collection(db, 'follows'), where('followingId', '==', authorId))).catch(() => null),
+        getDocs(query(collection(db, 'user_follows'), where('followingId', '==', authorId))).catch(() => null),
+      ]);
+      for (const snap of [followsSnap, userFollowsSnap]) {
+        if (!snap) continue;
+        snap.docs.forEach((d) => {
+          const fid = d.data()?.followerId;
+          if (typeof fid === 'string' && fid && fid !== authorId) {
+            followerIdSet.add(fid);
+          }
+        });
+      }
+
+      const followerIds = Array.from(followerIdSet).slice(0, 80);
+      if (followerIds.length === 0) return;
+
+      const cleanAuthor = (authorName || 'A Sanctuary creator').trim();
+      const rawSnippet = (caption || '').replace(/\s+/g, ' ').trim();
+      const snippet = rawSnippet.length > 90 ? `${rawSnippet.slice(0, 90)}...` : rawSnippet;
+      const title = `✨ ${cleanAuthor} shared a new NoorTalk Story`;
+      const body = snippet
+        ? `"${snippet}" — Tap to watch before it expires.`
+        : `${cleanAuthor} just posted a new 24h spiritual story on NoorTalk.`;
+      const actionUrl = '/feed';
+
+      await Promise.allSettled(
+        followerIds.map((recipientId) =>
+          addDoc(collection(db, 'notifications'), {
+            type: 'feed_new_story',
+            recipientId,
+            senderId: authorId,
+            senderName: cleanAuthor,
+            title,
+            body,
+            createdAt: serverTimestamp(),
+            read: false,
+            actionUrl,
+          })
+        )
+      );
+
+      void this.sendServerUserPush(followerIds, {
+        title,
+        body,
+        type: 'feed_new_story',
+        actionUrl: '/#/feed',
+        tag: `feed-story-${storyId}`,
+      });
+    } catch (e) {
+      console.warn('[NotificationService] Failed to notify followers of new story:', e);
+    }
+  }
+
+  async dispatchStoryLikeNotification(params: {
+    recipientId: string;
+    likerId: string;
+    likerName: string;
+    storyId: string;
+    storyCaption?: string;
+  }) {
+    const { recipientId, likerId, likerName, storyId, storyCaption } = params;
+    if (!recipientId || !likerId || recipientId === likerId || !storyId) return;
+
+    const cleanName = (likerName || 'A community member').trim();
+    const snippet = (storyCaption || '').replace(/\s+/g, ' ').trim();
+    const shortSnippet = snippet.length > 65 ? `${snippet.slice(0, 65)}...` : snippet;
+    const title = `❤️ ${cleanName} liked your NoorTalk Story`;
+    const body = shortSnippet
+      ? `${cleanName} appreciated your story: "${shortSnippet}"`
+      : `${cleanName} liked your spiritual story on NoorTalk.`;
+    const actionUrl = '/feed';
+
+    try {
+      await addDoc(collection(db, 'notifications'), {
+        type: 'story_like',
+        recipientId,
+        senderId: likerId,
+        senderName: cleanName,
+        title,
+        body,
+        createdAt: serverTimestamp(),
+        read: false,
+        actionUrl,
+      }).catch(() => {});
+
+      void this.sendServerUserPush([recipientId], {
+        title,
+        body,
+        type: 'story_like',
+        actionUrl: '/#/feed',
+        tag: `story-like-${storyId}-${likerId}`,
+      });
+    } catch (e) {
+      console.warn('[NotificationService] Failed to dispatch story like notification:', e);
+    }
+  }
+
+  async dispatchStoryCommentNotification(params: {
+    recipientId: string;
+    commenterId: string;
+    commenterName: string;
+    storyId: string;
+    commentText: string;
+  }) {
+    const { recipientId, commenterId, commenterName, storyId, commentText } = params;
+    if (!recipientId || !commenterId || recipientId === commenterId || !storyId) return;
+
+    const cleanName = (commenterName || 'A community member').trim();
+    const cleanText = (commentText || '').replace(/\s+/g, ' ').trim();
+    const snippet = cleanText.length > 90 ? `${cleanText.slice(0, 90)}...` : cleanText;
+    const title = `💬 ${cleanName} replied to your Story`;
+    const body = snippet ? `"${snippet}"` : `${cleanName} left a reply on your NoorTalk story.`;
+    const actionUrl = '/feed';
+
+    try {
+      await addDoc(collection(db, 'notifications'), {
+        type: 'story_comment',
+        recipientId,
+        senderId: commenterId,
+        senderName: cleanName,
+        title,
+        body,
+        createdAt: serverTimestamp(),
+        read: false,
+        actionUrl,
+      }).catch(() => {});
+
+      void this.sendServerUserPush([recipientId], {
+        title,
+        body,
+        type: 'story_comment',
+        actionUrl: '/#/feed',
+        tag: `story-comment-${storyId}-${Date.now()}`,
+      });
+    } catch (e) {
+      console.warn('[NotificationService] Failed to dispatch story comment notification:', e);
+    }
+  }
+
+  async dispatchMarketInquiryNotification(params: {
+    sellerId: string;
+    buyerId: string;
+    buyerName: string;
+    listingTitle: string;
+    listingId?: string;
+  }) {
+    const { sellerId, buyerId, buyerName, listingTitle, listingId } = params;
+    if (!sellerId || !buyerId || sellerId === buyerId) return;
+
+    const cleanBuyer = (buyerName || 'A buyer').trim();
+    const cleanTitle = (listingTitle || 'your listing').trim();
+    const title = `🛍️ New Halal Suq Inquiry from ${cleanBuyer}`;
+    const body = `${cleanBuyer} started a chat about "${cleanTitle}". Tap to reply now.`;
+    const actionUrl = '/chat';
+
+    try {
+      await addDoc(collection(db, 'notifications'), {
+        type: 'market_inquiry',
+        recipientId: sellerId,
+        senderId: buyerId,
+        senderName: cleanBuyer,
+        title,
+        body,
+        createdAt: serverTimestamp(),
+        read: false,
+        actionUrl,
+      }).catch(() => {});
+
+      void this.sendServerUserPush([sellerId], {
+        title,
+        body,
+        type: 'market_inquiry',
+        actionUrl: '/#/chat',
+        tag: `market-inquiry-${listingId || 'item'}-${buyerId}`,
+      });
+    } catch (e) {
+      console.warn('[NotificationService] Failed to dispatch market inquiry notification:', e);
+    }
   }
 
   async notifyNewMarketProduct(title: string, price: string, seller: string, productId?: string) {

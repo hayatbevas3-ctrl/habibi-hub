@@ -113,7 +113,7 @@ export default function GlobalNavigationControls({ isInQuran = false }: { isInQu
             animate={{ opacity: 1, y: 0 }}
             exit={{ opacity: 0, y: 16 }}
             transition={{ duration: 0.2, ease: 'easeOut' }}
-            className="fixed bottom-[86px] md:bottom-24 left-3 sm:left-6 z-40 flex items-center gap-2 pointer-events-auto"
+            className="fixed bottom-[86px] md:bottom-24 left-3 sm:left-6 md:left-20 z-40 flex items-center gap-2 pointer-events-auto"
           >
             {/* Primary Back Button (Hidden in Quran so only the Scroll-to-Top button appears) */}
             {!isHome && !inQuran && (

@@ -240,7 +240,7 @@ const EXPLORER_ITEMS: QuickExplorerItem[] = [
     name: 'NoorTalk Feed',
     section: 'community',
     category: 'community',
-    isPremium: false,
+    isPremium: true,
     tab: 'feed',
     keywords: ['feed', 'noortalk', 'community', 'ummah', 'posts'],
   },

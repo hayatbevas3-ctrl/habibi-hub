@@ -45,6 +45,9 @@ interface AndroidAudioBridgeInterface {
   ) => boolean;
   registerBackgroundPushSync?: (backendUrl: string, deviceToken: string, initialSeq: number) => boolean;
   clearBackgroundPushSync?: () => boolean;
+  isLivePushServiceActive?: () => boolean;
+  restartLivePushService?: () => boolean;
+  openAppNotificationSettings?: () => boolean;
   isIgnoringBatteryOptimizations?: () => boolean;
   requestIgnoreBatteryOptimizations?: () => boolean;
   playMediaPlaylist?: (payloadJson: string) => boolean;
@@ -106,10 +109,21 @@ export interface NativeMediaPlaylistTrack {
   urls: string[];
 }
 
+export interface NativeReciterConfig {
+  reciterId?: number;
+  reciterName?: string;
+  everyAyahFolder?: string;
+  cdnSlug?: string;
+  cdnBitrate?: number;
+  fullSurahServer?: string;
+  availableSurahs?: number[];
+}
+
 export interface NativeMediaPlaylistPayload {
   mode?: 'quran' | 'single';
   sessionId?: string;
   reciterName?: string;
+  reciterConfig?: NativeReciterConfig;
   repeatMode?: 'none' | 'ayah' | 'surah';
   autoPlayNext?: boolean;
   playbackRate?: number;
@@ -873,6 +887,36 @@ export class NativeAudioBridge {
     }
   }
 
+  static isLivePushServiceActive(): boolean {
+    const bridge = this.getAndroidBridge();
+    if (!bridge?.isLivePushServiceActive) return false;
+    try {
+      return Boolean(bridge.isLivePushServiceActive());
+    } catch {
+      return false;
+    }
+  }
+
+  static restartLivePushService(): boolean {
+    const bridge = this.getAndroidBridge();
+    if (!bridge?.restartLivePushService) return false;
+    try {
+      return Boolean(bridge.restartLivePushService());
+    } catch {
+      return false;
+    }
+  }
+
+  static openAppNotificationSettings(): boolean {
+    const bridge = this.getAndroidBridge();
+    if (!bridge?.openAppNotificationSettings) return false;
+    try {
+      return Boolean(bridge.openAppNotificationSettings());
+    } catch {
+      return false;
+    }
+  }
+
   static isIgnoringBatteryOptimizations(): boolean {
     const bridge = this.getAndroidBridge();
     if (!bridge?.isIgnoringBatteryOptimizations) return false;
@@ -1019,13 +1063,23 @@ export class NativeAudioBridge {
     if (typeof window === 'undefined' || !('mediaSession' in navigator)) return;
     const ms = navigator.mediaSession;
     try {
+      const origin = window.location.origin && window.location.origin !== 'null' ? window.location.origin : '';
+      const toAbsolute = (p: string) => {
+        if (!origin) return p;
+        try {
+          return new URL(p, origin).href;
+        } catch {
+          return p;
+        }
+      };
       ms.metadata = new MediaMetadata({
         title: options.title,
         artist: options.artist || 'Muslim Habibi',
         album: options.album || 'Habibi Sanctuary',
         artwork: [
-          { src: '/habibi-logo.png', sizes: '512x512', type: 'image/png' },
-          { src: '/habibi-logo.svg', sizes: '512x512', type: 'image/svg+xml' },
+          { src: toAbsolute('/habibi-logo.png'), sizes: '512x512', type: 'image/png' },
+          { src: toAbsolute('/logo.png'), sizes: '192x192', type: 'image/png' },
+          { src: toAbsolute('/habibi-logo.svg'), sizes: '512x512', type: 'image/svg+xml' },
         ],
       });
     } catch {}
@@ -1111,27 +1165,46 @@ export class NativeAudioBridge {
   }
 
   /**
-   * Crisp Web Audio chime that works 100% offline in browsers and Android WebView.
+   * Loud, crisp dual-harmonic notification chime that works 100% offline in browsers and Android WebView.
    */
-  static playNotificationChime(volume: number = 0.25): void {
+  static playNotificationChime(volume: number = 0.92): void {
     const bridge = this.getAndroidBridge();
+    const clampedVol = Math.max(0.25, Math.min(1.0, volume));
     const ctx = this.getSharedAudioContext();
     if (ctx) {
       try {
         const now = ctx.currentTime;
-        const notes = [587.33, 880.0]; // D5 -> A5
-        notes.forEach((freq, idx) => {
-          const osc = ctx.createOscillator();
-          const gain = ctx.createGain();
-          osc.type = 'sine';
-          osc.frequency.setValueAtTime(freq, now + idx * 0.11);
-          gain.gain.setValueAtTime(0.001, now + idx * 0.11);
-          gain.gain.linearRampToValueAtTime(volume, now + idx * 0.11 + 0.02);
-          gain.gain.exponentialRampToValueAtTime(0.001, now + idx * 0.11 + 0.28);
-          osc.connect(gain);
-          gain.connect(ctx.destination);
-          osc.start(now + idx * 0.11);
-          osc.stop(now + idx * 0.11 + 0.3);
+        const notes = [
+          { freq: 659.25, harmonic: 1318.5, start: 0.0, dur: 0.34 }, // E5
+          { freq: 987.77, harmonic: 1975.5, start: 0.13, dur: 0.42 }, // B5
+        ];
+        notes.forEach(({ freq, harmonic, start, dur }) => {
+          const oscMain = ctx.createOscillator();
+          const oscOver = ctx.createOscillator();
+          const gainMain = ctx.createGain();
+          const gainOver = ctx.createGain();
+
+          oscMain.type = 'triangle';
+          oscMain.frequency.setValueAtTime(freq, now + start);
+          gainMain.gain.setValueAtTime(0.001, now + start);
+          gainMain.gain.linearRampToValueAtTime(clampedVol * 0.72, now + start + 0.015);
+          gainMain.gain.exponentialRampToValueAtTime(0.001, now + start + dur);
+
+          oscOver.type = 'sine';
+          oscOver.frequency.setValueAtTime(harmonic, now + start);
+          gainOver.gain.setValueAtTime(0.001, now + start);
+          gainOver.gain.linearRampToValueAtTime(clampedVol * 0.28, now + start + 0.012);
+          gainOver.gain.exponentialRampToValueAtTime(0.001, now + start + dur * 0.75);
+
+          oscMain.connect(gainMain);
+          gainMain.connect(ctx.destination);
+          oscOver.connect(gainOver);
+          gainOver.connect(ctx.destination);
+
+          oscMain.start(now + start);
+          oscMain.stop(now + start + dur + 0.03);
+          oscOver.start(now + start);
+          oscOver.stop(now + start + dur + 0.03);
         });
         return;
       } catch {}

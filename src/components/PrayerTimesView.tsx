@@ -31,8 +31,9 @@ import {
 } from 'lucide-react';
 import { JUMMAH_HADITHS } from '../data/jummahData.ts';
 import { notificationService } from '../services/notificationService.ts';
-import { getAudioStreamUrl } from '../lib/api.ts';
+import { apiFetch, getAudioStreamUrl } from '../lib/api.ts';
 import { GLOBAL_ADHAN_LIST } from '../constants.ts';
+import { getPrayerTimes as computeLocalPrayerTimes } from '../services/prayerService.ts';
 import WaveformVisualizer from './WaveformVisualizer.tsx';
 import { calculateTahajjudTimings, getUpcomingWhiteDays, TahajjudTiming, WhiteDayInfo } from '../services/islamicScheduleService.ts';
 import { TahajjudAlarmService, TahajjudAlarmSettings } from '../services/tahajjudAlarmService.ts';
@@ -179,18 +180,52 @@ export default function PrayerTimesView() {
       localStorage.setItem('prayer-city', city);
       localStorage.setItem('prayer-country', country);
 
-      const endpoint = activeMode === 'auto'
-        ? `/api/proxy/aladhan/timings?latitude=${lat}&longitude=${lng}&method=2`
-        : `/api/proxy/aladhan/timingsByCity?city=${encodeURIComponent(city)}&country=${encodeURIComponent(country)}&method=2`;
+      const methodMap: Record<string, number> = {
+        MuslimWorldLeague: 3,
+        NorthAmerica: 2,
+        Egyptian: 5,
+        UmmAlQura: 4,
+        Karachi: 1,
+        Tehran: 7,
+        Kuwait: 9,
+        Qatar: 10,
+        Singapore: 11,
+        Turkey: 13,
+        Dubai: 16,
+        MoonsightingCommittee: 15,
+        Jafari: 0,
+      };
+      const savedMethod = localStorage.getItem('prayer-method') || 'MuslimWorldLeague';
+      const aladhanMethod = methodMap[savedMethod] ?? 3;
 
-      const res = await fetch(endpoint);
-      const data = await res.json();
-      
-      if (!data.data || !data.data.timings) {
-        throw new Error("Invalid response from prayer times service. Please check City and Country values.");
+      const endpoint = activeMode === 'auto'
+        ? `/api/proxy/aladhan/timings?latitude=${lat}&longitude=${lng}&method=${aladhanMethod}`
+        : `/api/proxy/aladhan/timingsByCity?city=${encodeURIComponent(city)}&country=${encodeURIComponent(country)}&method=${aladhanMethod}`;
+
+      let timings: Record<string, string> | null = null;
+      try {
+        const res = await apiFetch(endpoint);
+        const data = await res.json();
+        if (data?.data?.timings) {
+          timings = data.data.timings;
+        }
+      } catch (netErr) {
+        console.warn('AlAdhan proxy request failed, falling back to local calculation:', netErr);
       }
 
-      const timings = data.data.timings;
+      if (!timings) {
+        const localData = computeLocalPrayerTimes(lat, lng, savedMethod);
+        const fmt = (d: Date) => `${String(d.getHours()).padStart(2, '0')}:${String(d.getMinutes()).padStart(2, '0')}`;
+        timings = {
+          Fajr: fmt(localData.fajr),
+          Sunrise: fmt(localData.sunrise),
+          Dhuhr: fmt(localData.dhuhr),
+          Asr: fmt(localData.asr),
+          Maghrib: fmt(localData.maghrib),
+          Isha: fmt(localData.isha),
+        };
+      }
+
       const isFriday = new Date().getDay() === 5;
       
       const formatted: PrayerTime[] = [
@@ -214,8 +249,14 @@ export default function PrayerTimesView() {
       calculateNextPrayer(formatted);
       setLoading(false);
 
-      // Trigger global synchronization across open components
-      window.dispatchEvent(new CustomEvent('prayer_times_updated'));
+      // Persist & immediately schedule Adhan alarms + sync profile to server so displayed times and alarms are 100% identical
+      try {
+        localStorage.setItem('sanctuary_last_prayer_times', JSON.stringify(timings));
+        void notificationService.schedulePrayerNotifications(timings);
+      } catch {}
+
+      // Trigger global synchronization across open components with exact timings
+      window.dispatchEvent(new CustomEvent('prayer_times_updated', { detail: { timings } }));
     } catch (e: any) {
       console.error(e);
       setErrorStatus(e.message || "Failed to fetch prayer times. Check inputs or connection.");

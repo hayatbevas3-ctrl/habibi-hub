@@ -126,6 +126,7 @@ interface ProfileViewProps {
   darkMode: boolean;
   setDarkMode: (val: boolean) => void;
   onLogout: () => void;
+  onAccountDeleted?: () => void;
   language: string;
   setLanguage: (val: string) => void;
   isHabibiKing?: boolean;
@@ -138,7 +139,8 @@ export default function ProfileView({
   setTheme, 
   darkMode, 
   setDarkMode, 
-  onLogout, 
+  onLogout,
+  onAccountDeleted,
   language, 
   setLanguage, 
   isHabibiKing,
@@ -159,11 +161,11 @@ export default function ProfileView({
   const [androidAuthLoading, setAndroidAuthLoading] = useState(false);
   const [profileAuthFeedback, setProfileAuthFeedback] = useState<{ type: 'success' | 'error'; message: string } | null>(null);
 
-  const handleProfileGoogleSwitch = async () => {
+  const executeProfileGoogleSwitch = async () => {
+    setPendingConfirm(null);
     try {
       setAndroidAuthLoading(true);
       setProfileAuthFeedback(null);
-      await signOut(auth);
       await signInWithGoogle();
     } catch (err: any) {
       if (!err?.cancelled) {
@@ -174,6 +176,16 @@ export default function ProfileView({
     } finally {
       setAndroidAuthLoading(false);
     }
+  };
+
+  const handleProfileGoogleSwitch = () => {
+    setPendingConfirm({
+      title: 'Switch Google Account?',
+      message: 'You will pick another Google account to sign into Habibi Sanctuary. If you cancel the picker, you will remain signed in to your current account.',
+      confirmLabel: 'Switch Account',
+      variant: 'warning',
+      onConfirm: executeProfileGoogleSwitch,
+    });
   };
 
   const handleProfilePasswordReset = async () => {
@@ -506,6 +518,7 @@ export default function ProfileView({
     message: string;
     confirmLabel: string;
     variant: 'danger' | 'warning' | 'primary';
+    requireConfirmationText?: string;
     onConfirm: () => Promise<void> | void;
   } | null>(null);
 
@@ -629,9 +642,6 @@ export default function ProfileView({
     setPendingConfirm(null);
     setIsDeletingAccount(true);
     try {
-      const userRef = doc(db, 'users', currentUser.uid);
-      await deleteDoc(userRef);
-
       localStorage.removeItem('offline-mode');
       localStorage.removeItem('last-sync-time');
       localStorage.removeItem('prayer-reminders');
@@ -640,8 +650,12 @@ export default function ProfileView({
 
       await deleteUser(currentUser);
 
-      notificationService.notify('Identity Erased', 'Your records have been removed from the sanctuary.', 'system');
-      onLogout();
+      notificationService.notify('Account Deleted', 'Your account and records have been permanently removed from the sanctuary.', 'system');
+      if (onAccountDeleted) {
+        await onAccountDeleted();
+      } else {
+        window.location.reload();
+      }
     } catch (error: any) {
       if (error.code === 'auth/requires-recent-login') {
         notificationService.notify('Re-Authentication Needed', 'For security, please sign out and sign back in before deleting your account.', 'system');
@@ -656,10 +670,11 @@ export default function ProfileView({
   const handleDeleteAccount = () => {
     if (!currentUser) return;
     setPendingConfirm({
-      title: 'Delete Account Permanently',
-      message: 'This will permanently delete your records, Hasanat, bookmarks, and settings. This action is irreversible.',
-      confirmLabel: 'Erase Account',
+      title: 'Delete Account Permanently?',
+      message: 'This will permanently delete your account, profile, Hasanat, bookmarks, and settings. This action cannot be undone.',
+      confirmLabel: 'Delete Permanently',
       variant: 'danger',
+      requireConfirmationText: 'DELETE',
       onConfirm: executeDeleteAccount
     });
   };
@@ -814,7 +829,7 @@ export default function ProfileView({
                       {liveStatus.isPremium && !(currentUser?.email === 'muslimhabibi06@gmail.com' || currentUser?.email === 'ssalilukia9@gmail.com') && (
                         <span className="text-brand-primary">· Premium Elite</span>
                       )}
-                      {isHabibiKing && !liveStatus.subscriptionExpired && !(currentUser?.email === 'muslimhabibi06@gmail.com' || currentUser?.email === 'ssalilukia9@gmail.com') && (
+                      {isHabibiKing && (
                         <span className="text-yellow-400 flex items-center gap-1">
                           · <Crown size={11} /> Habibi King
                         </span>
@@ -1713,6 +1728,7 @@ export default function ProfileView({
         message={pendingConfirm?.message || ''}
         confirmLabel={pendingConfirm?.confirmLabel || 'Confirm'}
         variant={pendingConfirm?.variant || 'warning'}
+        requireConfirmationText={pendingConfirm?.requireConfirmationText}
         onConfirm={() => pendingConfirm?.onConfirm()}
         onCancel={() => setPendingConfirm(null)}
       />

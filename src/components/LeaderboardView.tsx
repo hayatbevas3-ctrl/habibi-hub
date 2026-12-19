@@ -122,8 +122,11 @@ export default function LeaderboardView({
       unsubFirestore = onSnapshot(q, (snapshot) => {
         const usersData: LeaderboardUser[] = [];
         snapshot.forEach((docSnap) => {
-          usersData.push({ ...docSnap.data() as LeaderboardUser, uid: docSnap.id });
+          const raw = docSnap.data() as any;
+          if (raw?.isBanned || raw?.status === 'banned') return;
+          usersData.push({ ...raw, uid: docSnap.id, hasanat: Number(raw?.hasanat || 0) });
         });
+        usersData.sort((a, b) => Number(b.hasanat || 0) - Number(a.hasanat || 0));
         setUsers(usersData);
         setIsLoading(false);
       }, (error) => {
@@ -143,7 +146,8 @@ export default function LeaderboardView({
     ? users.filter((u) => (u.displayName || '').toLowerCase().includes(normalizedQuery))
     : users;
 
-  const habibiKing = users[0];
+  // Strictly award Habibi King ONLY to the single #1 user with the highest Hasanat (> 0)
+  const habibiKing = users.length > 0 && Number(users[0].hasanat || 0) > 0 ? users[0] : null;
   const podium = users.slice(0, 3);
   const others = users.slice(3);
 
@@ -302,7 +306,7 @@ export default function LeaderboardView({
                             {user.displayName || 'Anonymous'}
                           </p>
                           <p className="text-xs text-slate-400">
-                            {rank === 1 ? 'Habibi King · ' : ''}{user.isPremium ? 'Premium Voyager' : 'Sanctuary Seeker'}
+                            {habibiKing && user.uid === habibiKing.uid ? 'Habibi King · ' : ''}{user.isPremium ? 'Premium Voyager' : 'Sanctuary Seeker'}
                           </p>
                         </div>
                       </div>

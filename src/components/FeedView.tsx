@@ -1184,7 +1184,6 @@ export default function FeedView({
       if (!expiredList.length) return;
       const caller = getActiveUser();
       const uid = caller?.uid;
-      const callerIsAdmin = AdminConfigService.isAdminUser(caller);
 
       for (const st of expiredList) {
         if (!st?.id) continue;
@@ -1192,7 +1191,7 @@ export default function FeedView({
           localStorage.removeItem(`sanctuary_story_comments_${st.id}`);
         } catch {}
         if (!uid) continue;
-        const canDeleteDoc = callerIsAdmin || (st.userId && st.userId === uid);
+        const canDeleteDoc = Boolean(st.userId && st.userId === uid);
         if (!canDeleteDoc || purgedStoryIdsRef.current.has(st.id)) continue;
         purgedStoryIdsRef.current.add(st.id);
 
@@ -1204,7 +1203,7 @@ export default function FeedView({
             await Promise.all(
               commentsSnap.docs.map((cDoc) => {
                 const cData = cDoc.data();
-                if (callerIsAdmin || cData?.userId === uid) {
+                if (cData?.userId === uid) {
                   return deleteDoc(doc(db, 'stories', st.id, 'comments', cDoc.id)).catch(() => {});
                 }
                 return Promise.resolve();
@@ -1365,15 +1364,26 @@ export default function FeedView({
     setUserStories(prev => [newStory, ...prev.filter(s => s.id !== newStory.id)]);
     setPublishSuccessMessage("✨ Spiritual Story published (+30 Hasanat!)");
     setTimeout(() => setPublishSuccessMessage(null), 3500);
+
+    const activeUser = getActiveUser();
+    if (activeUser?.uid && newStory.id) {
+      void notificationService.notifyFollowersOfNewStory({
+        authorId: activeUser.uid,
+        authorName: newStory.userName || activeUser.displayName || 'Sanctuary Member',
+        storyId: newStory.id,
+        caption: newStory.caption,
+      });
+    }
   };
 
   const handleDeleteStory = async (storyId: string) => {
     const activeUser = getActiveUser();
     const targetStory = userStories.find(s => s.id === storyId);
-    const callerIsAdmin = AdminConfigService.isAdminUser(activeUser);
-    if (!callerIsAdmin && (!targetStory || targetStory.userId !== activeUser?.uid)) {
+    const storyOwnerUid = targetStory?.userId;
+    if (!activeUser?.uid || !storyOwnerUid || storyOwnerUid !== activeUser.uid) {
       return;
     }
+    const previousStories = userStories;
     setUserStories(prev => prev.filter(s => s.id !== storyId));
     setPublishSuccessMessage("🗑️ Spiritual story removed.");
     setTimeout(() => setPublishSuccessMessage(null), 3000);
@@ -1381,6 +1391,7 @@ export default function FeedView({
     try {
       await deleteDoc(doc(db, 'stories', storyId));
     } catch (e) {
+      setUserStories(previousStories);
       handleFirestoreError(e, OperationType.DELETE, `stories/${storyId}`);
     }
   };
@@ -1395,6 +1406,15 @@ export default function FeedView({
         likes: increment(alreadyLiked ? -1 : 1),
         likedBy: alreadyLiked ? arrayRemove(activeUser.uid) : arrayUnion(activeUser.uid)
       });
+      if (!alreadyLiked && target?.userId && target.userId !== activeUser.uid) {
+        void notificationService.dispatchStoryLikeNotification({
+          recipientId: target.userId,
+          likerId: activeUser.uid,
+          likerName: activeUser.displayName || 'Sanctuary Member',
+          storyId,
+          storyCaption: target.caption,
+        });
+      }
     } catch (e) {
       handleFirestoreError(e, OperationType.UPDATE, `stories/${storyId}`);
     }
@@ -1733,8 +1753,8 @@ export default function FeedView({
   const handleDeletePost = (postId: string) => {
     const activeUser = getActiveUser();
     const targetPost = posts.find(p => p.id === postId);
-    const callerIsAdmin = AdminConfigService.isAdminUser(activeUser);
-    if (!callerIsAdmin && (!targetPost || targetPost.userId !== activeUser?.uid)) {
+    const postOwnerUid = targetPost?.userId || (targetPost as any)?.authorId;
+    if (!activeUser?.uid || !postOwnerUid || postOwnerUid !== activeUser.uid) {
       return;
     }
     setConfirmAction({
@@ -1747,7 +1767,6 @@ export default function FeedView({
 
   const handleDeleteComment = (postId: string, commentId: string, parentCommentId?: string) => {
     const activeUser = getActiveUser();
-    const callerIsAdmin = AdminConfigService.isAdminUser(activeUser);
     const post = posts.find(p => p.id === postId);
     let targetOwnerId: string | undefined;
     if (post?.comments) {
@@ -1759,7 +1778,7 @@ export default function FeedView({
         targetOwnerId = post.comments.find(c => c.id === commentId)?.userId;
       }
     }
-    if (!callerIsAdmin && targetOwnerId !== activeUser?.uid) {
+    if (!activeUser?.uid || !targetOwnerId || targetOwnerId !== activeUser.uid) {
       return;
     }
     setConfirmAction({
@@ -1777,28 +1796,29 @@ export default function FeedView({
 
     if (confirmAction.type === 'delete') {
       const activeUser = getActiveUser();
-      const callerIsAdmin = AdminConfigService.isAdminUser(activeUser);
       const targetPost = posts.find(p => p.id === confirmAction.id);
-      if (!callerIsAdmin && (!targetPost || targetPost.userId !== activeUser?.uid)) {
+      const postOwnerUid = targetPost?.userId || (targetPost as any)?.authorId;
+      if (!activeUser?.uid || !postOwnerUid || postOwnerUid !== activeUser.uid) {
         setConfirmAction(null);
         return;
       }
+      const previousPosts = posts;
       setPosts(posts.filter(p => p.id !== confirmAction.id));
       setConfirmAction(null);
 
       try {
         await deleteDoc(doc(db, 'posts', confirmAction.id));
       } catch (e) {
+        setPosts(previousPosts);
         handleFirestoreError(e, OperationType.DELETE, `posts/${confirmAction.id}`);
       }
     } else if (confirmAction.type === 'delete_comment') {
       const { id: postId, commentId, parentCommentId } = confirmAction;
       const activeUser = getActiveUser();
-      const callerIsAdmin = AdminConfigService.isAdminUser(activeUser);
       const post = posts.find(p => p.id === postId);
       const previousComments = post?.comments || [];
       if (post) {
-        const isAllowedToRemove = (itemOwnerId?: string) => callerIsAdmin || (!!activeUser?.uid && itemOwnerId === activeUser.uid);
+        const isAllowedToRemove = (itemOwnerId?: string) => Boolean(activeUser?.uid && itemOwnerId && itemOwnerId === activeUser.uid);
         let updatedComments = [...previousComments];
         if (parentCommentId) {
           updatedComments = updatedComments.map(c => {
@@ -1820,7 +1840,7 @@ export default function FeedView({
       if (commentId && post && auth.currentUser) {
         try {
           const postRef = doc(db, 'posts', postId);
-          const isAllowedToRemove = (itemOwnerId?: string) => callerIsAdmin || (!!activeUser?.uid && itemOwnerId === activeUser.uid);
+          const isAllowedToRemove = (itemOwnerId?: string) => Boolean(activeUser?.uid && itemOwnerId && itemOwnerId === activeUser.uid);
           const committedList = await runTransaction(db, async (tx) => {
             const snap = await tx.get(postRef);
             if (!snap.exists()) throw new Error('Post not found.');
@@ -4583,7 +4603,7 @@ export default function FeedView({
                                     </div>
 
                                     <div className="py-1">
-                                      {(post.userId === currentUser?.uid || isAdmin) && (
+                                      {Boolean(currentUser?.uid && (post.userId === currentUser.uid || (post as any).authorId === currentUser.uid)) && (
                                         <button
                                           onClick={() => {
                                             setOpenPostMenuId(null);
@@ -4964,8 +4984,8 @@ export default function FeedView({
                                                   </button>
                                                 )}
 
-                                                {/* Delete Button (Comment Author or Admin Only) */}
-                                                {(comment.userId === currentUser?.uid || isAdmin) && (
+                                                {/* Delete Button (Comment Author Only) */}
+                                                {Boolean(currentUser?.uid && comment.userId === currentUser.uid) && (
                                                   <button
                                                     onClick={() => handleDeleteComment(post.id, comment.id)}
                                                     className="opacity-0 group-hover/comment:opacity-100 p-1 text-slate-500 hover:text-rose-400 transition-all cursor-pointer"
@@ -5119,7 +5139,7 @@ export default function FeedView({
                                                         >
                                                           {copiedCommentId === reply.id ? <Check size={10} className="text-noor-emerald" /> : <Copy size={10} />}
                                                         </button>
-                                                        {(reply.userId === currentUser?.uid || isAdmin) && (
+                                                        {Boolean(currentUser?.uid && reply.userId === currentUser.uid) && (
                                                           <button
                                                             onClick={() => handleDeleteComment(post.id, reply.id, comment.id)}
                                                             className="opacity-0 group-hover/reply:opacity-100 p-0.5 text-slate-500 hover:text-rose-400 transition-all cursor-pointer"

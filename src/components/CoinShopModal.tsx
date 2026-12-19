@@ -27,14 +27,6 @@ import {
 import { auth } from '../lib/sanctuaryAuth.ts';
 import { db, doc, updateDoc, increment } from '../lib/sanctuaryStore.ts';
 import {
-  PLAY_COIN_SKUS,
-  PlayProductInfo,
-  fetchPlayProducts,
-  shouldUseGooglePlayBilling,
-  purchasePlayCoins,
-  claimPlayCoinCredit,
-} from '../services/googlePlayBillingService';
-import {
   getUserScopedItem,
   resolveStorageUid,
   setUserScopedItem,
@@ -121,19 +113,6 @@ export default function CoinShopModal({
   const [errorToast, setErrorToast] = useState<string | null>(null);
   const [customHasanatInput, setCustomHasanatInput] = useState<string>('');
   const [customCoinsInput, setCustomCoinsInput] = useState<string>('');
-  const usePlayBilling = shouldUseGooglePlayBilling();
-  const [playPrices, setPlayPrices] = useState<Record<string, PlayProductInfo>>({});
-
-  useEffect(() => {
-    if (!isOpen || !usePlayBilling) return;
-    let active = true;
-    void fetchPlayProducts().then((map) => {
-      if (active) setPlayPrices(map);
-    });
-    return () => {
-      active = false;
-    };
-  }, [isOpen, usePlayBilling]);
 
   useEffect(() => {
     setCoinsBalance(getStoredCoins(currentUser || auth.currentUser));
@@ -382,30 +361,6 @@ export default function CoinShopModal({
   const handleBuyMoneyPackage = async (pkg: typeof moneyPackages[0]) => {
     setProcessingId(pkg.id);
     try {
-      if (usePlayBilling) {
-        const outcome = await purchasePlayCoins(pkg.id, currentUser);
-        if (!outcome.success) {
-          if (!outcome.cancelled) {
-            setErrorToast(outcome.message || 'Google Play purchase could not be verified.');
-            setTimeout(() => setErrorToast(null), 4500);
-          }
-          return;
-        }
-        const granted = Number(outcome.coinsGranted) || 0;
-        if (granted > 0 && !outcome.alreadyProcessed) {
-          if (claimPlayCoinCredit(outcome.creditKey, currentUser || auth.currentUser)) {
-            const nextCoins = addStoredCoins(granted, currentUser || auth.currentUser);
-            setCoinsBalance(nextCoins);
-          } else {
-            setCoinsBalance(getStoredCoins(currentUser || auth.currentUser));
-          }
-          if (onCoinsPurchased) onCoinsPurchased(granted);
-        }
-        setSuccessToast(outcome.message || `+${granted.toLocaleString()} Noor Coins verified via Google Play!`);
-        setTimeout(() => setSuccessToast(null), 4000);
-        return;
-      }
-
       await new Promise(res => setTimeout(res, 600));
       const totalCoins = pkg.coins + pkg.bonus;
       const nextCoins = addStoredCoins(totalCoins, currentUser || auth.currentUser);
@@ -879,8 +834,7 @@ export default function CoinShopModal({
 
                       <div className="pt-2 border-t border-white/5 flex items-center justify-between">
                         <span className="text-sm font-black text-white font-mono">
-                          {(usePlayBilling && playPrices[PLAY_COIN_SKUS[pkg.id]]?.formattedPrice) ||
-                            `$${pkg.usdPrice.toFixed(2)} USD`}
+                          {`$${pkg.usdPrice.toFixed(2)} USD`}
                         </span>
 
                         <motion.button

@@ -424,6 +424,30 @@ export default function JuzDetail({
             </div>
           </div>
         </div>
+
+        <button
+          type="button"
+          onClick={() => {
+            if (audioState.isPlaying) {
+              QuranAudioService.pause();
+            } else if (audioState.currentTrack) {
+              QuranAudioService.resume();
+            } else if (ayahs[0]) {
+              void playAyah(ayahs[0]);
+            }
+          }}
+          className="min-h-[40px] px-4 py-2 rounded-full bg-brand-primary text-brand-depth font-bold text-xs flex items-center gap-2 shadow-md shadow-brand-primary/25 hover:opacity-95 active:scale-95 transition-all cursor-pointer shrink-0"
+          title={audioState.isPlaying ? 'Pause Juz Recitation' : 'Play Juz Recitation'}
+        >
+          {audioState.isLoading ? (
+            <Loader2 size={14} className="animate-spin" />
+          ) : audioState.isPlaying ? (
+            <Pause size={14} fill="currentColor" />
+          ) : (
+            <Play size={14} fill="currentColor" className="ml-0.5" />
+          )}
+          <span>{audioState.isPlaying ? 'Pause' : 'Listen'}</span>
+        </button>
       </div>
 
       <AnimatePresence>

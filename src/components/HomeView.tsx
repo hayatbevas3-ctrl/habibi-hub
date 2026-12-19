@@ -55,7 +55,8 @@ import { shareService } from '../services/shareService.ts';
 import { getPrayerTimes, formatTime, PrayerTimeData } from '../services/prayerService.ts';
 import { VoiceService } from '../services/voiceService.ts';
 import { notificationService } from '../services/notificationService.ts';
-const RamadanHub = React.lazy(() => import('./RamadanHub.tsx'));
+import { lazyWithRetry } from '../lib/lazyWithRetry.ts';
+const RamadanHub = lazyWithRetry(() => import('./RamadanHub.tsx'));
 import RamadanGoldenParticles from './RamadanGoldenParticles.tsx';
 import RamadanCountdownWidget from './RamadanCountdownWidget.tsx';
 import WhiteDaysWidget from './WhiteDaysWidget.tsx';
@@ -1746,8 +1747,8 @@ export default function HomeView({
       <section className="py-4 border-b border-white/10 space-y-3">
         <div className="flex items-center justify-between flex-wrap gap-3">
           <div>
-            <p className="text-[10px] font-bold text-emerald-400 uppercase tracking-[0.22em]">
-              Global Ummah Stream
+            <p className="text-[10px] font-bold text-amber-400 uppercase tracking-[0.22em]">
+              Premium • Global Ummah Stream
             </p>
             <h3 className="text-base sm:text-lg font-bold text-white tracking-tight">
               NoorTalk Community

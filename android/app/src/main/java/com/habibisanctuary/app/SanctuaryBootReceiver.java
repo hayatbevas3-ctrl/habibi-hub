@@ -26,14 +26,18 @@ public class SanctuaryBootReceiver extends BroadcastReceiver {
             isExactAlarmStateChanged
         ) {
             try {
+                SanctuaryAlarmReceiver.ensureAllChannels(context);
                 SanctuaryAlarmReceiver.rescheduleSavedAlarms(context);
             } catch (IllegalStateException ignored) {
                 // Device is still in direct-boot locked state; BOOT_COMPLETED will reschedule right after unlock.
             } catch (Exception ignored) {}
             try {
-                SanctuaryPushSyncReceiver.scheduleNext(context, 15_000L);
+                SanctuaryPushSyncReceiver.scheduleNext(context, 8_000L);
             } catch (IllegalStateException ignored) {
                 // Wait until device is unlocked on direct boot.
+            } catch (Exception ignored) {}
+            try {
+                SanctuaryLivePushService.startIfConfigured(context);
             } catch (Exception ignored) {}
         }
     }

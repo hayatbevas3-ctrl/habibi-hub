@@ -9,8 +9,8 @@ import { NativeAudioBridge } from '../services/nativeAudioService';
  */
 
 export interface PaymentLinkConfig {
-  id: 'vip' | 'standard' | 'weekly';
-  tier: 'vip_yearly' | 'standard_monthly' | 'standard_weekly';
+  id: 'vip' | 'standard';
+  tier: 'vip_yearly' | 'standard_monthly';
   title: string;
   shortTitle: string;
   price: string;
@@ -28,7 +28,6 @@ export interface PaymentLinkConfig {
 export const PAYMENT_LINKS: {
   vip: PaymentLinkConfig;
   standard: PaymentLinkConfig;
-  weekly: PaymentLinkConfig;
 } = {
   // Upper Link - $21.00 USD (365 Days)
   vip: {
@@ -64,23 +63,6 @@ export const PAYMENT_LINKS: {
     badge: '30 DAYS PASS',
     description: 'Essential spiritual devotion suite • Ad-free & Audio Library • 30 Days Access',
   },
-  // Global Google Play Weekly Pass - $1.00 USD equiv. (7 Days)
-  weekly: {
-    id: 'weekly',
-    tier: 'standard_weekly',
-    title: 'Weekly Sanctuary Pass (7 Days)',
-    shortTitle: 'Weekly Pass',
-    price: '$1.00',
-    amount: 1.0,
-    currency: 'USD',
-    period: '/ 7 Days',
-    daysGranted: 7,
-    url: '',
-    linkCode: '',
-    hasanatBonus: 5,
-    badge: '7 DAYS PASS',
-    description: 'Flexible 7-day full Standard access worldwide via Google Play • +5 Hasanat',
-  },
 };
 
 export function resolvePlanConfig(input: {
@@ -90,14 +72,11 @@ export function resolvePlanConfig(input: {
   linkId?: string | null;
   defaultPlan?: 'vip' | 'standard';
 }): PaymentLinkConfig {
-  // 1. Explicit USD amount always takes top priority ($1 = 7 days, $3 = 30 days, $21 = 365 days)
+  // 1. Explicit USD amount always takes top priority ($3 = 30 days, $21 = 365 days)
   if (input.amount !== undefined && input.amount !== null && String(input.amount).trim() !== '') {
     const cleaned = String(input.amount).replace(/[^0-9.]/g, '');
     const parsed = Number(cleaned);
     if (Number.isFinite(parsed) && parsed > 0) {
-      if (parsed === 1 || parsed === 100 || parsed <= 1.5) {
-        return PAYMENT_LINKS.weekly;
-      }
       if (parsed === 3 || parsed === 300 || (parsed < 15 && parsed !== 21)) {
         return PAYMENT_LINKS.standard;
       }
@@ -129,17 +108,6 @@ export function resolvePlanConfig(input: {
       c.includes('vip')
     ) {
       return PAYMENT_LINKS.vip;
-    }
-    if (
-      c === 'weekly' ||
-      c === 'standard_weekly' ||
-      c === 'habibi_weekly_pass' ||
-      c === '7' ||
-      c === '1' ||
-      c === '1.00' ||
-      c.includes('weekly')
-    ) {
-      return PAYMENT_LINKS.weekly;
     }
     if (
       c === 'standard' ||
@@ -194,7 +162,7 @@ export function isVipPlanTier(tier?: string | null, paidAmount?: number | string
 export const PENDING_CHECKOUT_KEY = 'sanctuary_pending_checkout';
 
 export interface PendingCheckoutMetadata {
-  planId: 'vip' | 'standard' | 'weekly';
+  planId: 'vip' | 'standard';
   amount: number;
   price: string;
   title: string;
@@ -235,6 +203,8 @@ export async function checkServerCheckoutStatus(
   userHint?: { uid?: string; email?: string }
 ): Promise<{
   found?: boolean;
+  paid?: boolean;
+  activated?: boolean;
   uid?: string;
   status: 'pending' | 'paid' | 'cancelled' | 'failed';
   planId?: 'vip' | 'standard';
@@ -245,6 +215,10 @@ export async function checkServerCheckoutStatus(
   expiresAt?: string;
   activatedAt?: string;
   transactionId?: string;
+  submittedTransactionId?: string;
+  verifiedBy?: string;
+  rejectionReason?: string;
+  message?: string;
 } | null> {
   if (!checkoutToken && !userHint?.uid && !userHint?.email) return null;
   const baseUrl = getPublicBackendOrigin();
@@ -269,6 +243,8 @@ export async function verifyCheckoutWithReference(
   transactionRef: string
 ): Promise<{
   success: boolean;
+  paid?: boolean;
+  activated?: boolean;
   uid?: string;
   status?: 'pending' | 'paid' | 'cancelled' | 'failed';
   planId?: 'vip' | 'standard';
@@ -279,6 +255,9 @@ export async function verifyCheckoutWithReference(
   expiresAt?: string;
   activatedAt?: string;
   transactionId?: string;
+  submittedTransactionId?: string;
+  receiptSubmitted?: boolean;
+  rejectionReason?: string;
   message?: string;
 } | null> {
   if (!checkoutToken && !transactionRef) return null;
@@ -299,45 +278,32 @@ export async function verifyCheckoutWithReference(
   }
 }
 
+export async function cancelPendingCheckoutSession(
+  checkoutToken: string
+): Promise<{ success: boolean; status?: string; message?: string } | null> {
+  if (!checkoutToken) return null;
+  const baseUrl = getPublicBackendOrigin();
+  try {
+    const resp = await fetch(`${baseUrl}/api/payments/confirm-checkout`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        checkoutToken,
+        action: 'cancel',
+      }),
+    });
+    if (!resp.ok) return null;
+    return await resp.json();
+  } catch {
+    return null;
+  }
+}
+
 /**
  * Initiates verified server-tracked checkout with PayTrust and launches either the
  * external Android browser/Custom Tab (in APK, returning via sanctuary:// deep link)
  * or direct web redirect, guaranteeing accurate verification on return.
  */
-export async function startGooglePlayCheckout(
-  plan:
-    | 'weekly'
-    | 'monthly'
-    | 'vip_monthly'
-    | 'annual'
-    | 'vip'
-    | 'standard'
-    | 'standard_monthly'
-    | 'standard_annual'
-    | 'vip_yearly'
-    | string,
-  userHint?: { uid?: string; email?: string; displayName?: string } | null
-): Promise<void> {
-  const config = getPaymentLinkByPlan(plan);
-  const billing = await import('../services/googlePlayBillingService');
-  if (billing.isGooglePlayBillingAvailable()) {
-    await billing.purchasePlayPlan(config.id, userHint);
-  } else if (typeof window !== 'undefined') {
-    window.dispatchEvent(
-      new CustomEvent('sanctuary_play_billing_status', {
-        detail: {
-          success: false,
-          unavailable: true,
-          message:
-            config.id === 'weekly'
-              ? 'Google Play Billing is unavailable on this device. Please install or update the app from Google Play with Google Play Services enabled.'
-              : 'Google Play Billing is unavailable on this device. You can install the app from Google Play or pay directly with PayTrust instead.',
-        },
-      })
-    );
-  }
-}
-
 export async function redirectToPayTrust(
   plan:
     | 'monthly'
@@ -352,25 +318,6 @@ export async function redirectToPayTrust(
   userHint?: { uid?: string; email?: string; displayName?: string } | null
 ): Promise<void> {
   const config = getPaymentLinkByPlan(plan);
-  if (config.id === 'weekly' || !config.url) {
-    if (NativeAudioBridge.isAndroidNative()) {
-      await startGooglePlayCheckout('weekly', userHint);
-      return;
-    }
-    if (typeof window !== 'undefined') {
-      window.dispatchEvent(
-        new CustomEvent('sanctuary_play_billing_status', {
-          detail: {
-            success: false,
-            unavailable: true,
-            message:
-              'The Weekly Pass ($1.00 / 7 days) is billed via Google Play inside the Android app worldwide. For PayTrust, please choose the 30-day Standard ($3.00) or 365-day VIP ($21.00) pass.',
-          },
-        })
-      );
-    }
-    return;
-  }
   const checkoutToken = `chk_${Date.now()}_${Math.random().toString(36).slice(2, 10)}`;
   const isNativeApk = NativeAudioBridge.isCapacitorEnvironment();
   const platform: 'apk' | 'web' = isNativeApk ? 'apk' : 'web';
@@ -435,44 +382,61 @@ export async function redirectToPayTrust(
     console.warn('Checkout session pre-registration warning:', e);
   }
 
-  const successCallbackSearch = new URLSearchParams({
+  const returnCallbackSearch = new URLSearchParams({
     checkout_token: checkoutToken,
     plan: config.id,
     tier: config.tier,
     amount: String(config.amount),
     platform,
-    event: 'success',
+    callback_stage: 'return',
   });
-  if (uid) successCallbackSearch.set('uid', uid);
-  if (email) successCallbackSearch.set('email', email);
-  if (webReturnOrigin) successCallbackSearch.set('return_origin', webReturnOrigin);
-  const successCallbackParams = successCallbackSearch.toString();
+  if (uid) returnCallbackSearch.set('uid', uid);
+  if (email) returnCallbackSearch.set('email', email);
+  if (webReturnOrigin) returnCallbackSearch.set('return_origin', webReturnOrigin);
+  const returnCallbackParams = returnCallbackSearch.toString();
 
   const cancelCallbackSearch = new URLSearchParams({
     checkout_token: checkoutToken,
     plan: config.id,
     amount: String(config.amount),
     platform,
-    event: 'cancelled',
+    callback_stage: 'cancel',
+    status: 'cancelled',
   });
   if (uid) cancelCallbackSearch.set('uid', uid);
   if (email) cancelCallbackSearch.set('email', email);
   if (webReturnOrigin) cancelCallbackSearch.set('return_origin', webReturnOrigin);
   const cancelCallbackParams = cancelCallbackSearch.toString();
 
-  const successCallbackUrl = `${backendOrigin}/api/payments/paytrust-callback?${successCallbackParams}`;
+  const failureCallbackSearch = new URLSearchParams({
+    checkout_token: checkoutToken,
+    plan: config.id,
+    amount: String(config.amount),
+    platform,
+    callback_stage: 'failed',
+    status: 'failed',
+  });
+  if (uid) failureCallbackSearch.set('uid', uid);
+  if (email) failureCallbackSearch.set('email', email);
+  if (webReturnOrigin) failureCallbackSearch.set('return_origin', webReturnOrigin);
+  const failureCallbackParams = failureCallbackSearch.toString();
+
+  const returnCallbackUrl = `${backendOrigin}/api/payments/paytrust-callback?${returnCallbackParams}`;
   const cancelCallbackUrl = `${backendOrigin}/api/payments/paytrust-callback?${cancelCallbackParams}`;
+  const failureCallbackUrl = `${backendOrigin}/api/payments/paytrust-callback?${failureCallbackParams}`;
 
   const destination = new URL(config.url);
   if (destination.protocol !== 'https:' || destination.hostname !== 'paytrust.wrst.app') {
     throw new Error('Invalid payment destination');
   }
 
-  destination.searchParams.set('redirect_url', successCallbackUrl);
-  destination.searchParams.set('return_url', successCallbackUrl);
-  destination.searchParams.set('success_url', successCallbackUrl);
-  destination.searchParams.set('callback_url', successCallbackUrl);
+  destination.searchParams.set('redirect_url', returnCallbackUrl);
+  destination.searchParams.set('return_url', returnCallbackUrl);
+  destination.searchParams.set('success_url', returnCallbackUrl);
+  destination.searchParams.set('callback_url', returnCallbackUrl);
   destination.searchParams.set('cancel_url', cancelCallbackUrl);
+  destination.searchParams.set('failure_url', failureCallbackUrl);
+  destination.searchParams.set('fail_url', failureCallbackUrl);
   destination.searchParams.set('checkout_token', checkoutToken);
   destination.searchParams.set('reference', checkoutToken);
   destination.searchParams.set('client_reference_id', checkoutToken);

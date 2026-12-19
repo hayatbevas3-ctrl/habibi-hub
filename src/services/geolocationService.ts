@@ -218,14 +218,26 @@ export async function resolveCurrentLocation(options?: {
       }
     }
 
-    if (enableHighAccuracy) {
-      const highAcc = await requestBrowserGeolocation(true, Math.min(timeoutMs, 4500), 120000);
-      if (highAcc) return highAcc;
+    let allowBrowserGpsPrompt = promptPermissionIfNeeded;
+    if (!allowBrowserGpsPrompt && typeof navigator !== 'undefined' && navigator.permissions?.query) {
+      try {
+        const perm = await navigator.permissions.query({ name: 'geolocation' as PermissionName });
+        allowBrowserGpsPrompt = perm.state === 'granted';
+      } catch {
+        allowBrowserGpsPrompt = false;
+      }
     }
 
-    // Fast coarse / cell / Wi-Fi retry if high accuracy GPS timed out indoors
-    const coarse = await requestBrowserGeolocation(false, 2500, 300000);
-    if (coarse) return coarse;
+    if (allowBrowserGpsPrompt) {
+      if (enableHighAccuracy) {
+        const highAcc = await requestBrowserGeolocation(true, Math.min(timeoutMs, 4500), 120000);
+        if (highAcc) return highAcc;
+      }
+
+      // Fast coarse / cell / Wi-Fi retry if high accuracy GPS timed out indoors
+      const coarse = await requestBrowserGeolocation(false, 2500, 300000);
+      if (coarse) return coarse;
+    }
   } catch {}
 
   if (allowIpFallback) {

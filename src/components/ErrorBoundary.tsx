@@ -1,5 +1,6 @@
 import React, { Component, ErrorInfo, ReactNode } from 'react';
 import { AlertTriangle, RefreshCw, Home } from 'lucide-react';
+import { attemptChunkRecoveryReload, isChunkLoadError } from '../lib/lazyWithRetry.ts';
 
 interface Props {
   children?: ReactNode;
@@ -8,24 +9,48 @@ interface Props {
 interface State {
   hasError: boolean;
   error: Error | null;
+  recoveringChunk: boolean;
 }
 
 class ErrorBoundary extends Component<Props, State> {
   public state: State = {
     hasError: false,
-    error: null
+    error: null,
+    recoveringChunk: false
   };
 
   public static getDerivedStateFromError(error: Error): State {
-    return { hasError: true, error };
+    return {
+      hasError: true,
+      error,
+      recoveringChunk: isChunkLoadError(error)
+    };
   }
 
   public componentDidCatch(error: Error, errorInfo: ErrorInfo) {
     console.error('Uncaught error:', error, errorInfo);
+    if (isChunkLoadError(error)) {
+      const reloading = attemptChunkRecoveryReload();
+      if (!reloading) {
+        this.setState({ recoveringChunk: false });
+      }
+    }
   }
 
   public render() {
     if (this.state.hasError) {
+      if (this.state.recoveringChunk) {
+        return (
+          <div className="min-h-screen bg-[#0A0B10] flex items-center justify-center p-6 text-slate-200 font-sans">
+            <div className="max-w-sm w-full text-center space-y-4">
+              <RefreshCw size={28} className="mx-auto text-brand-primary animate-spin" />
+              <p className="text-sm font-bold text-white uppercase tracking-wider">Refreshing Sanctuary...</p>
+              <p className="text-xs text-slate-400">Loading the latest module update.</p>
+            </div>
+          </div>
+        );
+      }
+
       let displayMessage = this.state.error?.message || 'Unknown mystical anomaly';
       let errorDetail = null;
 

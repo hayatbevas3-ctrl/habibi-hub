@@ -80,7 +80,8 @@ import {
   Menu,
   PanelLeftClose,
   PanelLeftOpen,
-  Ban
+  Ban,
+  CreditCard
 } from 'lucide-react';
 import {
   db,
@@ -122,6 +123,7 @@ import AdminFirdausCharityPanel from './AdminFirdausCharityPanel.tsx';
 import ConfirmDialog, { ConfirmDialogVariant } from './ConfirmDialog.tsx';
 import AdminBanModal from './admin/AdminBanModal.tsx';
 import AdminModerationPanel from './admin/AdminModerationPanel.tsx';
+import AdminPaytrustPanel from './admin/AdminPaytrustPanel.tsx';
 import { SanctuaryUser, AdminTabId, BanActionPayload } from './admin/adminTypes.ts';
 
 export type { SanctuaryUser };
@@ -147,6 +149,7 @@ export default function AdminView({ currentUser, addHasanat }: AdminViewProps) {
   const [searchTerm, setSearchTerm] = useState<string>('');
   const [roleFilter, setRoleFilter] = useState<'all' | 'admin' | 'user' | 'banned' | 'fire' | 'premium' | 'king'>('all');
   const [activeTab, setActiveTab] = useState<AdminTabId>('users');
+  const [pendingPaytrustCount, setPendingPaytrustCount] = useState<number>(0);
   const [sidebarOpen, setSidebarOpen] = useState<boolean>(true);
   const [mobileSidebarOpen, setMobileSidebarOpen] = useState<boolean>(false);
   const [userViewMode, setUserViewMode] = useState<'table' | 'grid'>('table');
@@ -2040,69 +2043,147 @@ export default function AdminView({ currentUser, addHasanat }: AdminViewProps) {
     });
   };
 
-  // REAL-TIME ACTION: Toggle Habibi King Crown & 1-Month (30-Day) Free Premium Reward
-  const handleToggleHabibiKing = async (user: SanctuaryUser) => {
-    const nextKingState = !user.isHabibiKing;
-    const thirtyDaysIso = new Date(Date.now() + 30 * 24 * 60 * 60 * 1000).toISOString();
-    const isCurrentlyKingPass = String(user.subscriptionTier || '').toLowerCase().includes('habibi_king');
+  // Single highest-Hasanat active user — ONLY this user is eligible to hold Habibi King
+  const highestHasanatUser = useMemo(() => {
+    const eligible = users.filter(
+      (u) => Number(u.hasanat || 0) > 0 && u.status !== 'banned' && !u.isBanned
+    );
+    if (eligible.length === 0) return null;
+    return eligible.reduce((best, curr) =>
+      Number(curr.hasanat || 0) > Number(best.hasanat || 0) ? curr : best
+    );
+  }, [users]);
+  const highestHasanatUserId = highestHasanatUser?.uid || null;
 
-    const firestorePatch: Record<string, any> = nextKingState
-      ? {
-          isHabibiKing: true,
-          isPremium: true,
-          subscriptionTier: 'habibi_king_monthly',
-          subscriptionExpired: false,
-          premiumActivatedAt: serverTimestamp(),
-          premiumExpiresAt: thirtyDaysIso,
-          updatedAt: serverTimestamp(),
-        }
-      : {
+  // Automatically clear stale manual isHabibiKing flags in Firestore for anyone who is NOT the #1 highest Hasanat user
+  const kingReconciledRef = useRef<string>('');
+  useEffect(() => {
+    if (!highestHasanatUserId) return;
+    const staleHolders = users.filter(
+      (u) => u.isHabibiKing && u.uid !== highestHasanatUserId
+    );
+    const sig = `${highestHasanatUserId}:${staleHolders.map((u) => u.uid).sort().join(',')}`;
+    if (staleHolders.length === 0 || kingReconciledRef.current === sig) return;
+    kingReconciledRef.current = sig;
+
+    staleHolders.forEach((staleUser) => {
+      const wasKingPass = String(staleUser.subscriptionTier || '').toLowerCase().includes('habibi_king');
+      const revokePatch: Record<string, any> = {
+        isHabibiKing: false,
+        ...(wasKingPass
+          ? { isPremium: false, subscriptionTier: 'free', subscriptionExpired: true }
+          : {}),
+        updatedAt: serverTimestamp(),
+      };
+      updateDoc(doc(db, 'users', staleUser.uid), revokePatch).catch(() => {});
+    });
+
+    setUsers((prev) =>
+      prev.map((u) => {
+        if (u.uid === highestHasanatUserId) return { ...u, isHabibiKing: true };
+        if (!u.isHabibiKing) return u;
+        const wasKingPass = String(u.subscriptionTier || '').toLowerCase().includes('habibi_king');
+        return {
+          ...u,
           isHabibiKing: false,
-          ...(isCurrentlyKingPass
-            ? {
-                isPremium: false,
-                subscriptionTier: 'free',
-                subscriptionExpired: true,
-              }
+          ...(wasKingPass ? { isPremium: false, subscriptionTier: 'free' } : {}),
+        };
+      })
+    );
+  }, [users, highestHasanatUserId]);
+
+  // REAL-TIME ACTION: Habibi King is strictly reserved ONLY for the single user with the highest Hasanat
+  const handleToggleHabibiKing = async (user: SanctuaryUser) => {
+    if (!highestHasanatUser || user.uid !== highestHasanatUser.uid) {
+      // If this non-#1 user had a stale flag, revoke it immediately
+      if (user.isHabibiKing) {
+        const wasKingPass = String(user.subscriptionTier || '').toLowerCase().includes('habibi_king');
+        const revokePatch: Record<string, any> = {
+          isHabibiKing: false,
+          ...(wasKingPass
+            ? { isPremium: false, subscriptionTier: 'free', subscriptionExpired: true }
             : {}),
           updatedAt: serverTimestamp(),
         };
+        try {
+          await updateDoc(doc(db, 'users', user.uid), revokePatch);
+        } catch {}
+        setUsers((prev) =>
+          prev.map((u) =>
+            u.uid === user.uid
+              ? { ...u, isHabibiKing: false, ...(wasKingPass ? { isPremium: false, subscriptionTier: 'free' } : {}) }
+              : u
+          )
+        );
+      }
+      showActionFeedback(
+        highestHasanatUser
+          ? `Habibi King is strictly reserved for the #1 highest Hasanat user: ${highestHasanatUser.displayName} (${Number(highestHasanatUser.hasanat || 0).toLocaleString()} Hasanat).`
+          : 'Habibi King can only be awarded once a user earns Hasanat (> 0).'
+      );
+      return;
+    }
 
-    const localPatch: Partial<SanctuaryUser> = nextKingState
-      ? {
-          isHabibiKing: true,
-          isPremium: true,
-          subscriptionTier: 'habibi_king_monthly',
-          premiumExpiresAt: thirtyDaysIso,
-        }
-      : {
-          isHabibiKing: false,
-          ...(isCurrentlyKingPass ? { isPremium: false, subscriptionTier: 'free' } : {}),
-        };
+    const thirtyDaysIso = new Date(Date.now() + 30 * 24 * 60 * 60 * 1000).toISOString();
+    const firestorePatch: Record<string, any> = {
+      isHabibiKing: true,
+      ...(!user.isPremium
+        ? {
+            isPremium: true,
+            subscriptionTier: 'habibi_king_monthly',
+            subscriptionExpired: false,
+            premiumActivatedAt: serverTimestamp(),
+            premiumExpiresAt: thirtyDaysIso,
+          }
+        : {}),
+      updatedAt: serverTimestamp(),
+    };
+
+    const localPatch: Partial<SanctuaryUser> = {
+      isHabibiKing: true,
+      ...(!user.isPremium
+        ? {
+            isPremium: true,
+            subscriptionTier: 'habibi_king_monthly',
+            premiumExpiresAt: thirtyDaysIso,
+          }
+        : {}),
+    };
 
     try {
-      const userRef = doc(db, 'users', user.uid);
-      await updateDoc(userRef, firestorePatch);
+      await updateDoc(doc(db, 'users', user.uid), firestorePatch);
+
+      // Ensure no other user holds stale isHabibiKing: true
+      const otherKings = users.filter((u) => u.isHabibiKing && u.uid !== user.uid);
+      await Promise.allSettled(
+        otherKings.map((other) =>
+          updateDoc(doc(db, 'users', other.uid), {
+            isHabibiKing: false,
+            updatedAt: serverTimestamp(),
+          })
+        )
+      );
 
       window.dispatchEvent(new CustomEvent('sanctuary_user_updated', {
         detail: { uid: user.uid, ...localPatch }
       }));
 
-      setUsers(prev => prev.map(u => u.uid === user.uid ? { ...u, ...localPatch } : u));
+      setUsers(prev =>
+        prev.map(u =>
+          u.uid === user.uid ? { ...u, ...localPatch } : { ...u, isHabibiKing: false }
+        )
+      );
       if (selectedUser && selectedUser.uid === user.uid) {
         setSelectedUser(prev => prev ? { ...prev, ...localPatch } : null);
       }
 
-      logActivity('admin', `${nextKingState ? 'Granted Habibi King Crown (30-day Premium) to' : 'Revoked Crown from'} ${user.displayName}`, 'Admin', 'CROWN 👑');
+      logActivity('admin', `Verified Habibi King Crown for #1 highest Hasanat user ${user.displayName}`, 'Admin', 'CROWN 👑');
       showActionFeedback(
-        nextKingState
-          ? `${user.displayName} is now Habibi King with 1 full month (30 days) of free Premium.`
-          : `${user.displayName} is now a standard pilgrim.`
+        `${user.displayName} holds #1 highest Hasanat (${Number(user.hasanat || 0).toLocaleString()}) and is the sole Habibi King.`
       );
     } catch (err) {
       console.warn("Firestore king status error:", err);
-      setUsers(prev => prev.map(u => u.uid === user.uid ? { ...u, ...localPatch } : u));
-      showActionFeedback(`Crown state updated locally.`);
+      showActionFeedback(`Habibi King confirmed for #1 highest Hasanat user ${user.displayName}.`);
     }
   };
 
@@ -2457,7 +2538,7 @@ export default function AdminView({ currentUser, addHasanat }: AdminViewProps) {
       if (roleFilter === 'banned') return u.status === 'banned' || u.isBanned;
       if (roleFilter === 'fire') return (u.streak || 0) >= 7;
       if (roleFilter === 'premium') return !!u.isPremium;
-      if (roleFilter === 'king') return !!u.isHabibiKing;
+      if (roleFilter === 'king') return Boolean(highestHasanatUserId && u.uid === highestHasanatUserId);
 
       return true;
     });
@@ -2482,7 +2563,7 @@ export default function AdminView({ currentUser, addHasanat }: AdminViewProps) {
       if (aVal > bVal) return sortOrder === 'asc' ? 1 : -1;
       return 0;
     });
-  }, [users, searchTerm, roleFilter, sortField, sortOrder]);
+  }, [users, searchTerm, roleFilter, sortField, sortOrder, highestHasanatUserId]);
 
   // If locked, render the passcode verification screen
   if (!isUnlocked) {
@@ -2612,6 +2693,13 @@ export default function AdminView({ currentUser, addHasanat }: AdminViewProps) {
     {
       label: 'System',
       items: [
+        {
+          id: 'paytrust_payments',
+          label: 'PayTrust Payments',
+          icon: CreditCard,
+          badge: pendingPaytrustCount > 0 ? pendingPaytrustCount : undefined,
+          badgeTone: pendingPaytrustCount > 0 ? 'amber' : 'neutral',
+        },
         { id: 'database', label: 'Cloud Firestore', icon: Database },
         { id: 'security', label: 'Security & VIP Passes', icon: Key },
       ],
@@ -2806,6 +2894,14 @@ export default function AdminView({ currentUser, addHasanat }: AdminViewProps) {
         </header>
 
         <main className="p-4 sm:p-6 lg:p-8 max-w-7xl w-full mx-auto space-y-8 flex-1">
+
+      {/* TAB: PAYTRUST PAYMENT CONFIRMATION & DENIAL CONSOLE */}
+      {activeTab === 'paytrust_payments' && (
+        <AdminPaytrustPanel
+          onNotify={(msg) => showActionFeedback(msg)}
+          onPendingCountChange={(count) => setPendingPaytrustCount(count)}
+        />
+      )}
 
       {/* TAB 1: REAL-TIME ANALYTICS & LIVE GRAPHS */}
       {activeTab === 'analytics' && (
@@ -3468,10 +3564,10 @@ export default function AdminView({ currentUser, addHasanat }: AdminViewProps) {
                                     alt={u.displayName}
                                     className="w-10 h-10 rounded-xl bg-white/5 border border-white/10 object-cover" 
                                   />
-                                  {u.isHabibiKing && (
-                                    <span className="absolute -top-2 -right-1 text-xs" title="Crowned Habibi King">👑</span>
+                                  {highestHasanatUserId === u.uid && (
+                                    <span className="absolute -top-2 -right-1 text-xs" title="Habibi King (#1 Highest Hasanat)">👑</span>
                                   )}
-                                  {hasFire && !u.isHabibiKing && (
+                                  {hasFire && highestHasanatUserId !== u.uid && (
                                     <span className="absolute -top-2 -right-1 text-xs" title="7+ Day Fire Devotion Streak">🔥</span>
                                   )}
                                 </div>
@@ -3660,15 +3756,19 @@ export default function AdminView({ currentUser, addHasanat }: AdminViewProps) {
                                   <Send size={13} />
                                 </button>
 
-                                {/* Crown Toggle */}
+                                {/* Habibi King Status (Strictly #1 Highest Hasanat Only) */}
                                 <button
                                   onClick={() => handleToggleHabibiKing(u)}
                                   className={`p-2 rounded-xl transition-all cursor-pointer border ${
-                                    u.isHabibiKing 
-                                      ? 'bg-amber-500/20 text-amber-300 border-amber-500/40' 
-                                      : 'bg-white/5 hover:bg-amber-500/10 text-slate-400 hover:text-amber-300 border-white/10'
+                                    highestHasanatUserId === u.uid
+                                      ? 'bg-amber-500/20 text-amber-300 border-amber-500/40'
+                                      : 'bg-white/5 text-slate-500 border-white/10 opacity-60 hover:opacity-100'
                                   }`}
-                                  title="Toggle Habibi King Crown"
+                                  title={
+                                    highestHasanatUserId === u.uid
+                                      ? 'Habibi King (#1 Highest Hasanat)'
+                                      : 'Habibi King is awarded exclusively to the #1 highest Hasanat user'
+                                  }
                                 >
                                   <Crown size={13} />
                                 </button>
@@ -3734,10 +3834,10 @@ export default function AdminView({ currentUser, addHasanat }: AdminViewProps) {
                               alt={u.displayName} 
                               className="w-12 h-12 rounded-full bg-white/5 border border-white/10 object-cover"
                             />
-                            {u.isHabibiKing && (
-                              <span className="absolute -top-2 -right-1 text-xs">👑</span>
+                            {highestHasanatUserId === u.uid && (
+                              <span className="absolute -top-2 -right-1 text-xs" title="Habibi King (#1 Highest Hasanat)">👑</span>
                             )}
-                            {hasFire && !u.isHabibiKing && (
+                            {hasFire && highestHasanatUserId !== u.uid && (
                               <span className="absolute -top-2 -right-1 text-xs">🔥</span>
                             )}
                           </div>
@@ -3869,14 +3969,18 @@ export default function AdminView({ currentUser, addHasanat }: AdminViewProps) {
                         <button
                           onClick={() => handleToggleHabibiKing(u)}
                           className={`py-2 rounded-xl text-[10px] font-black flex items-center justify-center gap-1 transition-all cursor-pointer border ${
-                            u.isHabibiKing 
-                              ? 'bg-amber-500/20 text-amber-300 border-amber-500/40' 
-                              : 'bg-white/5 hover:bg-amber-500/10 text-slate-400 border-white/10'
+                            highestHasanatUserId === u.uid
+                              ? 'bg-amber-500/20 text-amber-300 border-amber-500/40'
+                              : 'bg-white/5 text-slate-500 border-white/10 opacity-60 hover:opacity-100'
                           }`}
-                          title="Toggle King Crown"
+                          title={
+                            highestHasanatUserId === u.uid
+                              ? 'Habibi King (#1 Highest Hasanat)'
+                              : 'Habibi King is awarded exclusively to the #1 highest Hasanat user'
+                          }
                         >
                           <Crown size={12} />
-                          <span>King</span>
+                          <span>{highestHasanatUserId === u.uid ? 'King #1' : 'King'}</span>
                         </button>
 
                         <button

@@ -15,6 +15,7 @@ import {
 } from 'lucide-react';
 import { QuranAudioService, QuranAudioState } from '../services/quranAudioService';
 import { SURAH_LIST, RECITERS } from '../constants';
+import { Surah } from '../types';
 import { useNavigate } from 'react-router-dom';
 
 interface GlobalQuranPlayerBarProps {
@@ -22,6 +23,7 @@ interface GlobalQuranPlayerBarProps {
   isInSurahView?: boolean;
   selectedReciter?: number;
   onReciterChange?: (id: number) => void;
+  onOpenSurah?: (surah: Surah) => void;
   isPremium?: boolean;
   onShowPremium?: () => void;
 }
@@ -30,6 +32,7 @@ export default function GlobalQuranPlayerBar({
   isInSurahView = false,
   selectedReciter,
   onReciterChange,
+  onOpenSurah,
   isPremium = true,
   onShowPremium
 }: GlobalQuranPlayerBarProps) {
@@ -111,7 +114,7 @@ export default function GlobalQuranPlayerBar({
 
   if (isMinimized) {
     return (
-      <div className="fixed z-50 right-3 sm:right-5 bottom-[72px] lg:bottom-3 pointer-events-auto">
+      <div data-keep-dark className="fixed z-50 right-3 sm:right-5 bottom-[72px] lg:bottom-3 pointer-events-auto">
         <div className="flex items-center gap-1.5 bg-[#090d16]/95 border border-brand-primary/35 rounded-full pl-1.5 pr-2 py-1 shadow-xl backdrop-blur-xl text-white">
           <button
             type="button"
@@ -150,11 +153,12 @@ export default function GlobalQuranPlayerBar({
   return (
     <AnimatePresence>
       <motion.div
+        data-keep-dark
         initial={{ y: 50, opacity: 0 }}
         animate={{ y: 0, opacity: 1 }}
         exit={{ y: 50, opacity: 0 }}
         transition={{ type: 'spring', stiffness: 360, damping: 32 }}
-        className="fixed z-50 left-3 right-3 sm:left-auto sm:right-5 sm:w-[340px] bottom-[72px] lg:bottom-3 pointer-events-auto"
+        className="fixed z-50 left-3 right-3 sm:left-auto sm:right-5 sm:w-[360px] bottom-[72px] lg:bottom-3 pointer-events-auto"
       >
         {/* Compact Upward Reciter Switcher Popover */}
         <AnimatePresence>
@@ -258,16 +262,20 @@ export default function GlobalQuranPlayerBar({
               type="button"
               onClick={() => {
                 if (surahInfo) {
-                  navigate('/resources', { state: { activeRes: 'quran', selectedSurah: surahInfo } });
+                  if (onOpenSurah) {
+                    onOpenSurah(surahInfo);
+                  } else {
+                    navigate('/resources', { state: { activeRes: 'quran', selectedSurah: surahInfo } });
+                  }
                 }
               }}
-              className="w-9 h-9 rounded-xl bg-brand-primary/15 border border-brand-primary/35 flex flex-col items-center justify-center shrink-0 hover:bg-brand-primary/25 transition-colors cursor-pointer"
+              className="w-10 h-10 rounded-xl bg-brand-primary/15 border border-brand-primary/35 flex flex-col items-center justify-center shrink-0 hover:bg-brand-primary/25 transition-colors cursor-pointer"
               title="Open Surah"
             >
               <span className="text-[10px] font-black text-brand-primary leading-none tabular-nums">
                 {currentTrack.isFullSurahStream ? `S${currentTrack.surahNumber}` : `${currentTrack.surahNumber}:${currentTrack.numberInSurah}`}
               </span>
-              <span className="text-[8px] text-slate-400 font-mono leading-none mt-0.5 tabular-nums">
+              <span className="text-[8px] text-slate-300 font-mono leading-none mt-0.5 tabular-nums">
                 {formatTime(currentTime)}
               </span>
             </button>
@@ -278,7 +286,11 @@ export default function GlobalQuranPlayerBar({
                 type="button"
                 onClick={() => {
                   if (surahInfo) {
-                    navigate('/resources', { state: { activeRes: 'quran', selectedSurah: surahInfo } });
+                    if (onOpenSurah) {
+                      onOpenSurah(surahInfo);
+                    } else {
+                      navigate('/resources', { state: { activeRes: 'quran', selectedSurah: surahInfo } });
+                    }
                   }
                 }}
                 className="block w-full text-left text-[11px] font-black text-white truncate hover:text-brand-primary transition-colors cursor-pointer"

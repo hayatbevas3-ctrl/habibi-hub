@@ -8,10 +8,12 @@ import {
   getAyahAudioFallbackUrls,
   isFullSurahReciter,
   isSurahAvailableForReciter,
-  getFullSurahAudioUrl
+  getFullSurahAudioUrl,
+  resolveReciterInfo
 } from '../constants';
 import { Surah } from '../types';
 import { NativeAudioBridge, NativeMediaPlaylistTrack, NativeMediaState } from './nativeAudioService';
+import { getAudioStreamUrl } from '../lib/api';
 
 export interface QuranTrack {
   number: number;           // Global Ayah number (1-6236)
@@ -97,19 +99,33 @@ class QuranAudioEngine {
 
   private initAudio() {
     if (this.audio) return;
-    this.audio = new Audio();
-    this.audio.preload = 'auto';
+    const el = document.createElement('audio');
+    el.preload = 'auto';
+    el.setAttribute('playsinline', 'true');
+    el.setAttribute('webkit-playsinline', 'true');
+    el.setAttribute('x-webkit-airplay', 'allow');
+    el.style.display = 'none';
+    el.setAttribute('aria-hidden', 'true');
+    el.id = 'habibi-global-quran-audio';
+    try {
+      if (document.body && !document.getElementById('habibi-global-quran-audio')) {
+        document.body.appendChild(el);
+      }
+    } catch {}
+    this.audio = el;
     
     this.audio.addEventListener('play', () => {
       this.state.isPlaying = true;
       this.state.isLoading = false;
       this.updateMediaSessionPlaybackState('playing');
+      this.updateMediaSessionPosition();
       this.notify();
     });
 
     this.audio.addEventListener('pause', () => {
       this.state.isPlaying = false;
       this.updateMediaSessionPlaybackState('paused');
+      this.updateMediaSessionPosition();
       this.notify();
     });
 
@@ -122,6 +138,19 @@ class QuranAudioEngine {
       this.state.isLoading = false;
       this.notify();
     });
+
+    const syncDuration = () => {
+      if (!this.audio) return;
+      const dur = this.audio.duration || 0;
+      if (Number.isFinite(dur) && dur > 0) {
+        this.state.duration = dur;
+        this.state.progress = dur > 0 ? (this.audio.currentTime || 0) / dur : 0;
+        this.updateMediaSessionPosition();
+        this.notify();
+      }
+    };
+    this.audio.addEventListener('loadedmetadata', syncDuration);
+    this.audio.addEventListener('durationchange', syncDuration);
 
     this.audio.addEventListener('timeupdate', () => {
       if (!this.audio) return;
@@ -152,6 +181,112 @@ class QuranAudioEngine {
         setTimeout(() => this.playNext(), 600);
       }
     });
+  }
+
+  public getSurahGlobalStartAyah(surahNumber: number): number {
+    let offset = 0;
+    for (const s of SURAH_LIST) {
+      if (s.number >= surahNumber) break;
+      offset += s.numberOfAyahs;
+    }
+    return offset + 1;
+  }
+
+  public buildTracksForSurah(surahNumber: number, reciterId: number = this.activeReciterId): QuranTrack[] {
+    const surahObj = SURAH_LIST.find(s => s.number === surahNumber);
+    if (!surahObj) return [];
+
+    const globalStart = this.getSurahGlobalStartAyah(surahNumber);
+
+    if (isFullSurahReciter(reciterId)) {
+      const fullUrl = getFullSurahAudioUrl(reciterId, surahNumber);
+      if (!fullUrl) return [];
+      const streamUrl = getAudioStreamUrl(fullUrl);
+      return [
+        {
+          number: globalStart,
+          numberInSurah: 1,
+          surahNumber,
+          surahName: surahObj.name,
+          surahEnglishName: surahObj.englishName,
+          textArabic: surahObj.name,
+          audioUrl: streamUrl,
+          fallbackUrls: [fullUrl],
+          isFullSurahStream: true,
+        },
+      ];
+    }
+
+    const tracks: QuranTrack[] = [];
+    for (let ayahInSurah = 1; ayahInSurah <= surahObj.numberOfAyahs; ayahInSurah++) {
+      const globalNum = globalStart + (ayahInSurah - 1);
+      const fallbackUrls = getAyahAudioFallbackUrls(reciterId, surahNumber, ayahInSurah, globalNum);
+      const primaryUrl = fallbackUrls[0] || getAyahAudioUrl(reciterId, surahNumber, ayahInSurah, globalNum);
+      tracks.push({
+        number: globalNum,
+        numberInSurah: ayahInSurah,
+        surahNumber,
+        surahName: surahObj.name,
+        surahEnglishName: surahObj.englishName,
+        textArabic: `${surahObj.name} • ${ayahInSurah}`,
+        audioUrl: getAudioStreamUrl(primaryUrl),
+        fallbackUrls,
+        isFullSurahStream: false,
+      });
+    }
+    return tracks;
+  }
+
+  /**
+   * Instantly starts playing ANY of the 114 Surahs without waiting for external text API calls.
+   * Returns false only if a full-surah-only reciter's official archive lacks that specific Surah.
+   */
+  public playSurah(
+    surahOrNumber: Surah | number,
+    reciterId?: number,
+    startAyahInSurah: number = 1,
+    autoPlay: boolean = true
+  ): boolean {
+    const surahNumber = typeof surahOrNumber === 'number' ? surahOrNumber : surahOrNumber.number;
+    const surahObj = SURAH_LIST.find(s => s.number === surahNumber) || (typeof surahOrNumber === 'object' ? surahOrNumber : null);
+    if (!surahObj) return false;
+
+    const targetReciterId = reciterId ?? this.activeReciterId;
+    const tracks = this.buildTracksForSurah(surahObj.number, targetReciterId);
+    if (tracks.length === 0) return false;
+
+    const startIndex = tracks[0]?.isFullSurahStream
+      ? 0
+      : Math.max(0, Math.min(tracks.length - 1, startAyahInSurah - 1));
+
+    this.setPlaylist(tracks, surahObj, targetReciterId, startIndex, autoPlay);
+    return true;
+  }
+
+  public playNextSurah(): boolean {
+    const currentNum = this.currentSurahData?.number || this.state.currentTrack?.surahNumber || 0;
+    if (currentNum >= 114) return false;
+    let target = currentNum + 1;
+    if (isFullSurahReciter(this.activeReciterId)) {
+      while (target <= 114 && !isSurahAvailableForReciter(this.activeReciterId, target)) {
+        target++;
+      }
+    }
+    if (target > 114) return false;
+    return this.playSurah(target, this.activeReciterId, 1, true);
+  }
+
+  public playPreviousSurah(): boolean {
+    const currentNum = this.currentSurahData?.number || this.state.currentTrack?.surahNumber || 2;
+    if (currentNum <= 1) return false;
+    let target = currentNum - 1;
+    if (isFullSurahReciter(this.activeReciterId)) {
+      while (target >= 1 && !isSurahAvailableForReciter(this.activeReciterId, target)) {
+        target--;
+      }
+    }
+    if (target < 1) return false;
+    return this.playSurah(target, this.activeReciterId, 1, true);
   }
 
   private getTrackCandidateUrls(track: QuranTrack): string[] {
@@ -227,6 +362,22 @@ class QuranAudioEngine {
       this.state.autoPlayNext = nativeState.autoPlayNext;
     }
 
+    // If Android's background foreground service autonomously advanced to another Surah while out of the app, sync our JS state!
+    const nativeSurahNum = Number(nativeState.surahNumber || 0);
+    if (
+      nativeSurahNum >= 1 &&
+      nativeSurahNum <= 114 &&
+      this.currentSurahData?.number !== nativeSurahNum
+    ) {
+      const syncedSurah = SURAH_LIST.find(s => s.number === nativeSurahNum) || null;
+      const rebuiltTracks = this.buildTracksForSurah(nativeSurahNum, this.activeReciterId);
+      if (syncedSurah && rebuiltTracks.length > 0) {
+        this.currentSurahData = syncedSurah;
+        this.state.currentSurah = syncedSurah;
+        this.playlist = rebuiltTracks;
+      }
+    }
+
     if (
       typeof nativeState.currentIndex === 'number' &&
       nativeState.currentIndex >= 0 &&
@@ -238,6 +389,14 @@ class QuranAudioEngine {
       this.state.currentTrack = matchedTrack;
       if (idxChanged) {
         this.updateMediaSessionMetadata(matchedTrack, this.currentSurahData);
+      }
+    } else if (nativeSurahNum >= 1 && nativeSurahNum <= 114 && this.playlist.length > 0) {
+      const matchedIdx = this.playlist.findIndex(
+        t => t.surahNumber === nativeSurahNum && (t.numberInSurah === nativeState.numberInSurah || t.isFullSurahStream)
+      );
+      if (matchedIdx >= 0) {
+        this.currentTrackIndex = matchedIdx;
+        this.state.currentTrack = this.playlist[matchedIdx];
       }
     }
 
@@ -251,6 +410,13 @@ class QuranAudioEngine {
       !this.isLoadingNextSurah
     ) {
       void this.loadAndPlayNextSurah(this.currentSurahData.number + 1);
+    } else if (
+      nativeState.event === 'need_prev_surah' &&
+      this.currentSurahData &&
+      this.currentSurahData.number > 1 &&
+      !this.isLoadingNextSurah
+    ) {
+      this.playPreviousSurah();
     }
   }
 
@@ -322,10 +488,20 @@ class QuranAudioEngine {
     this.state.duration = 0;
     this.state.progress = 0;
 
+    const reciterInfo = resolveReciterInfo(this.activeReciterId);
     const ok = NativeAudioBridge.playMediaPlaylistNative({
       mode: 'quran',
       sessionId: `quran_${this.currentSurahData?.number || 0}_${this.activeReciterId}`,
       reciterName: this.state.reciterName,
+      reciterConfig: {
+        reciterId: reciterInfo.id,
+        reciterName: reciterInfo.name,
+        everyAyahFolder: reciterInfo.everyAyahFolder || '',
+        cdnSlug: reciterInfo.cdnSlug || '',
+        cdnBitrate: reciterInfo.cdnBitrate || 128,
+        fullSurahServer: reciterInfo.fullSurahServer || '',
+        availableSurahs: reciterInfo.availableSurahs,
+      },
       repeatMode: this.repeatMode,
       autoPlayNext: this.autoPlayNextAyah,
       playbackRate: this.playbackSpeed,
@@ -499,7 +675,7 @@ class QuranAudioEngine {
     }
   }
 
-  private async loadAndPlayNextSurah(nextSurahNumber: number) {
+  private loadAndPlayNextSurah(nextSurahNumber: number) {
     if (this.isLoadingNextSurah) return;
     this.isLoadingNextSurah = true;
     try {
@@ -508,51 +684,19 @@ class QuranAudioEngine {
         while (targetSurahNumber <= 114 && !isSurahAvailableForReciter(this.activeReciterId, targetSurahNumber)) {
           targetSurahNumber++;
         }
-        if (targetSurahNumber > 114) {
-          this.state.isPlaying = false;
-          this.notify();
-          return;
-        }
-        const surahObj = SURAH_LIST.find(s => s.number === targetSurahNumber);
-        const fullUrl = getFullSurahAudioUrl(this.activeReciterId, targetSurahNumber);
-        if (!surahObj || !fullUrl) return;
-        const fullTrack: QuranTrack = {
-          number: targetSurahNumber,
-          numberInSurah: 1,
-          surahNumber: targetSurahNumber,
-          surahName: surahObj.name,
-          surahEnglishName: surahObj.englishName,
-          textArabic: surahObj.name,
-          audioUrl: fullUrl,
-          fallbackUrls: [fullUrl],
-          isFullSurahStream: true
-        };
-        this.setPlaylist([fullTrack], surahObj, this.activeReciterId, 0, true);
+      }
+      if (targetSurahNumber > 114) {
+        this.state.isPlaying = false;
+        this.notify();
         return;
       }
 
-      const surahObj = SURAH_LIST.find(s => s.number === targetSurahNumber);
-      if (!surahObj) return;
-
-      const res = await fetch(`/api/proxy/alquran/surah/${targetSurahNumber}/quran-uthmani`);
-      const data = await res.json();
-      
-      if (data?.data?.ayahs && Array.isArray(data.data.ayahs)) {
-        const tracks: QuranTrack[] = data.data.ayahs.map((a: any) => {
-          const fallbackUrls = getAyahAudioFallbackUrls(this.activeReciterId, targetSurahNumber, a.numberInSurah, a.number);
-          return {
-            number: a.number,
-            numberInSurah: a.numberInSurah,
-            surahNumber: targetSurahNumber,
-            surahName: surahObj.name,
-            surahEnglishName: surahObj.englishName,
-            textArabic: a.text,
-            audioUrl: fallbackUrls[0] || getAyahAudioUrl(this.activeReciterId, targetSurahNumber, a.numberInSurah, a.number),
-            fallbackUrls
-          };
-        });
-
-        this.setPlaylist(tracks, surahObj, this.activeReciterId, 0, true);
+      // Synchronous zero-network-wait playlist creation ensures background audio
+      // continues uninterrupted when screen is locked or user is out of the app!
+      const started = this.playSurah(targetSurahNumber, this.activeReciterId, 1, true);
+      if (!started) {
+        this.state.isPlaying = false;
+        this.notify();
       }
     } catch (e) {
       console.warn("Auto-advance to next Surah failed:", e);
@@ -719,6 +863,8 @@ class QuranAudioEngine {
       this.audio.currentTime = 0;
     } else if (this.currentTrackIndex > 0) {
       this.playTrackIndex(this.currentTrackIndex - 1, true);
+    } else if (this.currentSurahData && this.currentSurahData.number > 1) {
+      this.playPreviousSurah();
     }
   }
 
@@ -898,26 +1044,11 @@ class QuranAudioEngine {
     this.notify();
   }
 
-  private async reloadSurahForPerAyahReciter(surahNumber: number, reciterId: number, autoPlay: boolean) {
+  private reloadSurahForPerAyahReciter(surahNumber: number, reciterId: number, autoPlay: boolean) {
     try {
       const surahObj = SURAH_LIST.find(s => s.number === surahNumber) || null;
-      const res = await fetch(`/api/proxy/alquran/surah/${surahNumber}/quran-uthmani`);
-      const data = await res.json();
-      if (data?.data?.ayahs && Array.isArray(data.data.ayahs)) {
-        const tracks: QuranTrack[] = data.data.ayahs.map((a: any) => {
-          const fallbackUrls = getAyahAudioFallbackUrls(reciterId, surahNumber, a.numberInSurah, a.number);
-          return {
-            number: a.number,
-            numberInSurah: a.numberInSurah,
-            surahNumber,
-            surahName: surahObj?.name,
-            surahEnglishName: surahObj?.englishName,
-            textArabic: a.text,
-            audioUrl: fallbackUrls[0] || getAyahAudioUrl(reciterId, surahNumber, a.numberInSurah, a.number),
-            fallbackUrls,
-            isFullSurahStream: false
-          };
-        });
+      const tracks = this.buildTracksForSurah(surahNumber, reciterId);
+      if (tracks.length > 0) {
         this.setPlaylist(tracks, surahObj, reciterId, 0, autoPlay);
       }
     } catch (e) {

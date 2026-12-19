@@ -95,7 +95,6 @@ public class MainActivity extends BridgeActivity {
     private long lastCompassEmitMs = 0L;
     private volatile boolean compassActive = false;
     private SensorEventListener compassListener;
-    private SanctuaryBillingManager billingManager;
     private SpeechRecognizer nativeSpeechRecognizer;
     private volatile boolean nativeSpeechActive = false;
     private volatile String nativeSpeechLang = "ar-SA";
@@ -124,12 +123,15 @@ public class MainActivity extends BridgeActivity {
     protected void onCreate(Bundle savedInstanceState) {
         super.onCreate(savedInstanceState);
 
-        // Pre-create all v2 notification channels with sound & high importance on startup
+        // Pre-create all loud v4 notification channels with sound & max importance on startup
         SanctuaryAlarmReceiver.ensureAllChannels(getApplicationContext());
 
-        // Keep native background push sync armed and attach task-swipe watchdog
+        // Keep native closed-app live push service & fallback sync armed and attach task-swipe watchdog
         try {
             SanctuaryPushSyncReceiver.ensureScheduled(getApplicationContext(), true);
+        } catch (Exception ignored) {}
+        try {
+            SanctuaryLivePushService.startIfConfigured(getApplicationContext());
         } catch (Exception ignored) {}
         try {
             startService(new Intent(this, SanctuaryTaskWatchdogService.class));
@@ -171,8 +173,6 @@ public class MainActivity extends BridgeActivity {
 
             // Preserve Capacitor's BridgeWebChromeClient (handles file picker, geolocation, camera & mic permissions)
             webView.addJavascriptInterface(new AndroidAudioBridge(webView), "AndroidAudioBridge");
-            billingManager = new SanctuaryBillingManager(this, this::notifyJsCallback);
-            webView.addJavascriptInterface(billingManager, "AndroidBillingBridge");
         }
 
         handleIncomingIntent(getIntent());
@@ -339,11 +339,11 @@ public class MainActivity extends BridgeActivity {
     public void onResume() {
         super.onResume();
         SanctuaryAlarmReceiver.ensureAllChannels(getApplicationContext());
+        try {
+            SanctuaryLivePushService.startIfConfigured(getApplicationContext());
+        } catch (Exception ignored) {}
         if (compassActive) {
             registerCompassSensors();
-        }
-        if (billingManager != null) {
-            billingManager.onResume();
         }
         String latestMedia = SanctuaryMediaPlaybackService.getLatestStateJson();
         if (latestMedia != null && !latestMedia.isEmpty()) {
@@ -393,6 +393,8 @@ public class MainActivity extends BridgeActivity {
         String channelId = intent.getStringExtra(SanctuaryAlarmReceiver.EXTRA_CHANNEL_ID);
         boolean isExactAdhan = intent.getBooleanExtra(SanctuaryAlarmReceiver.EXTRA_IS_EXACT_ADHAN, false);
         boolean isAlarmWake = isExactAdhan
+            || "tahajjud_v4".equals(channelId)
+            || "whitedays_v4".equals(channelId)
             || "tahajjud_v2".equals(channelId)
             || "whitedays_v3".equals(channelId)
             || (actionUrl != null && (actionUrl.contains("tahajjud=ringing") || actionUrl.contains("athan=")));
@@ -580,10 +582,6 @@ public class MainActivity extends BridgeActivity {
                 unregisterReceiver(mediaStateReceiver);
             } catch (Exception ignored) {}
             mediaStateReceiverRegistered = false;
-        }
-        if (billingManager != null) {
-            billingManager.destroy();
-            billingManager = null;
         }
         mainHandler.removeCallbacksAndMessages(null);
         stopNativeSpeechInternal(false);
@@ -1324,9 +1322,23 @@ public class MainActivity extends BridgeActivity {
         public void playNotificationSound() {
             try {
                 Uri notification = RingtoneManager.getDefaultUri(RingtoneManager.TYPE_NOTIFICATION);
+                if (notification == null) {
+                    notification = RingtoneManager.getDefaultUri(RingtoneManager.TYPE_RINGTONE);
+                }
                 if (notification != null) {
                     Ringtone r = RingtoneManager.getRingtone(getApplicationContext(), notification);
                     if (r != null) {
+                        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.LOLLIPOP) {
+                            r.setAudioAttributes(
+                                new AudioAttributes.Builder()
+                                    .setUsage(AudioAttributes.USAGE_NOTIFICATION_COMMUNICATION_INSTANT)
+                                    .setContentType(AudioAttributes.CONTENT_TYPE_SONIFICATION)
+                                    .build()
+                            );
+                        }
+                        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
+                            r.setVolume(1.0f);
+                        }
                         r.play();
                     }
                 }
@@ -1467,6 +1479,43 @@ public class MainActivity extends BridgeActivity {
         public boolean clearBackgroundPushSync() {
             try {
                 SanctuaryPushSyncReceiver.clearConfigAndCancel(getApplicationContext());
+                return true;
+            } catch (Exception e) {
+                return false;
+            }
+        }
+
+        @JavascriptInterface
+        public boolean isLivePushServiceActive() {
+            return SanctuaryLivePushService.isRunning();
+        }
+
+        @JavascriptInterface
+        public boolean restartLivePushService() {
+            try {
+                Context appCtx = getApplicationContext();
+                SanctuaryAlarmReceiver.ensureAllChannels(appCtx);
+                SanctuaryPushSyncReceiver.ensureScheduled(appCtx, true);
+                SanctuaryLivePushService.startIfConfigured(appCtx);
+                return SanctuaryPushSyncReceiver.isConfigured(appCtx);
+            } catch (Exception e) {
+                return false;
+            }
+        }
+
+        @JavascriptInterface
+        public boolean openAppNotificationSettings() {
+            try {
+                Intent intent;
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+                    intent = new Intent(Settings.ACTION_APP_NOTIFICATION_SETTINGS);
+                    intent.putExtra(Settings.EXTRA_APP_PACKAGE, getPackageName());
+                } else {
+                    intent = new Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS);
+                    intent.setData(Uri.parse("package:" + getPackageName()));
+                }
+                intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
+                startActivity(intent);
                 return true;
             } catch (Exception e) {
                 return false;

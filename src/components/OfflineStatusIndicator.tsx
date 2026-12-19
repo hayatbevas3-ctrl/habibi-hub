@@ -1,4 +1,5 @@
 import { useState, useEffect, useRef } from 'react';
+import { createPortal } from 'react-dom';
 import { motion, AnimatePresence } from 'motion/react';
 import { 
   WifiOff, 
@@ -167,10 +168,11 @@ export default function OfflineStatusIndicator({ compact = false }: OfflineStatu
         )}
       </AnimatePresence>
 
-      {/* DETAILED OFFLINE-FIRST STATUS MODAL */}
-      <AnimatePresence>
-        {showDetailsModal && (
-          <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-black/75 backdrop-blur-md">
+      {/* DETAILED OFFLINE-FIRST STATUS MODAL (Portaled out of transform-gpu header) */}
+      {typeof document !== 'undefined' && createPortal(
+        <AnimatePresence>
+          {showDetailsModal && (
+            <div className="fixed inset-0 z-[9999] flex items-center justify-center p-4 bg-black/75 backdrop-blur-md">
             <motion.div
               initial={{ opacity: 0, scale: 0.95, y: 15 }}
               animate={{ opacity: 1, scale: 1, y: 0 }}
@@ -295,9 +297,11 @@ export default function OfflineStatusIndicator({ compact = false }: OfflineStatu
                 )}
               </div>
             </motion.div>
-          </div>
-        )}
-      </AnimatePresence>
+            </div>
+          )}
+        </AnimatePresence>,
+        document.body
+      )}
     </>
   );
 }

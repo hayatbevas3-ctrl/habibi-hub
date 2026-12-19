@@ -364,31 +364,38 @@ export default function ZakatCalculator() {
   );
 
   return (
-    <div className="max-w-4xl mx-auto p-5 sm:p-8 rounded-3xl bg-gradient-to-br from-brand-sidebar/90 via-[#081b28]/85 to-brand-depth/95 border border-white/10 shadow-2xl space-y-6 text-white">
+    <div
+      data-keep-dark
+      className="w-full min-w-0 max-w-4xl mx-auto p-3.5 sm:p-6 md:p-8 pb-20 sm:pb-8 rounded-2xl sm:rounded-3xl bg-gradient-to-br from-[#0b1829]/95 via-[#081b28]/95 to-[#06121e]/98 border border-white/10 shadow-2xl space-y-5 sm:space-y-6 text-white overflow-x-clip"
+    >
       {/* Header + Global Currency Switcher */}
-      <div className="flex flex-col md:flex-row md:items-center justify-between gap-4 pb-5 border-b border-white/10">
-        <div className="flex items-center gap-3.5">
-          <div className="w-12 h-12 bg-brand-primary/15 border border-brand-primary/30 rounded-2xl flex items-center justify-center text-brand-primary shrink-0">
-            <Calculator className="w-6 h-6" />
+      <div className="flex flex-col md:flex-row md:items-center justify-between gap-3.5 sm:gap-4 pb-4 sm:pb-5 border-b border-white/10">
+        <div className="flex items-start sm:items-center gap-3 min-w-0">
+          <div className="w-10 h-10 sm:w-12 sm:h-12 bg-brand-primary/15 border border-brand-primary/30 rounded-xl sm:rounded-2xl flex items-center justify-center text-brand-primary shrink-0">
+            <Calculator className="w-5 h-5 sm:w-6 sm:h-6" />
           </div>
-          <div>
-            <h3 className="text-xl md:text-2xl font-black text-white tracking-tight">Global Zakat Calculator</h3>
-            <p className="text-xs text-slate-300">
-              Multi-currency Nisab engine • Karat gold & silver • Investments & Zakat al-Fitr
+          <div className="min-w-0">
+            <h3 className="text-lg sm:text-xl md:text-2xl font-black text-white tracking-tight leading-tight">
+              Global Zakat Calculator
+            </h3>
+            <p className="text-[11px] sm:text-xs text-slate-300 leading-snug mt-0.5">
+              Multi-currency Nisab · Karat gold & silver · Investments & Zakat al-Fitr
             </p>
           </div>
         </div>
 
-        {/* Currency Selector + Refresh FX */}
-        <div className="relative flex items-center gap-2 self-start md:self-auto">
+        {/* Currency Selector + Refresh FX (Full-width & viewport-safe on mobile) */}
+        <div className="relative flex items-center gap-2 w-full md:w-auto">
           <button
             type="button"
             onClick={() => setShowCurrencyPicker(prev => !prev)}
-            className="min-h-[44px] px-3.5 py-2 rounded-xl bg-white/[0.06] hover:bg-white/[0.1] border border-white/15 flex items-center gap-2 text-xs font-bold text-white transition-colors cursor-pointer"
+            className="flex-1 md:flex-none min-h-[44px] px-3.5 py-2 rounded-xl bg-white/[0.06] hover:bg-white/[0.1] border border-white/15 flex items-center justify-between md:justify-start gap-2 text-xs font-bold text-white transition-colors cursor-pointer min-w-0"
           >
-            <span className="text-brand-primary font-mono">{activeCurrency.code}</span>
-            <span className="text-slate-300 hidden sm:inline">· {activeCurrency.name}</span>
-            <ChevronDown size={14} className={`text-slate-400 transition-transform ${showCurrencyPicker ? 'rotate-180' : ''}`} />
+            <div className="flex items-center gap-1.5 min-w-0">
+              <span className="text-brand-primary font-mono shrink-0">{activeCurrency.code}</span>
+              <span className="text-slate-300 truncate">· {activeCurrency.name}</span>
+            </div>
+            <ChevronDown size={15} className={`text-slate-400 shrink-0 transition-transform ${showCurrencyPicker ? 'rotate-180' : ''}`} />
           </button>
 
           <button
@@ -396,57 +403,67 @@ export default function ZakatCalculator() {
             onClick={() => refreshLiveFxRates(false)}
             disabled={fxLoading}
             title="Refresh live exchange rates"
-            className="min-h-[44px] min-w-[44px] rounded-xl bg-white/[0.06] hover:bg-white/[0.1] border border-white/15 flex items-center justify-center text-slate-300 hover:text-brand-primary transition-colors cursor-pointer disabled:opacity-50"
+            aria-label="Refresh live exchange rates"
+            className="min-h-[44px] min-w-[44px] rounded-xl bg-white/[0.06] hover:bg-white/[0.1] border border-white/15 flex items-center justify-center text-slate-300 hover:text-brand-primary transition-colors cursor-pointer disabled:opacity-50 shrink-0"
           >
             <RefreshCw size={15} className={fxLoading ? 'animate-spin text-brand-primary' : ''} />
           </button>
 
           {showCurrencyPicker && (
-            <div className="absolute right-0 top-full mt-2 w-72 sm:w-80 rounded-2xl bg-[#09121f] border border-white/15 shadow-2xl z-50 overflow-hidden">
-              <div className="p-2.5 border-b border-white/10">
-                <div className="flex items-center gap-2 bg-black/40 border border-white/10 rounded-xl px-2.5 py-2">
-                  <Search size={13} className="text-slate-400 shrink-0" />
-                  <input
-                    type="text"
-                    value={currencySearch}
-                    onChange={(e) => setCurrencySearch(e.target.value)}
-                    placeholder="Search currency (KES, SAR, GBP, PKR...)"
-                    className="w-full bg-transparent text-xs text-white placeholder:text-slate-500 outline-none"
-                    autoFocus
-                  />
+            <>
+              <div
+                className="fixed inset-0 z-40"
+                onClick={() => setShowCurrencyPicker(false)}
+              />
+              <div className="absolute left-0 right-0 md:left-auto md:right-0 top-full mt-2 md:w-80 rounded-2xl bg-[#09121f] border border-white/15 shadow-2xl z-50 overflow-hidden">
+                <div className="p-2.5 border-b border-white/10">
+                  <div className="flex items-center gap-2 bg-black/40 border border-white/10 rounded-xl px-2.5 py-2">
+                    <Search size={13} className="text-slate-400 shrink-0" />
+                    <input
+                      type="text"
+                      value={currencySearch}
+                      onChange={(e) => setCurrencySearch(e.target.value)}
+                      placeholder="Search currency (KES, SAR, GBP, PKR...)"
+                      className="w-full bg-transparent text-xs text-white placeholder:text-slate-500 outline-none"
+                      autoFocus
+                    />
+                  </div>
+                </div>
+                <div className="max-h-60 overflow-y-auto no-scrollbar p-1.5 space-y-0.5">
+                  {filteredCurrencies.map(c => (
+                    <button
+                      type="button"
+                      key={c.code}
+                      onClick={() => handleSelectCurrency(c.code)}
+                      className={`w-full min-h-[42px] flex items-center justify-between gap-2 px-3 py-2 rounded-xl text-left text-xs transition-colors cursor-pointer ${
+                        c.code === currencyCode
+                          ? 'bg-brand-primary/20 text-brand-primary font-bold'
+                          : 'text-slate-200 hover:bg-white/5'
+                      }`}
+                    >
+                      <div className="min-w-0 truncate">
+                        <span className="font-mono font-bold mr-2">{c.code}</span>
+                        <span className="text-slate-300">{c.name}</span>
+                      </div>
+                      <span className="text-[11px] font-mono text-slate-400 shrink-0">{c.symbol.trim()}</span>
+                    </button>
+                  ))}
+                  {filteredCurrencies.length === 0 && (
+                    <p className="py-5 text-center text-xs text-slate-400">No currencies found</p>
+                  )}
                 </div>
               </div>
-              <div className="max-h-64 overflow-y-auto no-scrollbar p-1.5 space-y-0.5">
-                {filteredCurrencies.map(c => (
-                  <button
-                    type="button"
-                    key={c.code}
-                    onClick={() => handleSelectCurrency(c.code)}
-                    className={`w-full flex items-center justify-between px-3 py-2.5 rounded-xl text-left text-xs transition-colors cursor-pointer ${
-                      c.code === currencyCode
-                        ? 'bg-brand-primary/20 text-brand-primary font-bold'
-                        : 'text-slate-200 hover:bg-white/5'
-                    }`}
-                  >
-                    <div className="min-w-0">
-                      <span className="font-mono font-bold mr-2">{c.code}</span>
-                      <span className="text-slate-300">{c.name}</span>
-                    </div>
-                    <span className="text-[11px] font-mono text-slate-400 shrink-0">{c.symbol.trim()}</span>
-                  </button>
-                ))}
-              </div>
-            </div>
+            </>
           )}
         </div>
       </div>
 
-      {/* Mode Tabs */}
-      <div className="flex items-center gap-2 overflow-x-auto no-scrollbar pb-1">
+      {/* Mode Tabs — All 3 visible cleanly on mobile without clipping */}
+      <div className="grid grid-cols-3 sm:flex sm:items-center gap-1.5 sm:gap-2">
         {[
-          { id: 'mal', label: 'Zakat al-Mal (2.5%)', icon: Scale },
-          { id: 'fitr', label: 'Zakat al-Fitr (Eid)', icon: Users },
-          { id: 'asnaf', label: '8 Eligible Recipients', icon: HeartHandshake }
+          { id: 'mal', shortLabel: 'Al-Mal', label: 'Zakat al-Mal (2.5%)', icon: Scale },
+          { id: 'fitr', shortLabel: 'Al-Fitr', label: 'Zakat al-Fitr (Eid)', icon: Users },
+          { id: 'asnaf', shortLabel: '8 Asnaf', label: '8 Eligible Recipients', icon: HeartHandshake }
         ].map(tab => {
           const Icon = tab.icon;
           const active = activeTab === tab.id;
@@ -455,35 +472,52 @@ export default function ZakatCalculator() {
               type="button"
               key={tab.id}
               onClick={() => setActiveTab(tab.id as 'mal' | 'fitr' | 'asnaf')}
-              className={`min-h-[44px] px-4 py-2 rounded-xl text-xs font-bold flex items-center gap-2 whitespace-nowrap transition-all cursor-pointer border ${
+              className={`min-h-[44px] px-2 sm:px-4 py-2 rounded-xl text-[11px] sm:text-xs font-bold flex items-center justify-center gap-1.5 sm:gap-2 whitespace-nowrap transition-all cursor-pointer border ${
                 active
                   ? 'bg-brand-primary text-brand-depth border-brand-primary shadow-md shadow-brand-primary/20'
                   : 'bg-white/[0.04] text-slate-300 border-white/10 hover:bg-white/[0.08] hover:text-white'
               }`}
             >
-              <Icon size={15} />
-              <span>{tab.label}</span>
+              <Icon size={14} className="shrink-0" />
+              <span className="sm:hidden">{tab.shortLabel}</span>
+              <span className="hidden sm:inline">{tab.label}</span>
             </button>
           );
         })}
       </div>
 
       {activeTab === 'mal' && (
-        <div className="space-y-6">
+        <div className="space-y-5 sm:space-y-6">
+          {/* Compact Live Summary Strip on Mobile so users see results immediately */}
+          <div className="sm:hidden p-3.5 rounded-2xl bg-brand-primary/10 border border-brand-primary/30 flex items-center justify-between gap-3">
+            <div className="min-w-0">
+              <p className="text-[10px] font-black uppercase tracking-wider text-brand-primary">Zakat Due (2.5%)</p>
+              <p className="text-xl font-black text-white tabular-nums break-words leading-tight mt-0.5">
+                {formatMoney(zakatDue)}
+              </p>
+            </div>
+            <div className="text-right shrink-0">
+              <p className="text-[10px] font-bold uppercase tracking-wider text-slate-400">Nisab ({nisabStandard})</p>
+              <p className={`text-xs font-black tabular-nums mt-0.5 ${isAboveNisab ? 'text-emerald-400' : 'text-amber-300'}`}>
+                {isAboveNisab ? 'Eligible' : `${nisabProgressPct}%`}
+              </p>
+            </div>
+          </div>
+
           {/* Nisab Standard & Metal Price Bar */}
-          <div className="p-4 sm:p-5 rounded-2xl bg-black/25 border border-white/10 space-y-4">
+          <div className="p-3.5 sm:p-5 rounded-2xl bg-black/25 border border-white/10 space-y-3.5 sm:space-y-4">
             <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
-              <div>
+              <div className="min-w-0">
                 <p className="text-[10px] font-black uppercase tracking-widest text-brand-primary">Nisab Threshold Standard</p>
-                <p className="text-xs text-slate-300 mt-0.5">
+                <p className="text-xs text-slate-300 mt-0.5 leading-relaxed">
                   Silver Nisab helps more eligible people; Gold Nisab uses the {GOLD_NISAB_GRAMS}g benchmark.
                 </p>
               </div>
-              <div className="flex items-center gap-1.5 bg-black/30 p-1 rounded-xl border border-white/10 shrink-0">
+              <div className="grid grid-cols-2 sm:flex items-center gap-1.5 bg-black/30 p-1 rounded-xl border border-white/10 w-full sm:w-auto shrink-0">
                 <button
                   type="button"
                   onClick={() => setNisabStandard('silver')}
-                  className={`min-h-[38px] px-3 py-1.5 rounded-lg text-xs font-bold transition-colors cursor-pointer ${
+                  className={`min-h-[40px] px-2.5 sm:px-3 py-1.5 rounded-lg text-xs font-bold transition-colors cursor-pointer whitespace-nowrap ${
                     nisabStandard === 'silver' ? 'bg-brand-primary text-brand-depth' : 'text-slate-300 hover:text-white'
                   }`}
                 >
@@ -492,7 +526,7 @@ export default function ZakatCalculator() {
                 <button
                   type="button"
                   onClick={() => setNisabStandard('gold')}
-                  className={`min-h-[38px] px-3 py-1.5 rounded-lg text-xs font-bold transition-colors cursor-pointer ${
+                  className={`min-h-[40px] px-2.5 sm:px-3 py-1.5 rounded-lg text-xs font-bold transition-colors cursor-pointer whitespace-nowrap ${
                     nisabStandard === 'gold' ? 'bg-brand-primary text-brand-depth' : 'text-slate-300 hover:text-white'
                   }`}
                 >
@@ -501,13 +535,14 @@ export default function ZakatCalculator() {
               </div>
             </div>
 
-            <div className="grid grid-cols-1 sm:grid-cols-3 gap-3 pt-1">
-              <div className="space-y-1">
-                <label className="text-[10px] font-bold uppercase tracking-wider text-slate-400">
-                  24K Gold / Gram ({activeCurrency.code})
+            <div className="grid grid-cols-2 sm:grid-cols-3 gap-2.5 sm:gap-3 pt-1">
+              <div className="space-y-1 min-w-0">
+                <label className="text-[10px] font-bold uppercase tracking-wider text-slate-400 block truncate">
+                  24K Gold / g ({activeCurrency.code})
                 </label>
                 <input
                   type="number"
+                  inputMode="decimal"
                   min={0}
                   step="any"
                   value={customGoldPerGram || ''}
@@ -516,12 +551,13 @@ export default function ZakatCalculator() {
                 />
               </div>
 
-              <div className="space-y-1">
-                <label className="text-[10px] font-bold uppercase tracking-wider text-slate-400">
-                  Silver / Gram ({activeCurrency.code})
+              <div className="space-y-1 min-w-0">
+                <label className="text-[10px] font-bold uppercase tracking-wider text-slate-400 block truncate">
+                  Silver / g ({activeCurrency.code})
                 </label>
                 <input
                   type="number"
+                  inputMode="decimal"
                   min={0}
                   step="any"
                   value={customSilverPerGram || ''}
@@ -530,8 +566,8 @@ export default function ZakatCalculator() {
                 />
               </div>
 
-              <div className="space-y-1">
-                <label className="text-[10px] font-bold uppercase tracking-wider text-slate-400">
+              <div className="space-y-1 col-span-2 sm:col-span-1 min-w-0">
+                <label className="text-[10px] font-bold uppercase tracking-wider text-slate-400 block truncate">
                   Silver Weight Standard
                 </label>
                 <select
@@ -545,13 +581,13 @@ export default function ZakatCalculator() {
               </div>
             </div>
 
-            <div className="flex flex-wrap items-center justify-between gap-2 text-[11px] text-slate-400 pt-1">
-              <span>
+            <div className="flex flex-col sm:flex-row sm:flex-wrap sm:items-center justify-between gap-1.5 text-[11px] text-slate-400 pt-1">
+              <span className="break-words">
                 1 USD ≈ <strong className="text-slate-200 font-mono">{currentFxRate.toLocaleString(undefined, { maximumFractionDigits: 3 })} {activeCurrency.code}</strong>
                 {fxUpdatedAt ? ` · Live FX (${fxUpdatedAt})` : ' · Offline benchmark rate'}
               </span>
-              <span className="tabular-nums">
-                Silver Nisab: <strong className="text-slate-200">{formatMoney(silverNisabValue)}</strong> · Gold Nisab: <strong className="text-slate-200">{formatMoney(goldNisabValue)}</strong>
+              <span className="tabular-nums break-words">
+                Silver: <strong className="text-slate-200">{formatMoney(silverNisabValue)}</strong> · Gold: <strong className="text-slate-200">{formatMoney(goldNisabValue)}</strong>
               </span>
             </div>
           </div>
@@ -559,26 +595,28 @@ export default function ZakatCalculator() {
           {/* 1. Liquid Cash & Savings */}
           <div className="space-y-3">
             <h4 className="text-xs font-black uppercase tracking-widest text-slate-300">1. Cash & Bank Accounts ({activeCurrency.code})</h4>
-            <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
+            <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 sm:gap-4">
               <div className="space-y-1.5">
-                <label className="text-[11px] font-bold text-slate-400">Cash on Hand</label>
+                <label className="text-[11px] font-bold text-slate-400 block">Cash on Hand</label>
                 <input
                   type="number"
+                  inputMode="decimal"
                   min={0}
                   value={cash || ''}
                   onChange={(e) => setCash(Math.max(0, Number(e.target.value) || 0))}
-                  className="w-full min-h-[48px] bg-black/30 border border-white/10 rounded-xl px-4 text-white text-base font-bold outline-none focus:border-brand-primary/60 tabular-nums"
+                  className="w-full min-h-[48px] bg-black/30 border border-white/10 rounded-xl px-3.5 sm:px-4 text-white text-base font-bold outline-none focus:border-brand-primary/60 tabular-nums"
                   placeholder="0"
                 />
               </div>
               <div className="space-y-1.5">
-                <label className="text-[11px] font-bold text-slate-400">Checking & Savings Balances</label>
+                <label className="text-[11px] font-bold text-slate-400 block">Checking & Savings Balances</label>
                 <input
                   type="number"
+                  inputMode="decimal"
                   min={0}
                   value={bankSavings || ''}
                   onChange={(e) => setBankSavings(Math.max(0, Number(e.target.value) || 0))}
-                  className="w-full min-h-[48px] bg-black/30 border border-white/10 rounded-xl px-4 text-white text-base font-bold outline-none focus:border-brand-primary/60 tabular-nums"
+                  className="w-full min-h-[48px] bg-black/30 border border-white/10 rounded-xl px-3.5 sm:px-4 text-white text-base font-bold outline-none focus:border-brand-primary/60 tabular-nums"
                   placeholder="0"
                 />
               </div>
@@ -590,26 +628,27 @@ export default function ZakatCalculator() {
             <div className="flex flex-wrap items-center justify-between gap-2">
               <h4 className="text-xs font-black uppercase tracking-widest text-slate-300">2. Gold & Silver Weight (Grams)</h4>
               <span className="text-xs font-mono text-amber-300 tabular-nums">
-                Metals Value: {formatMoney(goldValue + silverValue)}
+                Metals: {formatMoney(goldValue + silverValue)}
               </span>
             </div>
-            <div className="grid grid-cols-2 sm:grid-cols-5 gap-3">
+            <div className="grid grid-cols-2 sm:grid-cols-5 gap-2.5 sm:gap-3">
               {[
-                { label: '24K Gold (g)', val: gold24Grams, set: setGold24Grams },
-                { label: '22K Gold (g)', val: gold22Grams, set: setGold22Grams },
-                { label: '21K Gold (g)', val: gold21Grams, set: setGold21Grams },
-                { label: '18K Gold (g)', val: gold18Grams, set: setGold18Grams },
-                { label: 'Silver (g)', val: silverGrams, set: setSilverGrams }
+                { label: '24K Gold (g)', val: gold24Grams, set: setGold24Grams, spanFullMobile: false },
+                { label: '22K Gold (g)', val: gold22Grams, set: setGold22Grams, spanFullMobile: false },
+                { label: '21K Gold (g)', val: gold21Grams, set: setGold21Grams, spanFullMobile: false },
+                { label: '18K Gold (g)', val: gold18Grams, set: setGold18Grams, spanFullMobile: false },
+                { label: 'Silver (g)', val: silverGrams, set: setSilverGrams, spanFullMobile: true }
               ].map((m) => (
-                <div key={m.label} className="space-y-1.5">
+                <div key={m.label} className={`space-y-1.5 min-w-0 ${m.spanFullMobile ? 'col-span-2 sm:col-span-1' : ''}`}>
                   <label className="text-[11px] font-bold text-slate-400 block truncate">{m.label}</label>
                   <input
                     type="number"
+                    inputMode="decimal"
                     min={0}
                     step="any"
                     value={m.val || ''}
                     onChange={(e) => m.set(Math.max(0, Number(e.target.value) || 0))}
-                    className="w-full min-h-[46px] bg-black/30 border border-white/10 rounded-xl px-3 text-white text-sm font-bold outline-none focus:border-brand-primary/60 tabular-nums"
+                    className="w-full min-h-[46px] bg-black/30 border border-white/10 rounded-xl px-3 text-white text-base sm:text-sm font-bold outline-none focus:border-brand-primary/60 tabular-nums"
                     placeholder="0"
                   />
                 </div>
@@ -620,90 +659,95 @@ export default function ZakatCalculator() {
           {/* 3. Investments, Business & Deductions */}
           <div className="space-y-3">
             <h4 className="text-xs font-black uppercase tracking-widest text-slate-300">3. Investments, Business & Deductions ({activeCurrency.code})</h4>
-            <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
-              <div className="space-y-1.5">
-                <div className="flex items-center justify-between">
+            <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 sm:gap-4">
+              <div className="space-y-1.5 min-w-0">
+                <div className="flex flex-wrap items-center justify-between gap-1.5">
                   <label className="text-[11px] font-bold text-slate-400">Stocks, Funds & Halal Investments</label>
                   <select
                     value={investmentZakatablePct}
                     onChange={(e) => setInvestmentZakatablePct(Number(e.target.value))}
-                    className="bg-[#0a1624] border border-white/10 rounded-lg px-2 py-0.5 text-[10px] font-bold text-brand-primary outline-none"
+                    className="bg-[#0a1624] border border-white/15 rounded-lg px-2 py-1 text-[10px] font-bold text-brand-primary outline-none max-w-full"
                     title="Choose 100% for active trading or 25% proxy for long-term equity funds"
                   >
                     <option value={100}>100% (Active Trading)</option>
-                    <option value={25}>25% (Long-Term Holdings)</option>
+                    <option value={25}>25% (Long-Term)</option>
                   </select>
                 </div>
                 <input
                   type="number"
+                  inputMode="decimal"
                   min={0}
                   value={investments || ''}
                   onChange={(e) => setInvestments(Math.max(0, Number(e.target.value) || 0))}
-                  className="w-full min-h-[48px] bg-black/30 border border-white/10 rounded-xl px-4 text-white text-base font-bold outline-none focus:border-brand-primary/60 tabular-nums"
+                  className="w-full min-h-[48px] bg-black/30 border border-white/10 rounded-xl px-3.5 sm:px-4 text-white text-base font-bold outline-none focus:border-brand-primary/60 tabular-nums"
                   placeholder="0"
                 />
               </div>
 
-              <div className="space-y-1.5">
-                <label className="text-[11px] font-bold text-slate-400">Digital / Crypto Assets (Market Value)</label>
+              <div className="space-y-1.5 min-w-0">
+                <label className="text-[11px] font-bold text-slate-400 block">Digital / Crypto Assets (Market Value)</label>
                 <input
                   type="number"
+                  inputMode="decimal"
                   min={0}
                   value={cryptoAssets || ''}
                   onChange={(e) => setCryptoAssets(Math.max(0, Number(e.target.value) || 0))}
-                  className="w-full min-h-[48px] bg-black/30 border border-white/10 rounded-xl px-4 text-white text-base font-bold outline-none focus:border-brand-primary/60 tabular-nums"
+                  className="w-full min-h-[48px] bg-black/30 border border-white/10 rounded-xl px-3.5 sm:px-4 text-white text-base font-bold outline-none focus:border-brand-primary/60 tabular-nums"
                   placeholder="0"
                 />
               </div>
 
-              <div className="space-y-1.5">
-                <label className="text-[11px] font-bold text-slate-400">Business Trade Inventory & Stock</label>
+              <div className="space-y-1.5 min-w-0">
+                <label className="text-[11px] font-bold text-slate-400 block">Business Trade Inventory & Stock</label>
                 <input
                   type="number"
+                  inputMode="decimal"
                   min={0}
                   value={businessInventory || ''}
                   onChange={(e) => setBusinessInventory(Math.max(0, Number(e.target.value) || 0))}
-                  className="w-full min-h-[48px] bg-black/30 border border-white/10 rounded-xl px-4 text-white text-base font-bold outline-none focus:border-brand-primary/60 tabular-nums"
+                  className="w-full min-h-[48px] bg-black/30 border border-white/10 rounded-xl px-3.5 sm:px-4 text-white text-base font-bold outline-none focus:border-brand-primary/60 tabular-nums"
                   placeholder="0"
                 />
               </div>
 
-              <div className="space-y-1.5">
-                <label className="text-[11px] font-bold text-slate-400">Strong Receivables (Owed to You)</label>
+              <div className="space-y-1.5 min-w-0">
+                <label className="text-[11px] font-bold text-slate-400 block">Strong Receivables (Owed to You)</label>
                 <input
                   type="number"
+                  inputMode="decimal"
                   min={0}
                   value={receivables || ''}
                   onChange={(e) => setReceivables(Math.max(0, Number(e.target.value) || 0))}
-                  className="w-full min-h-[48px] bg-black/30 border border-white/10 rounded-xl px-4 text-white text-base font-bold outline-none focus:border-brand-primary/60 tabular-nums"
+                  className="w-full min-h-[48px] bg-black/30 border border-white/10 rounded-xl px-3.5 sm:px-4 text-white text-base font-bold outline-none focus:border-brand-primary/60 tabular-nums"
                   placeholder="0"
                 />
               </div>
             </div>
 
             <div className="space-y-1.5 pt-1">
-              <label className="text-[11px] font-bold text-rose-300">
+              <label className="text-[11px] font-bold text-rose-300 block">
                 Deductible Short-Term Debts & Immediate Bills Due Now
               </label>
               <input
                 type="number"
+                inputMode="decimal"
                 min={0}
                 value={shortTermDebts || ''}
                 onChange={(e) => setShortTermDebts(Math.max(0, Number(e.target.value) || 0))}
-                className="w-full min-h-[48px] bg-rose-950/20 border border-rose-400/25 rounded-xl px-4 text-white text-base font-bold outline-none focus:border-rose-400/60 tabular-nums"
+                className="w-full min-h-[48px] bg-rose-950/20 border border-rose-400/25 rounded-xl px-3.5 sm:px-4 text-white text-base font-bold outline-none focus:border-rose-400/60 tabular-nums"
                 placeholder="0"
               />
             </div>
           </div>
 
           {/* Summary Result Card */}
-          <div className="p-5 sm:p-6 rounded-2xl bg-black/30 border border-white/10 space-y-4">
+          <div className="p-4 sm:p-6 rounded-2xl bg-black/30 border border-white/10 space-y-4">
             <div className="space-y-2">
-              <div className="flex justify-between items-center text-xs">
+              <div className="flex flex-wrap justify-between items-center gap-1.5 text-xs">
                 <span className="text-slate-400 font-bold">
-                  Nisab Threshold ({nisabStandard === 'silver' ? `Silver ${silverNisabGrams}g` : `Gold ${GOLD_NISAB_GRAMS}g`})
+                  Nisab ({nisabStandard === 'silver' ? `Silver ${silverNisabGrams}g` : `Gold ${GOLD_NISAB_GRAMS}g`})
                 </span>
-                <span className="font-mono font-bold text-amber-300 tabular-nums">{formatMoney(activeNisabValue)}</span>
+                <span className="font-mono font-bold text-amber-300 tabular-nums break-words">{formatMoney(activeNisabValue)}</span>
               </div>
               <div className="h-2 w-full rounded-full bg-white/10 overflow-hidden">
                 <div
@@ -711,7 +755,7 @@ export default function ZakatCalculator() {
                   style={{ width: `${nisabProgressPct}%` }}
                 />
               </div>
-              <div className="flex justify-between items-center text-[11px]">
+              <div className="flex justify-between items-center text-[11px] leading-relaxed">
                 <span className={isAboveNisab ? 'text-emerald-400 font-bold' : 'text-slate-400'}>
                   {isAboveNisab
                     ? 'Net wealth meets Nisab — Zakat al-Mal (2.5%) applies after 1 lunar year (Hawl).'
@@ -720,55 +764,57 @@ export default function ZakatCalculator() {
               </div>
             </div>
 
-            <div className="grid grid-cols-1 sm:grid-cols-3 gap-3 pt-2 border-t border-white/10 text-sm">
-              <div>
+            <div className="grid grid-cols-2 sm:grid-cols-3 gap-3 pt-3 border-t border-white/10 text-sm">
+              <div className="min-w-0 p-2.5 sm:p-0 rounded-xl bg-white/[0.03] sm:bg-transparent">
                 <p className="text-[10px] uppercase tracking-wider text-slate-400 font-bold">Total Assets</p>
-                <p className="text-lg font-black text-white tabular-nums">{formatMoney(totalAssets)}</p>
+                <p className="text-sm sm:text-lg font-black text-white tabular-nums break-words mt-0.5">{formatMoney(totalAssets)}</p>
               </div>
-              <div>
-                <p className="text-[10px] uppercase tracking-wider text-slate-400 font-bold">Net Zakatable Wealth</p>
-                <p className="text-lg font-black text-white tabular-nums">{formatMoney(netAssets)}</p>
+              <div className="min-w-0 p-2.5 sm:p-0 rounded-xl bg-white/[0.03] sm:bg-transparent">
+                <p className="text-[10px] uppercase tracking-wider text-slate-400 font-bold">Net Wealth</p>
+                <p className="text-sm sm:text-lg font-black text-white tabular-nums break-words mt-0.5">{formatMoney(netAssets)}</p>
               </div>
-              <div className="sm:text-right">
+              <div className="col-span-2 sm:col-span-1 sm:text-right min-w-0 p-3 sm:p-0 rounded-xl bg-brand-primary/10 sm:bg-transparent border border-brand-primary/25 sm:border-0">
                 <p className="text-[10px] uppercase tracking-wider text-brand-primary font-black">Zakat Due (2.5%)</p>
-                <p className="text-2xl sm:text-3xl font-black text-brand-primary tabular-nums">{formatMoney(zakatDue)}</p>
+                <p className="text-2xl sm:text-3xl font-black text-brand-primary tabular-nums break-words mt-0.5">{formatMoney(zakatDue)}</p>
               </div>
             </div>
 
             {/* Hawl Anniversary + Actions */}
             <div className="pt-3 border-t border-white/10 flex flex-col lg:flex-row lg:items-center justify-between gap-3">
-              <div className="flex items-center gap-2">
-                <Calendar size={15} className="text-brand-primary shrink-0" />
-                <label className="text-xs font-semibold text-slate-300 whitespace-nowrap">Hawl Date:</label>
+              <div className="flex flex-col xs:flex-row sm:flex-row sm:items-center gap-2 w-full lg:w-auto">
+                <div className="flex items-center gap-2">
+                  <Calendar size={15} className="text-brand-primary shrink-0" />
+                  <label className="text-xs font-semibold text-slate-300 whitespace-nowrap">Hawl Date:</label>
+                </div>
                 <input
                   type="date"
                   value={hawlDate}
                   onChange={(e) => setHawlDate(e.target.value)}
-                  className="min-h-[38px] bg-black/40 border border-white/15 rounded-lg px-2.5 text-xs text-white outline-none focus:border-brand-primary"
+                  className="w-full sm:w-auto min-h-[42px] bg-black/40 border border-white/15 rounded-xl px-3 text-xs text-white outline-none focus:border-brand-primary"
                 />
               </div>
 
-              <div className="flex flex-wrap items-center gap-2">
+              <div className="grid grid-cols-2 sm:flex sm:flex-wrap items-center gap-2 w-full lg:w-auto">
                 <button
                   type="button"
                   onClick={handleCopySummary}
-                  className="min-h-[40px] px-3 py-2 rounded-xl bg-white/[0.06] hover:bg-white/[0.12] border border-white/10 text-xs font-bold text-white flex items-center gap-1.5 cursor-pointer"
+                  className="min-h-[44px] px-3 py-2 rounded-xl bg-white/[0.06] hover:bg-white/[0.12] border border-white/10 text-xs font-bold text-white flex items-center justify-center gap-1.5 cursor-pointer"
                 >
                   {copied ? <Check size={14} className="text-emerald-400" /> : <Copy size={14} />}
-                  <span>{copied ? 'Copied' : 'Copy Summary'}</span>
+                  <span>{copied ? 'Copied' : 'Copy'}</span>
                 </button>
                 <button
                   type="button"
                   onClick={handleSaveSnapshot}
-                  className="min-h-[40px] px-3 py-2 rounded-xl bg-white/[0.06] hover:bg-white/[0.12] border border-white/10 text-xs font-bold text-white flex items-center gap-1.5 cursor-pointer"
+                  className="min-h-[44px] px-3 py-2 rounded-xl bg-white/[0.06] hover:bg-white/[0.12] border border-white/10 text-xs font-bold text-white flex items-center justify-center gap-1.5 cursor-pointer"
                 >
                   <BookmarkCheck size={14} className="text-brand-primary" />
-                  <span>Save Snapshot</span>
+                  <span>Save</span>
                 </button>
                 <button
                   type="button"
                   onClick={handleResetAll}
-                  className="min-h-[40px] px-3 py-2 rounded-xl bg-white/[0.04] hover:bg-rose-500/15 border border-white/10 text-xs font-bold text-slate-300 hover:text-rose-200 flex items-center gap-1.5 cursor-pointer"
+                  className="col-span-2 sm:col-span-1 min-h-[44px] px-3 py-2 rounded-xl bg-white/[0.04] hover:bg-rose-500/15 border border-white/10 text-xs font-bold text-slate-300 hover:text-rose-200 flex items-center justify-center gap-1.5 cursor-pointer"
                 >
                   <RotateCcw size={14} />
                   <span>Reset</span>
@@ -818,11 +864,11 @@ export default function ZakatCalculator() {
       )}
 
       {activeTab === 'fitr' && (
-        <div className="space-y-6">
-          <div className="p-5 rounded-2xl bg-black/25 border border-white/10 space-y-5">
+        <div className="space-y-5">
+          <div className="p-4 sm:p-5 rounded-2xl bg-black/25 border border-white/10 space-y-5">
             <div className="space-y-1">
               <h4 className="text-base font-black text-white flex items-center gap-2">
-                <Users size={18} className="text-brand-primary" />
+                <Users size={18} className="text-brand-primary shrink-0" />
                 <span>Zakat al-Fitr Calculator ({activeCurrency.code})</span>
               </h4>
               <p className="text-xs text-slate-300 leading-relaxed">
@@ -830,11 +876,12 @@ export default function ZakatCalculator() {
               </p>
             </div>
 
-            <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
+            <div className="grid grid-cols-1 sm:grid-cols-2 gap-3.5 sm:gap-4">
               <div className="space-y-1.5">
-                <label className="text-xs font-bold text-slate-300">Household Members (Including Dependents)</label>
+                <label className="text-xs font-bold text-slate-300 block">Household Members (Including Dependents)</label>
                 <input
                   type="number"
+                  inputMode="numeric"
                   min={1}
                   value={householdCount || ''}
                   onChange={(e) => setHouseholdCount(Math.max(1, Math.floor(Number(e.target.value) || 1)))}
@@ -843,9 +890,10 @@ export default function ZakatCalculator() {
               </div>
 
               <div className="space-y-1.5">
-                <label className="text-xs font-bold text-slate-300">Rate per Person ({activeCurrency.code})</label>
+                <label className="text-xs font-bold text-slate-300 block">Rate per Person ({activeCurrency.code})</label>
                 <input
                   type="number"
+                  inputMode="decimal"
                   min={0}
                   step="any"
                   value={fitrPerPerson || ''}
@@ -856,9 +904,9 @@ export default function ZakatCalculator() {
             </div>
 
             <div className="pt-4 border-t border-white/10 flex flex-col sm:flex-row sm:items-center justify-between gap-4">
-              <div>
+              <div className="min-w-0">
                 <p className="text-[10px] font-black uppercase tracking-widest text-brand-primary">Total Zakat al-Fitr Due</p>
-                <p className="text-3xl font-black text-white tabular-nums">{formatMoney(fitrTotal)}</p>
+                <p className="text-2xl sm:text-3xl font-black text-white tabular-nums break-words mt-0.5">{formatMoney(fitrTotal)}</p>
               </div>
             </div>
           </div>

@@ -11,7 +11,7 @@ import { VoiceService } from '../services/voiceService';
 import {
   auth,
   signInWithGoogle,
-  signOut,
+  deleteUser,
   getAuthProviderKind,
   resetPasswordWithEmail,
   resendVerificationEmail,
@@ -29,17 +29,20 @@ interface SettingsViewProps {
   darkMode: boolean;
   setDarkMode: (val: boolean) => void;
   onLogout: () => void;
+  onAccountDeleted?: () => void;
   language: string;
   setLanguage: (val: string) => void;
 }
 
-export default function SettingsView({ theme, setTheme, darkMode, setDarkMode, onLogout, language, setLanguage }: SettingsViewProps) {
+export default function SettingsView({ theme, setTheme, darkMode, setDarkMode, onLogout, onAccountDeleted, language, setLanguage }: SettingsViewProps) {
   const navigate = useNavigate();
+  const [isDeletingAccount, setIsDeletingAccount] = useState(false);
   const [pendingConfirm, setPendingConfirm] = useState<{
     title: string;
     message: string;
     confirmLabel: string;
     variant: 'danger' | 'warning' | 'primary';
+    requireConfirmationText?: string;
     onConfirm: () => Promise<void> | void;
   } | null>(null);
 
@@ -481,11 +484,11 @@ export default function SettingsView({ theme, setTheme, darkMode, setDarkMode, o
     await notificationService.scheduleDailyAdhkarAndDuaReminders();
   };
 
-  const handleSettingsGoogleSwitch = async () => {
+  const executeSettingsGoogleSwitch = async () => {
+    setPendingConfirm(null);
     try {
       setGoogleAuthLoading(true);
       setGoogleAuthFeedback(null);
-      await signOut(auth);
       const { user } = await signInWithGoogle();
       setGoogleAuthFeedback({
         type: 'success',
@@ -494,11 +497,59 @@ export default function SettingsView({ theme, setTheme, darkMode, setDarkMode, o
     } catch (err: any) {
       setGoogleAuthFeedback({
         type: 'error',
-        message: err?.cancelled ? 'Google account switch cancelled.' : (err?.message || 'Could not switch Google account.'),
+        message: err?.cancelled ? 'Google account switch cancelled. You remain signed in.' : (err?.message || 'Could not switch Google account.'),
       });
     } finally {
       setGoogleAuthLoading(false);
     }
+  };
+
+  const handleSettingsGoogleSwitch = () => {
+    setPendingConfirm({
+      title: 'Switch Google Account?',
+      message: 'Choose another Google account to sign into Habibi Sanctuary. If you cancel, you will stay signed in to your current account.',
+      confirmLabel: 'Switch Account',
+      variant: 'warning',
+      onConfirm: executeSettingsGoogleSwitch,
+    });
+  };
+
+  const executeSettingsDeleteAccount = async () => {
+    const activeUser = auth.currentUser;
+    if (!activeUser) return;
+    setPendingConfirm(null);
+    setIsDeletingAccount(true);
+    try {
+      await offlineService.clearCache().catch(() => {});
+      await deleteUser(activeUser);
+      notificationService.notify('Account Deleted', 'Your account and data have been permanently deleted.', 'system');
+      if (onAccountDeleted) {
+        await onAccountDeleted();
+      } else {
+        window.location.reload();
+      }
+    } catch (err: any) {
+      const msg =
+        err?.code === 'auth/requires-recent-login'
+          ? 'For your security, please sign out and sign back in before deleting your account.'
+          : (err?.message || 'Could not delete account right now.');
+      setGoogleAuthFeedback({ type: 'error', message: msg });
+      notificationService.notify('Delete Account Notice', msg, 'system');
+    } finally {
+      setIsDeletingAccount(false);
+    }
+  };
+
+  const handleSettingsDeleteAccount = () => {
+    if (!auth.currentUser) return;
+    setPendingConfirm({
+      title: 'Delete Account Permanently?',
+      message: 'This will permanently erase your Habibi Sanctuary account, Hasanat, bookmarks, and settings. This action cannot be undone.',
+      confirmLabel: 'Delete Permanently',
+      variant: 'danger',
+      requireConfirmationText: 'DELETE',
+      onConfirm: executeSettingsDeleteAccount,
+    });
   };
 
   const handleSettingsPasswordReset = async (e?: React.FormEvent) => {
@@ -1812,7 +1863,7 @@ export default function SettingsView({ theme, setTheme, darkMode, setDarkMode, o
         </button>
       </section>
 
-      {/* Logout Section */}
+      {/* Logout & Delete Account Section */}
       <section className="space-y-3">
         <h3 className="text-[11px] font-bold uppercase tracking-[0.25em] text-red-400/80 flex items-center gap-2.5">
           <LogOut size={14} /> Critical Actions
@@ -1825,11 +1876,30 @@ export default function SettingsView({ theme, setTheme, darkMode, setDarkMode, o
             <LogOut size={22} className="text-red-400" />
             <div>
               <p className="font-black text-slate-100">Sign Out of Sanctuary</p>
-              <p className="text-xs text-red-400/70 font-medium">Safe departure from your digital session</p>
+              <p className="text-xs text-red-400/70 font-medium">You stay signed in automatically unless you confirm sign out</p>
             </div>
           </div>
           <ArrowRight size={18} className="text-red-400 group-hover:translate-x-1 transition-transform" />
         </button>
+
+        {auth.currentUser && (
+          <button
+            onClick={handleSettingsDeleteAccount}
+            disabled={isDeletingAccount}
+            className="w-full flex items-center justify-between py-4 border-b border-rose-500/20 hover:border-rose-500/50 transition-all group cursor-pointer disabled:opacity-50"
+          >
+            <div className="flex items-center gap-4 text-left">
+              <Trash2 size={22} className="text-rose-500" />
+              <div>
+                <p className="font-black text-rose-400">
+                  {isDeletingAccount ? 'Deleting Account...' : 'Delete Account Permanently'}
+                </p>
+                <p className="text-xs text-rose-400/70 font-medium">Permanently erase your account and personal records</p>
+              </div>
+            </div>
+            <ArrowRight size={18} className="text-rose-500 group-hover:translate-x-1 transition-transform" />
+          </button>
+        )}
       </section>
 
       <div className="pt-12 text-center space-y-4">
@@ -1844,6 +1914,7 @@ export default function SettingsView({ theme, setTheme, darkMode, setDarkMode, o
         message={pendingConfirm?.message || ''}
         confirmLabel={pendingConfirm?.confirmLabel || 'Confirm'}
         variant={pendingConfirm?.variant || 'warning'}
+        requireConfirmationText={pendingConfirm?.requireConfirmationText}
         onConfirm={() => pendingConfirm?.onConfirm()}
         onCancel={() => setPendingConfirm(null)}
       />

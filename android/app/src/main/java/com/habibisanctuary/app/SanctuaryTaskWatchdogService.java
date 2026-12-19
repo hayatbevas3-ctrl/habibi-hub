@@ -22,7 +22,7 @@ public class SanctuaryTaskWatchdogService extends Service {
 
     @Override
     public int onStartCommand(Intent intent, int flags, int startId) {
-        return START_NOT_STICKY;
+        return START_STICKY;
     }
 
     @Override
@@ -33,7 +33,11 @@ public class SanctuaryTaskWatchdogService extends Service {
         } catch (Exception ignored) {
         }
         try {
-            SanctuaryPushSyncReceiver.scheduleNext(appCtx, 15_000L);
+            SanctuaryPushSyncReceiver.scheduleNext(appCtx, 5_000L);
+        } catch (Exception ignored) {
+        }
+        try {
+            SanctuaryLivePushService.startIfConfigured(appCtx);
         } catch (Exception ignored) {
         }
         super.onTaskRemoved(rootIntent);

@@ -6,6 +6,15 @@ import './index.css';
 import './lib/api.ts';
 import { testConnection } from './lib/sanctuaryAuth.ts';
 import ErrorBoundary from './components/ErrorBoundary.tsx';
+import { attemptChunkRecoveryReload } from './lib/lazyWithRetry.ts';
+
+// Recover cleanly if Vite dev deps or production chunks rotate while a tab is open
+if (typeof window !== 'undefined') {
+  window.addEventListener('vite:preloadError', (event) => {
+    event.preventDefault();
+    attemptChunkRecoveryReload();
+  });
+}
 
 // Initialize connectivity test
 testConnection();

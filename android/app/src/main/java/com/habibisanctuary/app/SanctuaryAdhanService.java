@@ -97,12 +97,15 @@ public class SanctuaryAdhanService extends Service {
         String channelId = SanctuaryAlarmReceiver.normalizeChannelId(
             intent.getStringExtra(SanctuaryAlarmReceiver.EXTRA_CHANNEL_ID)
         );
-        boolean isTahajjud = "tahajjud_v2".equals(channelId);
+        boolean isTahajjud = "tahajjud_v4".equals(channelId);
         String actionUrl = intent.getStringExtra(SanctuaryAlarmReceiver.EXTRA_ACTION_URL);
         String prayerName = intent.getStringExtra(SanctuaryAlarmReceiver.EXTRA_PRAYER_NAME);
         String prayerTime = intent.getStringExtra(SanctuaryAlarmReceiver.EXTRA_PRAYER_TIME);
         String adhanUrl = intent.getStringExtra(SanctuaryAlarmReceiver.EXTRA_ADHAN_URL);
         boolean isExactAdhan = intent.getBooleanExtra(SanctuaryAlarmReceiver.EXTRA_IS_EXACT_ADHAN, !isTahajjud);
+        if (!isTahajjud && isExactAdhan) {
+            channelId = "prayer_adhan_v5";
+        }
 
         if (title == null || title.trim().isEmpty()) {
             if (isTahajjud) {
@@ -127,14 +130,17 @@ public class SanctuaryAdhanService extends Service {
         Notification notif = buildNotification(
             title, body, channelId, actionUrl, prayerName, prayerTime, isExactAdhan, adhanUrl, true
         );
+        boolean promotedToForeground = false;
         try {
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
                 startForeground(FOREGROUND_NOTIF_ID, notif, ServiceInfo.FOREGROUND_SERVICE_TYPE_MEDIA_PLAYBACK);
             } else {
                 startForeground(FOREGROUND_NOTIF_ID, notif);
             }
+            promotedToForeground = true;
         } catch (Exception e) {
-            // If Android 14+ blocks background foreground-service promotion, emit an audible high-priority alarm notification instead of a silent one.
+            // If Android 14+ blocks background foreground-service promotion, emit an audible high-priority alarm notification
+            // on prayer_adhan_v5 (which carries bundled R.raw.adhan_sanctuary) AND still play Adhan audio via MediaPlayer.
             try {
                 Notification audibleFallback = buildNotification(
                     title, body, channelId, actionUrl, prayerName, prayerTime, isExactAdhan, adhanUrl, false
@@ -143,13 +149,13 @@ public class SanctuaryAdhanService extends Service {
                 if (nm != null) nm.notify(FOREGROUND_NOTIF_ID, audibleFallback);
                 triggerSingleFallbackVibration();
             } catch (Exception ignored) {}
-            stopSelf();
-            return START_NOT_STICKY;
         }
 
         acquireWakeLock();
         requestAlarmAudioFocus();
-        startAlarmVibration();
+        if (promotedToForeground) {
+            startAlarmVibration();
+        }
         startAdhanAudio(adhanUrl);
 
         mainHandler.removeCallbacks(stopTimeoutRunnable);
@@ -170,7 +176,7 @@ public class SanctuaryAdhanService extends Service {
             item.put("triggerAtMs", triggerAtMs);
             item.put("title", "Tahajjud Snooze Reminder (" + timeLabel + ")");
             item.put("body", "Your 10-minute Tahajjud snooze is complete. Rise for Qiyam Al-Layl and make Du'a.");
-            item.put("channelId", "tahajjud_v2");
+            item.put("channelId", "tahajjud_v4");
             item.put("actionUrl", actionUrl);
             item.put("prayerName", "Tahajjud");
             item.put("prayerTime", timeLabel);
@@ -195,7 +201,7 @@ public class SanctuaryAdhanService extends Service {
         String adhanUrl,
         boolean silentForMediaPlayer
     ) {
-        boolean isTahajjud = "tahajjud_v2".equals(channelId);
+        boolean isTahajjud = "tahajjud_v4".equals(channelId);
 
         Intent openIntent = new Intent(this, MainActivity.class);
         openIntent.setFlags(Intent.FLAG_ACTIVITY_NEW_TASK | Intent.FLAG_ACTIVITY_CLEAR_TOP | Intent.FLAG_ACTIVITY_SINGLE_TOP);
@@ -256,7 +262,7 @@ public class SanctuaryAdhanService extends Service {
         } else {
             builder.setSilent(false);
             builder.setDefaults(NotificationCompat.DEFAULT_VIBRATE | NotificationCompat.DEFAULT_LIGHTS);
-            Uri soundUri = SanctuaryAlarmReceiver.resolveSoundUri(channelId);
+            Uri soundUri = SanctuaryAlarmReceiver.resolveSoundUri(this, channelId);
             if (soundUri != null) {
                 builder.setSound(soundUri);
             }

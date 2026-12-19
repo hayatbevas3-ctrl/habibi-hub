@@ -25,6 +25,7 @@ import {
   firebaseAuth,
   firebaseDb,
   googleAuthProvider,
+  ensurePersistentAuthSession,
   testConnection as testFirebaseConnection,
 } from './firebase.ts';
 import { NativeAudioBridge } from '../services/nativeAudioService.ts';
@@ -279,6 +280,7 @@ export async function signUpWithEmail(
 ): Promise<{ user: SanctuaryUser; isNewUser: boolean }> {
   const cleanEmail = email.trim();
   const cleanName = (displayName || '').trim() || cleanEmail.split('@')[0] || 'Sanctuary Pilgrim';
+  await ensurePersistentAuthSession();
   const userCred = await createUserWithEmailAndPassword(firebaseAuth, cleanEmail, password);
   queueNewUserTourIfEligible(userCred.user.uid);
 
@@ -306,6 +308,7 @@ export async function signInWithEmail(
   password: string
 ): Promise<{ user: SanctuaryUser; isNewUser: boolean }> {
   const cleanEmail = email.trim();
+  await ensurePersistentAuthSession();
   const userCred = await signInWithEmailAndPassword(firebaseAuth, cleanEmail, password);
   const { isNewUser } = await provisionUserInFirestoreSafe(userCred.user);
   return { user: userCred.user as SanctuaryUser, isNewUser };
@@ -384,6 +387,7 @@ export async function signInWithGoogle(): Promise<{ user: SanctuaryUser; isNewUs
   // 1. Inside Android APK/AAB (Capacitor WebView): exclusively use native Google Sign-In
   // (no Chrome browser redirect, zero origin_mismatch errors)
   if (NativeAudioBridge.hasGoogleSignIn()) {
+    await ensurePersistentAuthSession();
     const res = await NativeAudioBridge.signInWithGoogleNative(FIREBASE_CONFIG.oAuthClientId);
     if (res.cancelled) {
       const err: any = new Error('Google Sign-In was cancelled.');
@@ -517,14 +521,53 @@ export async function updateProfile(
 export async function deleteUser(user: FirebaseUser): Promise<void> {
   const activeUser = firebaseAuth.currentUser || user;
   if (!activeUser?.uid) return;
+  const uid = activeUser.uid;
+
+  // Unregister Android closed-app push & Web Push before erasing auth token
+  if (NativeAudioBridge.isAndroidNative()) {
+    NativeAudioBridge.clearBackgroundPushSync();
+    try {
+      const deviceId = localStorage.getItem('sanctuary_android_device_id') || '';
+      const idToken = await activeUser.getIdToken().catch(() => null);
+      if (idToken) {
+        await apiFetch('/api/push/unregister-android-device', {
+          method: 'POST',
+          headers: {
+            'Content-Type': 'application/json',
+            Authorization: `Bearer ${idToken}`,
+          },
+          body: JSON.stringify({ deviceId }),
+        }).catch(() => {});
+      }
+    } catch {}
+  }
   try {
-    await deleteDoc(doc(firebaseDb, 'users', activeUser.uid, 'private', 'info'));
+    if (typeof navigator !== 'undefined' && 'serviceWorker' in navigator) {
+      const reg = await navigator.serviceWorker.getRegistration().catch(() => null);
+      const sub = reg?.pushManager ? await reg.pushManager.getSubscription().catch(() => null) : null;
+      await apiFetch('/api/push/unsubscribe', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ endpoint: sub?.endpoint, userId: uid }),
+      }).catch(() => {});
+    }
+  } catch {}
+
+  try {
+    await deleteDoc(doc(firebaseDb, 'users', uid, 'private', 'info'));
   } catch {}
   try {
-    await deleteDoc(doc(firebaseDb, 'users', activeUser.uid));
+    await deleteDoc(doc(firebaseDb, 'users', uid));
   } catch {}
   await firebaseDeleteUser(activeUser);
-  await signOut();
+  if (NativeAudioBridge.hasGoogleSignIn()) {
+    NativeAudioBridge.signOutGoogleNative(FIREBASE_CONFIG.oAuthClientId);
+  }
+  setActiveStorageUid('');
+  clearCrossAccountSessionKeys();
+  if (typeof window !== 'undefined') {
+    window.dispatchEvent(new CustomEvent('sanctuary_account_switched', { detail: { prevUid: uid, nextUid: '' } }));
+  }
 }
 
 export async function completeAuthWithSessionToken(_token: string): Promise<SanctuaryUser | null> {

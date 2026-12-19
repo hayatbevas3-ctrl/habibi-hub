@@ -1,6 +1,7 @@
 export type AdminTabId =
   | 'analytics'
   | 'users'
+  | 'paytrust_payments'
   | 'database'
   | 'khatam_videos'
   | 'haramain_videos'

@@ -221,11 +221,11 @@ export default function IslamicFinanceView({ isPremium = false, onShowPremium }:
             animate={{ opacity: 1, y: 0 }}
             exit={{ opacity: 0, y: -12 }}
           >
-            <div className="grid grid-cols-1 lg:grid-cols-3 gap-8">
-              <div className="lg:col-span-2">
+            <div className="grid grid-cols-1 lg:grid-cols-3 gap-5 sm:gap-8">
+              <div className="lg:col-span-2 min-w-0">
                 <ZakatCalculator />
               </div>
-              <div className="p-6 sm:p-7 rounded-3xl bg-gradient-to-br from-brand-sidebar/90 via-[#081b28]/85 to-brand-depth/95 border border-white/10 shadow-xl space-y-6 h-fit">
+              <div data-keep-dark className="p-5 sm:p-7 rounded-2xl sm:rounded-3xl bg-gradient-to-br from-[#0b1829]/95 via-[#081b28]/95 to-[#06121e]/98 border border-white/10 shadow-xl space-y-6 h-fit min-w-0">
                 <div className="space-y-3 border-b border-white/10 pb-6">
                   <Leaf size={24} className="text-emerald-400" />
                   <h4 className="text-lg font-black text-white uppercase tracking-tight">Wealth Purification</h4>

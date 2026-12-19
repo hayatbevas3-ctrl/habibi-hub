@@ -16,10 +16,13 @@ import {
   ShoppingBag,
   Play,
   X,
-  CircleDot
+  CircleDot,
+  Volume2,
+  SlidersHorizontal
 } from 'lucide-react';
 import { notificationService, AppNotification } from '../services/notificationService';
 import { navigateToNotificationTarget } from '../services/notificationNavigation';
+import { NativeAudioBridge } from '../services/nativeAudioService';
 
 type NotificationFilter = 'all' | 'unread' | 'system' | 'community' | 'prayers' | 'market_khatam';
 
@@ -50,12 +53,15 @@ export default function NotificationsView() {
     notificationGranted: boolean;
     exactAlarmsGranted: boolean;
     batteryOptimizationIgnored: boolean;
+    livePushActive: boolean;
   }>({
     isNative: false,
     notificationGranted: true,
     exactAlarmsGranted: true,
-    batteryOptimizationIgnored: true
+    batteryOptimizationIgnored: true,
+    livePushActive: false
   });
+  const [closedAppTestFeedback, setClosedAppTestFeedback] = useState<string | null>(null);
   const [dailyToggles, setDailyToggles] = useState<{ khatam: boolean; premium: boolean; noortalk: boolean }>(() =>
     notificationService.getCategoryReminderSettings()
   );
@@ -296,12 +302,39 @@ export default function NotificationsView() {
         <div className="flex flex-wrap items-center gap-2">
           <button
             type="button"
-            onClick={() => notificationService.triggerTestLockScreenNotification()}
+            onClick={() => void notificationService.triggerTestLockScreenNotification()}
             className="min-h-[44px] px-4 py-2 rounded-xl bg-white/5 border border-brand-primary/35 text-brand-primary hover:bg-brand-primary/15 font-semibold text-xs sm:text-sm transition-all flex items-center gap-2 cursor-pointer whitespace-nowrap shrink-0"
           >
-            <Bell size={15} />
-            <span>Test Lock-Screen</span>
+            <Volume2 size={15} />
+            <span>Test Loud Alert</span>
           </button>
+          <button
+            type="button"
+            onClick={async () => {
+              const ok = await notificationService.triggerTestClosedAppLoudNotification(5);
+              if (ok) {
+                setClosedAppTestFeedback('Scheduled! Lock your phone or close the app now — a loud alert will ring in 5 seconds.');
+                setTimeout(() => setClosedAppTestFeedback(null), 8000);
+              } else {
+                setClosedAppTestFeedback('Please tap "Allow Alerts" first so closed-app notifications can ring.');
+                setTimeout(() => setClosedAppTestFeedback(null), 5000);
+              }
+            }}
+            className="min-h-[44px] px-4 py-2 rounded-xl bg-emerald-500/15 border border-emerald-400/35 text-emerald-200 hover:bg-emerald-500/25 font-semibold text-xs sm:text-sm transition-all flex items-center gap-2 cursor-pointer whitespace-nowrap shrink-0"
+          >
+            <Bell size={15} />
+            <span>Test Closed-App (5s)</span>
+          </button>
+          {nativeReadiness.isNative && (
+            <button
+              type="button"
+              onClick={() => NativeAudioBridge.openAppNotificationSettings()}
+              className="min-h-[44px] px-3.5 py-2 rounded-xl bg-white/5 border border-white/15 text-slate-200 hover:bg-white/10 font-semibold text-xs sm:text-sm transition-all flex items-center gap-2 cursor-pointer whitespace-nowrap shrink-0"
+            >
+              <SlidersHorizontal size={14} />
+              <span>Sound Settings</span>
+            </button>
+          )}
           {unreadCount > 0 && (
             <button
               type="button"
@@ -325,6 +358,20 @@ export default function NotificationsView() {
         </div>
       </header>
 
+      {closedAppTestFeedback && (
+        <div className="bg-emerald-500/15 border border-emerald-400/35 px-4 py-3 rounded-2xl text-xs sm:text-sm text-emerald-100 font-medium flex items-center justify-between gap-3">
+          <span>{closedAppTestFeedback}</span>
+          <button
+            type="button"
+            onClick={() => setClosedAppTestFeedback(null)}
+            className="text-emerald-200 hover:text-white p-1"
+            aria-label="Dismiss message"
+          >
+            <X size={15} />
+          </button>
+        </div>
+      )}
+
       {/* Permission Request Strip (Web & Native Android APK) */}
       {(nativeReadiness.isNative ? !nativeReadiness.notificationGranted : typeof Notification !== 'undefined' && permissionStatus !== 'granted') && (
         <div className="bg-amber-500/10 border border-amber-500/25 px-4 py-3.5 rounded-2xl flex flex-col sm:flex-row sm:items-center justify-between gap-3">
@@ -345,7 +392,7 @@ export default function NotificationsView() {
       {nativeReadiness.isNative && (!nativeReadiness.exactAlarmsGranted || !nativeReadiness.batteryOptimizationIgnored) && (
         <div className="bg-emerald-500/10 border border-emerald-500/25 px-4 py-3.5 rounded-2xl flex flex-col sm:flex-row sm:items-center justify-between gap-3">
           <p className="text-xs sm:text-sm text-emerald-100 font-medium">
-            Allow exact background alarms & unrestricted battery mode so Adhan and prayer alerts fire reliably while locked or closed.
+            Allow exact background alarms &amp; unrestricted battery mode so chat messages, NoorTalk, and prayer alerts ring loud and clear even when the app is closed.
           </p>
           <div className="flex flex-wrap items-center gap-2 shrink-0">
             {!nativeReadiness.exactAlarmsGranted && (

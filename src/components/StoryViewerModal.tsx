@@ -24,6 +24,7 @@ import { AdminConfigService } from '../services/adminConfigService.ts';
 import { auth, onAuthStateChanged } from '../lib/sanctuaryAuth.ts';
 import { formatStoryTimeRemaining, isStoryExpired } from '../lib/storyExpiry.ts';
 import { getUserScopedItem, resolveStorageUid, setUserScopedItem } from '../lib/userStorage.ts';
+import { notificationService } from '../services/notificationService.ts';
 
 const playHapticAudio = (type: 'like' | 'publish' | 'swipe' | 'send') => {
   try {
@@ -448,10 +449,10 @@ export const StoryViewerModal: React.FC<StoryViewerModalProps> = ({
 
   if (!isOpen || !currentStory) return null;
 
-  const isAdmin = AdminConfigService.isAdminUser(currentUser);
-  const isAuthor = currentUser && (
-    currentUser.uid === currentStory.userId ||
-    isAdmin
+  const isAuthor = Boolean(
+    currentUser?.uid &&
+    currentStory?.userId &&
+    currentUser.uid === currentStory.userId
   );
 
   const ringGradient = currentStory.ringStyle || 'from-amber-400 via-rose-500 to-emerald-400';
@@ -543,6 +544,16 @@ export const StoryViewerModal: React.FC<StoryViewerModalProps> = ({
         commentsCount: increment(1)
       }).catch(() => {});
 
+      if (currentStory.userId && currentStory.userId !== auth.currentUser.uid) {
+        void notificationService.dispatchStoryCommentNotification({
+          recipientId: currentStory.userId,
+          commenterId: auth.currentUser.uid,
+          commenterName: newCommentObj.userName,
+          storyId: currentStory.id,
+          commentText: textToSend,
+        });
+      }
+
       if (addHasanat) addHasanat(2);
 
       try {
@@ -564,9 +575,11 @@ export const StoryViewerModal: React.FC<StoryViewerModalProps> = ({
     }
   };
 
-  // Delete a comment from the sub-collection
+  // Delete a comment from the sub-collection (strictly comment owner only)
   const handleDeleteComment = async (commentId: string) => {
-    if (!currentStory?.id) return;
+    if (!currentStory?.id || !currentUser?.uid) return;
+    const targetComment = comments.find(c => c.id === commentId);
+    if (!targetComment || targetComment.userId !== currentUser.uid) return;
     setComments(prev => prev.filter(c => c.id !== commentId));
     
     // Update local cache
@@ -597,6 +610,7 @@ export const StoryViewerModal: React.FC<StoryViewerModalProps> = ({
   };
 
   const handleDelete = () => {
+    if (!isAuthor) return;
     if (onDeleteStory && currentStory) {
       onDeleteStory(currentStory.id);
       setShowDeleteConfirm(false);
@@ -847,9 +861,10 @@ export const StoryViewerModal: React.FC<StoryViewerModalProps> = ({
                     </div>
                   ) : (
                     comments.map((comment) => {
-                      const isCommentAuthor = currentUser && (
-                        currentUser.uid === comment.userId ||
-                        isAdmin
+                      const isCommentAuthor = Boolean(
+                        currentUser?.uid &&
+                        comment.userId &&
+                        currentUser.uid === comment.userId
                       );
 
                       return (

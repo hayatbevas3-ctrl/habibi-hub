@@ -20,11 +20,17 @@ import {
   X,
   Filter,
   Mic,
-  MicOff
+  MicOff,
+  Play,
+  Pause,
+  Loader2
 } from 'lucide-react';
 import SurahDetail from './SurahDetail';
 import JuzDetail from './JuzDetail';
 import { offlineService } from '../services/offlineService';
+import { QuranAudioService, QuranAudioState } from '../services/quranAudioService';
+import { notificationService } from '../services/notificationService';
+import { resolveReciterInfo } from '../constants';
 
 interface QuranViewProps {
   selectedSurah: Surah | null;
@@ -77,6 +83,29 @@ export default function QuranView({
     return location.state?.juzIndex || null;
   });
   const [downloadedSurahs, setDownloadedSurahs] = useState<Set<number>>(new Set());
+  const [audioState, setAudioState] = useState<QuranAudioState>(QuranAudioService.getState());
+
+  useEffect(() => {
+    return QuranAudioService.subscribe((s) => setAudioState(s));
+  }, []);
+
+  const handlePlayToggleSurah = (e: React.MouseEvent, surah: Surah) => {
+    e.stopPropagation();
+    const isCurrentSurah = audioState.currentTrack?.surahNumber === surah.number;
+    if (isCurrentSurah) {
+      QuranAudioService.togglePlay();
+      return;
+    }
+    const started = QuranAudioService.playSurah(surah, selectedReciter, 1, true);
+    if (!started) {
+      const rec = resolveReciterInfo(selectedReciter);
+      notificationService.notify(
+        'Surah Recording Unavailable',
+        `${rec.name}'s archive does not include Surah ${surah.englishName}. Switch to Mishary Alafasy or another 114-Surah reciter to play it.`,
+        'system'
+      );
+    }
+  };
 
   // Setup Web Speech API for voice search
   useEffect(() => {
@@ -222,6 +251,7 @@ export default function QuranView({
       <SurahDetail 
         surah={selectedSurah} 
         onBack={() => onSelectSurah(null)} 
+        onSelectSurah={onSelectSurah}
         bookmarks={bookmarks} 
         onToggleBookmark={onToggleBookmark}
         selectedReciter={selectedReciter}
@@ -527,37 +557,83 @@ export default function QuranView({
               </button>
             </div>
           ) : (
-            <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-x-6 gap-y-1">
-              {filteredSurahs.map((surah) => (
-                <button
-                  type="button"
-                  key={surah.number}
-                  onClick={() => onSelectSurah(surah)}
-                  className="group py-3.5 px-1 border-b border-white/[0.08] hover:border-brand-primary/50 transition-all text-left flex items-center justify-between cursor-pointer min-h-[72px]"
-                >
-                  <div className="flex items-center gap-3.5 min-w-0">
-                    <div className="w-9 h-9 rounded-full border border-brand-primary/35 group-hover:bg-brand-primary flex items-center justify-center text-brand-primary group-hover:text-brand-depth font-bold text-xs tabular-nums shrink-0 transition-colors">
-                      {surah.number}
-                    </div>
-                    <div className="min-w-0">
-                      <h3 className="font-bold text-slate-100 text-sm sm:text-base group-hover:text-brand-primary transition-colors truncate">
-                        {surah.englishName}
-                      </h3>
-                      <div className="flex items-center gap-2 text-[11px] text-slate-400">
-                        <span>{surah.revelationType} · {surah.numberOfAyahs} Ayahs</span>
-                        {downloadedSurahs.has(surah.number) && (
-                          <span className="inline-flex items-center gap-1 text-[10px] text-emerald-400 font-medium">
-                            <WifiOff size={10} /> Offline
-                          </span>
+            <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-x-6 gap-y-1.5">
+              {filteredSurahs.map((surah) => {
+                const isThisSurahLoaded = audioState.currentTrack?.surahNumber === surah.number;
+                const isThisSurahPlaying = isThisSurahLoaded && audioState.isPlaying;
+                const isThisSurahLoading = isThisSurahLoaded && audioState.isLoading;
+
+                return (
+                  <div
+                    key={surah.number}
+                    onClick={() => onSelectSurah(surah)}
+                    role="button"
+                    tabIndex={0}
+                    onKeyDown={(e) => {
+                      if (e.key === 'Enter' || e.key === ' ') {
+                        e.preventDefault();
+                        onSelectSurah(surah);
+                      }
+                    }}
+                    className={`group py-3 px-2 rounded-xl border-b transition-all text-left flex items-center justify-between gap-2 cursor-pointer min-h-[72px] ${
+                      isThisSurahLoaded
+                        ? 'border-brand-primary/60 bg-brand-primary/[0.08]'
+                        : 'border-white/[0.08] hover:border-brand-primary/50 hover:bg-white/[0.02]'
+                    }`}
+                  >
+                    <div className="flex items-center gap-3 min-w-0 flex-1">
+                      <button
+                        type="button"
+                        onClick={(e) => handlePlayToggleSurah(e, surah)}
+                        aria-label={isThisSurahPlaying ? `Pause Surah ${surah.englishName}` : `Play Surah ${surah.englishName}`}
+                        title={isThisSurahPlaying ? `Pause Surah ${surah.englishName}` : `Play Surah ${surah.englishName}`}
+                        className={`w-10 h-10 rounded-full flex items-center justify-center shrink-0 transition-all cursor-pointer active:scale-95 ${
+                          isThisSurahPlaying
+                            ? 'bg-brand-primary text-brand-depth shadow-md shadow-brand-primary/30'
+                            : isThisSurahLoaded
+                              ? 'bg-brand-primary/25 text-brand-primary border border-brand-primary/60'
+                              : 'border border-brand-primary/35 text-brand-primary hover:bg-brand-primary hover:text-brand-depth'
+                        }`}
+                      >
+                        {isThisSurahLoading ? (
+                          <Loader2 size={15} className="animate-spin" />
+                        ) : isThisSurahPlaying ? (
+                          <Pause size={15} fill="currentColor" />
+                        ) : (
+                          <Play size={15} fill="currentColor" className="ml-0.5" />
                         )}
+                      </button>
+
+                      <div className="min-w-0">
+                        <div className="flex items-center gap-1.5 min-w-0">
+                          <span className="text-[11px] font-bold text-brand-primary/90 tabular-nums shrink-0">
+                            {surah.number}.
+                          </span>
+                          <h3 className={`font-bold text-sm sm:text-base transition-colors truncate ${isThisSurahLoaded ? 'text-brand-primary' : 'text-slate-100 group-hover:text-brand-primary'}`}>
+                            {surah.englishName}
+                          </h3>
+                        </div>
+                        <div className="flex items-center gap-2 text-[11px] text-slate-400">
+                          <span>{surah.revelationType} · {surah.numberOfAyahs} Ayahs</span>
+                          {isThisSurahPlaying && (
+                            <span className="text-[10px] text-brand-primary font-bold uppercase tracking-wider">
+                              Playing
+                            </span>
+                          )}
+                          {downloadedSurahs.has(surah.number) && (
+                            <span className="inline-flex items-center gap-1 text-[10px] text-emerald-400 font-medium">
+                              <WifiOff size={10} /> Offline
+                            </span>
+                          )}
+                        </div>
                       </div>
                     </div>
+                    <div className="text-right pl-1 shrink-0">
+                      <p className="arabic-text text-xl md:text-2xl font-bold text-brand-primary">{surah.name}</p>
+                    </div>
                   </div>
-                  <div className="text-right pl-2 shrink-0">
-                    <p className="arabic-text text-xl md:text-2xl font-bold text-brand-primary">{surah.name}</p>
-                  </div>
-                </button>
-              ))}
+                );
+              })}
             </div>
           )}
         </div>
@@ -632,19 +708,58 @@ export default function QuranView({
                   </div>
                 </div>
 
-                <div className="flex items-center justify-between pt-2">
+                <div className="flex items-center justify-between gap-2 pt-2">
                   <span className="text-[11px] text-slate-400 flex items-center gap-1.5 tabular-nums">
                     <FileText size={12} className="text-brand-primary" /> Pages {juz.startPage}–{juz.endPage}
                   </span>
 
-                  <button
-                    type="button"
-                    onClick={() => setSelectedJuz(juz.index)}
-                    className="min-h-[36px] px-4 py-1.5 bg-brand-primary text-brand-depth font-bold text-xs rounded-full hover:opacity-95 transition-opacity flex items-center gap-1.5 cursor-pointer"
-                  >
-                    <span>Read Entire Juz</span>
-                    <ArrowRight size={12} />
-                  </button>
+                  <div className="flex items-center gap-2">
+                    {juz.surahs[0] && (() => {
+                      const firstSurah = SURAH_LIST.find(sl => sl.number === juz.surahs[0].surahNumber);
+                      if (!firstSurah) return null;
+                      const isPlayingJuzStart =
+                        audioState.isPlaying && audioState.currentTrack?.surahNumber === firstSurah.number;
+                      return (
+                        <button
+                          type="button"
+                          onClick={(e) => {
+                            e.stopPropagation();
+                            if (isPlayingJuzStart) {
+                              QuranAudioService.pause();
+                            } else {
+                              const ok = QuranAudioService.playSurah(
+                                firstSurah,
+                                selectedReciter,
+                                juz.surahs[0].startAyah || 1,
+                                true
+                              );
+                              if (!ok) {
+                                const rec = resolveReciterInfo(selectedReciter);
+                                notificationService.notify(
+                                  'Surah Recording Unavailable',
+                                  `${rec.name}'s archive does not include Surah ${firstSurah.englishName}.`,
+                                  'system'
+                                );
+                              }
+                            }
+                          }}
+                          className="min-h-[36px] px-3 py-1.5 rounded-full border border-brand-primary/40 text-brand-primary hover:bg-brand-primary/15 font-bold text-xs transition-colors flex items-center gap-1.5 cursor-pointer"
+                          title={isPlayingJuzStart ? `Pause Juz ${juz.index}` : `Listen to Juz ${juz.index}`}
+                        >
+                          {isPlayingJuzStart ? <Pause size={12} fill="currentColor" /> : <Play size={12} fill="currentColor" />}
+                          <span>{isPlayingJuzStart ? 'Pause' : 'Listen'}</span>
+                        </button>
+                      );
+                    })()}
+                    <button
+                      type="button"
+                      onClick={() => setSelectedJuz(juz.index)}
+                      className="min-h-[36px] px-4 py-1.5 bg-brand-primary text-brand-depth font-bold text-xs rounded-full hover:opacity-95 transition-opacity flex items-center gap-1.5 cursor-pointer"
+                    >
+                      <span>Read Entire Juz</span>
+                      <ArrowRight size={12} />
+                    </button>
+                  </div>
                 </div>
               </div>
             ))}

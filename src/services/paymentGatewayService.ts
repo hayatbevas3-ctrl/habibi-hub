@@ -7,15 +7,13 @@ import {
 } from '../lib/userStorage.ts';
 
 /**
- * Unified Modular Payment Gateway Interface & Integration Architecture
+ * Unified PayTrust Payment Gateway Service
  *
- * Supports plug-and-play addition of manual payment gateway source codes
- * (PayTrust, Stripe, PayPal, Apple Pay, Google Pay, etc.)
- * with exact $3 USD vs $21 USD plan differentiation.
+ * Handles verified PayTrust checkout processing with exact $3 USD vs $21 USD plan differentiation.
  */
 
 export interface PaymentMethodPayload {
-  gateway?: 'paytrust' | 'stripe' | 'paypal' | 'apple_pay' | 'google_pay' | 'flutterwave' | 'paystack' | 'razorpay' | 'custom' | string;
+  gateway?: 'paytrust' | 'custom' | string;
   planId: 'monthly' | 'vip_monthly' | 'annual' | 'standard' | 'standard_monthly' | 'standard_annual' | 'vip' | 'vip_yearly' | 'lifetime' | string;
   amount: number;
   currency: string;
@@ -77,7 +75,10 @@ class PaymentGatewayService {
       try {
         const customProcessor = this.customProcessors.get(gatewayKey)!;
         const result = await customProcessor(payload, currentUser);
-        this.recordTransaction(result, payload, currentUser);
+        if (result?.success === true) {
+          this.recordTransaction(result, payload, currentUser);
+          this.dispatchSuccessEvents(result, currentUser);
+        }
         return result;
       } catch (err: any) {
         console.error(`[PaymentGateway] Custom processor error for ${gatewayKey}:`, err);
@@ -85,7 +86,8 @@ class PaymentGatewayService {
       }
     }
 
-    // 2. Default Unified Server Execution
+    // 2. Default Unified Server Verification — NEVER auto-activate if payment is unpaid or failed
+    let serverErrorMessage = 'Payment was not verified as paid. Premium package was not activated.';
     try {
       const resp = await fetch(`${getPublicBackendOrigin()}/api/payments/process-transaction`, {
         method: 'POST',
@@ -106,45 +108,32 @@ class PaymentGatewayService {
         }),
       });
 
-      if (resp.ok) {
-        const data = await resp.json();
-        if (data.success) {
-          this.recordTransaction(data, payload, currentUser);
-          this.dispatchSuccessEvents(data, currentUser);
-          return data;
-        }
+      const data = await resp.json().catch(() => ({}));
+      if (resp.ok && data?.success === true && data?.paid === true && data?.activated !== false) {
+        this.recordTransaction(data, payload, currentUser);
+        this.dispatchSuccessEvents(data, currentUser);
+        return data;
+      }
+      if (data?.error || data?.message) {
+        serverErrorMessage = String(data.error || data.message);
       }
     } catch (e) {
-      console.warn('[PaymentGateway] Backend endpoint fallback to client-safe activation:', e);
+      console.warn('[PaymentGateway] Backend verification failed; Premium will NOT be activated:', e);
     }
 
-    // 3. Resilient Client-Side Activation Fallback
-    const daysGranted = resolvedPlan.daysGranted;
-    const hasanatBonus = resolvedPlan.hasanatBonus;
-    const now = new Date();
-    const expiresDate = new Date(now.getTime() + daysGranted * 24 * 60 * 60 * 1000);
-    const txnId =
-      'TXN-' +
-      (payload.gateway ? payload.gateway.toUpperCase() : 'PASS') +
-      '-' +
-      Math.floor(100000 + Math.random() * 900000);
-
-    const fallbackResponse: PaymentGatewayResponse = {
-      success: true,
-      transactionId: txnId,
+    const nowIso = new Date().toISOString();
+    return {
+      success: false,
+      transactionId: '',
       planGranted: resolvedPlan.tier,
-      paidAmount: resolvedPlan.amount,
-      daysGranted,
-      hasanatBonus,
-      activatedAt: now.toISOString(),
-      expiresAt: expiresDate.toISOString(),
-      message: `🎉 Payment verified (${resolvedPlan.price} USD). ${resolvedPlan.title} unlocked for ${daysGranted} days!`,
-      metadata: payload.customMetadata,
+      paidAmount: 0,
+      daysGranted: 0,
+      hasanatBonus: 0,
+      activatedAt: nowIso,
+      expiresAt: nowIso,
+      message: serverErrorMessage,
+      metadata: { ...(payload.customMetadata || {}), activated: false },
     };
-
-    this.recordTransaction(fallbackResponse, payload, currentUser);
-    this.dispatchSuccessEvents(fallbackResponse, currentUser);
-    return fallbackResponse;
   }
 
   /**

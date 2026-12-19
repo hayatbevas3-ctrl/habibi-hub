@@ -1,4 +1,5 @@
 import { useState, useEffect, useRef } from 'react';
+import { createPortal } from 'react-dom';
 import {
   SURAH_LIST,
   RECITERS,
@@ -12,7 +13,8 @@ import {
 } from '../constants.ts';
 import { Surah, Ayah } from '../types.ts';
 import { 
-  ChevronLeft, 
+  ChevronLeft,
+  ChevronRight,
   Share2, 
   Play, 
   Bookmark, 
@@ -50,6 +52,7 @@ import { QuranAudioService, QuranTrack, QuranAudioState } from '../services/qura
 interface SurahDetailProps {
   surah: Surah;
   onBack: () => void;
+  onSelectSurah?: (surah: Surah) => void;
   bookmarks: Ayah[];
   onToggleBookmark: (ayah: Ayah) => void;
   selectedReciter: number;
@@ -62,6 +65,7 @@ interface SurahDetailProps {
 export default function SurahDetail({ 
   surah, 
   onBack, 
+  onSelectSurah,
   bookmarks, 
   onToggleBookmark,
   selectedReciter,
@@ -76,7 +80,9 @@ export default function SurahDetail({
   const [playingAyah, setPlayingAyah] = useState<number | null>(null);
   const [autoPlay, setAutoPlay] = useState(true);
   const [showReciters, setShowReciters] = useState(false);
+  const [showPlayerReciters, setShowPlayerReciters] = useState(false);
   const [reciterSearch, setReciterSearch] = useState('');
+  const [playerReciterSearch, setPlayerReciterSearch] = useState('');
   const [showTranslations, setShowTranslations] = useState(false);
   const [shareAyah, setShareAyah] = useState<any | null>(null);
   const [isPlayerMinimized, setIsPlayerMinimized] = useState(false);
@@ -448,6 +454,408 @@ export default function SurahDetail({
     handleRead(ayah.number);
   };
 
+  /**
+   * Starts or toggles audio for the currently opened Surah immediately (works even while ayahs are loading).
+   */
+  const handleToggleThisSurahPlayback = () => {
+    const isPlayingThisSurah = audioState.currentTrack?.surahNumber === surah.number;
+    if (isPlayingThisSurah && audioState.currentTrack) {
+      QuranAudioService.togglePlay();
+      return;
+    }
+    if (ayahs.length > 0) {
+      const target = playingAyah ? ayahs.find(a => a.number === playingAyah) || ayahs[0] : ayahs[0];
+      if (target) {
+        void playAyah(target);
+        return;
+      }
+    }
+    const started = QuranAudioService.playSurah(surah, selectedReciter, 1, true);
+    if (!started) {
+      const activeReciterObj = resolveReciterInfo(selectedReciter);
+      notificationService.notify(
+        'Surah Recording Unavailable',
+        `${activeReciterObj.name}'s official archive does not include Surah ${surah.englishName}. Try another Surah or switch to a 114-Surah reciter.`,
+        'system'
+      );
+    }
+  };
+
+  const formatAudioTime = (secs: number) => {
+    if (!secs || !Number.isFinite(secs)) return '0:00';
+    const m = Math.floor(secs / 60);
+    const s = Math.floor(secs % 60);
+    return `${m}:${s < 10 ? '0' : ''}${s}`;
+  };
+
+  const handleCyclePlaybackSpeed = () => {
+    const speeds = [1.0, 1.25, 1.5, 0.75];
+    const curIdx = speeds.indexOf(audioState.playbackRate || 1.0);
+    const nextSpeed = speeds[(curIdx + 1) % speeds.length];
+    QuranAudioService.setPlaybackRate(nextSpeed);
+  };
+
+  const handleCycleRepeatMode = () => {
+    const modes: Array<'none' | 'ayah' | 'surah'> = ['none', 'ayah', 'surah'];
+    const idx = modes.indexOf(audioState.repeatMode || 'none');
+    const nextMode = modes[(idx + 1) % modes.length];
+    QuranAudioService.setRepeatMode(nextMode);
+  };
+
+  const prevSurahObj = surah.number > 1 ? SURAH_LIST.find(s => s.number === surah.number - 1) || null : null;
+  const nextSurahObj = surah.number < 114 ? SURAH_LIST.find(s => s.number === surah.number + 1) || null : null;
+
+  const renderInSurahAudioBar = () => {
+    const isPlayingThisSurah = audioState.currentTrack?.surahNumber === surah.number;
+    const isPlayingOtherSurah = Boolean(audioState.currentTrack && !isPlayingThisSurah);
+    const activeReciterObj = RECITERS.find(r => r.id === selectedReciter) || RECITERS[0];
+    const activeReciterShort = activeReciterObj.name.split(' ').slice(-1)[0];
+    const progressPct = audioState.currentTrack
+      ? Math.max(0, Math.min(100, (audioState.progress || 0) * 100))
+      : 0;
+    const trackLabel = isPlayingThisSurah && audioState.currentTrack
+      ? (audioState.currentTrack.isFullSurahStream
+          ? `Surah ${surah.number} · Full Surah`
+          : `Surah ${surah.number} · Ayah ${audioState.currentTrack.numberInSurah}/${surah.numberOfAyahs}`)
+      : isPlayingOtherSurah && audioState.currentTrack
+        ? `Playing S${audioState.currentTrack.surahNumber}${audioState.currentTrack.isFullSurahStream ? ' · Full' : `:${audioState.currentTrack.numberInSurah}`}`
+        : `Surah ${surah.number} · ${isFullSurahReciter(selectedReciter) ? 'Full Surah' : `Ayah 1/${surah.numberOfAyahs}`}`;
+
+    const filteredBottomReciters = RECITERS.filter(
+      r =>
+        !playerReciterSearch ||
+        r.name.toLowerCase().includes(playerReciterSearch.toLowerCase()) ||
+        r.sub.toLowerCase().includes(playerReciterSearch.toLowerCase())
+    );
+
+    const barNode = isPlayerMinimized ? (
+      <div data-keep-dark className="fixed bottom-[72px] lg:bottom-3 right-3 sm:right-5 z-[85] pointer-events-auto">
+        <div className="flex items-center gap-1.5 bg-[#090d16]/95 border border-brand-primary/40 rounded-full pl-1.5 pr-2 py-1 shadow-2xl backdrop-blur-xl text-white">
+          <button
+            type="button"
+            onClick={handleToggleThisSurahPlayback}
+            className="w-8 h-8 bg-brand-primary text-brand-depth rounded-full flex items-center justify-center cursor-pointer shrink-0 shadow-sm"
+            title={audioState.isPlaying && isPlayingThisSurah ? 'Pause' : `Play Surah ${surah.englishName}`}
+          >
+            {audioState.isLoading && isPlayingThisSurah ? (
+              <Loader2 size={14} className="animate-spin" />
+            ) : (audioState.isPlaying && isPlayingThisSurah) ? (
+              <Pause fill="currentColor" size={14} />
+            ) : (
+              <Play fill="currentColor" size={14} className="ml-0.5" />
+            )}
+          </button>
+          <button
+            type="button"
+            onClick={() => setIsPlayerMinimized(false)}
+            className="flex items-center gap-1.5 px-1.5 py-0.5 text-[11px] font-bold text-white cursor-pointer"
+            title="Expand player"
+          >
+            <span className="tabular-nums">{trackLabel}</span>
+            <span className="text-slate-400">·</span>
+            <span className="text-brand-primary max-w-[72px] truncate">{activeReciterShort}</span>
+            <ChevronUp size={13} className="text-slate-400" />
+          </button>
+        </div>
+      </div>
+    ) : (
+      <div data-keep-dark className="fixed bottom-[72px] lg:bottom-3 left-1/2 -translate-x-1/2 z-[85] w-[94%] max-w-lg pointer-events-auto">
+        {/* Inline Upward Reciter Switcher Popover */}
+        <AnimatePresence>
+          {showPlayerReciters && (
+            <motion.div
+              initial={{ opacity: 0, y: 8, scale: 0.97 }}
+              animate={{ opacity: 1, y: 0, scale: 1 }}
+              exit={{ opacity: 0, y: 8, scale: 0.97 }}
+              className="mb-2 rounded-2xl bg-[#0b1322]/98 border border-white/15 shadow-2xl backdrop-blur-2xl overflow-hidden text-white"
+            >
+              <div className="px-3 py-2 border-b border-white/10 flex items-center justify-between gap-2">
+                <span className="text-[10px] font-black uppercase tracking-widest text-brand-primary">
+                  Select Reciter
+                </span>
+                <button
+                  type="button"
+                  onClick={() => setShowPlayerReciters(false)}
+                  className="text-slate-400 hover:text-white cursor-pointer p-1"
+                >
+                  <X size={13} />
+                </button>
+              </div>
+              <div className="p-2 border-b border-white/5">
+                <div className="flex items-center gap-2 bg-black/40 border border-white/10 rounded-lg px-2.5 py-1.5">
+                  <Search size={12} className="text-slate-400 shrink-0" />
+                  <input
+                    type="text"
+                    value={playerReciterSearch}
+                    onChange={(e) => setPlayerReciterSearch(e.target.value)}
+                    placeholder="Search reciter (Alafasy, Sudais, Noreen)..."
+                    className="w-full bg-transparent text-xs text-white placeholder:text-slate-500 outline-none"
+                    autoFocus
+                  />
+                  {playerReciterSearch && (
+                    <button
+                      type="button"
+                      onClick={() => setPlayerReciterSearch('')}
+                      className="text-slate-400 hover:text-white cursor-pointer"
+                    >
+                      <X size={12} />
+                    </button>
+                  )}
+                </div>
+              </div>
+              <div className="max-h-52 overflow-y-auto no-scrollbar p-1.5 space-y-0.5">
+                {filteredBottomReciters.map((r) => {
+                  const active = selectedReciter === r.id;
+                  const unavailableForSurah =
+                    Boolean(r.fullSurahServer && !r.everyAyahFolder) && !isSurahAvailableForReciter(r.id, surah.number);
+                  return (
+                    <button
+                      type="button"
+                      key={r.id}
+                      onClick={() => {
+                        onReciterChange(r.id);
+                        setShowPlayerReciters(false);
+                        setPlayerReciterSearch('');
+                      }}
+                      className={`w-full flex items-center justify-between px-2.5 py-2 rounded-xl text-left transition-colors cursor-pointer ${
+                        active
+                          ? 'bg-brand-primary/20 text-brand-primary'
+                          : 'hover:bg-white/5 text-slate-200'
+                      }`}
+                    >
+                      <div className="min-w-0 pr-2">
+                        <p className="text-xs font-bold truncate flex items-center gap-1.5">
+                          <span>{r.name}</span>
+                          {r.fullSurahServer && !r.everyAyahFolder && (
+                            <span className="px-1.5 py-0.5 rounded text-[8px] font-black bg-amber-400/20 text-amber-300 border border-amber-400/30 uppercase tracking-wider shrink-0">
+                              Full Surah
+                            </span>
+                          )}
+                        </p>
+                        <p className="text-[10px] text-slate-400 truncate">
+                          {unavailableForSurah ? `Surah ${surah.number} not in archive` : r.sub}
+                        </p>
+                      </div>
+                      {active && <Check size={14} className="shrink-0" />}
+                    </button>
+                  );
+                })}
+              </div>
+            </motion.div>
+          )}
+        </AnimatePresence>
+
+        <motion.div
+          initial={{ y: 30, opacity: 0 }}
+          animate={{ y: 0, opacity: 1 }}
+          className="bg-[#090d16]/95 border border-brand-primary/35 rounded-2xl shadow-2xl backdrop-blur-2xl overflow-hidden text-white"
+        >
+          {/* Interactive Progress Scrub Bar */}
+          <div
+            onClick={(e) => {
+              if (!audioState.currentTrack) return;
+              const rect = e.currentTarget.getBoundingClientRect();
+              const frac = Math.max(0, Math.min(1, (e.clientX - rect.left) / rect.width));
+              QuranAudioService.seekProgress(frac);
+            }}
+            className="relative h-2 w-full bg-white/10 cursor-pointer"
+            title="Tap or click to seek"
+          >
+            <div
+              className="h-full bg-gradient-to-r from-amber-400 via-brand-primary to-emerald-400 transition-[width] duration-200"
+              style={{ width: `${progressPct}%` }}
+            />
+          </div>
+
+          {/* Main Compact Row */}
+          <div className="px-3 py-2 flex items-center justify-between gap-2">
+            {/* Status + Reciter Trigger */}
+            <button
+              type="button"
+              onClick={() => setShowPlayerReciters(prev => !prev)}
+              className="min-w-0 flex-1 flex items-center gap-2 text-left hover:bg-white/5 rounded-lg px-1.5 py-1 transition-colors cursor-pointer"
+              title="Switch Reciter"
+            >
+              <Volume2 size={15} className={`shrink-0 ${audioState.isPlaying ? 'text-brand-primary' : 'text-slate-400'}`} />
+              <div className="min-w-0 leading-tight">
+                <div className="flex items-center gap-1.5">
+                  <p className="text-[11px] font-bold text-white truncate tabular-nums">
+                    {trackLabel}
+                  </p>
+                  {audioState.currentTrack && audioState.duration > 0 && (
+                    <span className="text-[9px] text-slate-400 font-mono tabular-nums shrink-0 hidden sm:inline">
+                      {formatAudioTime(audioState.currentTime)} / {formatAudioTime(audioState.duration)}
+                    </span>
+                  )}
+                </div>
+                <p className="text-[10px] text-brand-primary/95 font-semibold truncate">
+                  {activeReciterObj.name}
+                </p>
+              </div>
+            </button>
+
+            {/* Primary Transport Controls */}
+            <div className="flex items-center gap-1 shrink-0">
+              <button
+                type="button"
+                onClick={() => {
+                  if (audioState.currentTrack && isPlayingThisSurah) {
+                    QuranAudioService.playPrevious();
+                  } else if (prevSurahObj && onSelectSurah) {
+                    onSelectSurah(prevSurahObj);
+                    QuranAudioService.playSurah(prevSurahObj, selectedReciter, 1, true);
+                  } else {
+                    handleToggleThisSurahPlayback();
+                  }
+                }}
+                className="w-8 h-8 rounded-full flex items-center justify-center text-slate-300 hover:text-white hover:bg-white/10 transition-colors cursor-pointer"
+                title="Previous Ayah / Surah"
+              >
+                <SkipBack size={15} fill="currentColor" />
+              </button>
+
+              <button
+                type="button"
+                onClick={handleToggleThisSurahPlayback}
+                className="w-9 h-9 bg-brand-primary text-brand-depth rounded-full flex items-center justify-center hover:scale-105 active:scale-95 transition-transform shadow-md shadow-brand-primary/30 cursor-pointer"
+                title={audioState.isPlaying && isPlayingThisSurah ? 'Pause' : `Play Surah ${surah.englishName}`}
+              >
+                {audioState.isLoading && isPlayingThisSurah ? (
+                  <Loader2 size={16} className="animate-spin" />
+                ) : (audioState.isPlaying && isPlayingThisSurah) ? (
+                  <Pause fill="currentColor" size={16} />
+                ) : (
+                  <Play fill="currentColor" size={16} className="ml-0.5" />
+                )}
+              </button>
+
+              <button
+                type="button"
+                onClick={() => {
+                  if (audioState.currentTrack && isPlayingThisSurah) {
+                    QuranAudioService.playNext();
+                  } else if (nextSurahObj && onSelectSurah) {
+                    onSelectSurah(nextSurahObj);
+                    QuranAudioService.playSurah(nextSurahObj, selectedReciter, 1, true);
+                  } else {
+                    handleToggleThisSurahPlayback();
+                  }
+                }}
+                className="w-8 h-8 rounded-full flex items-center justify-center text-slate-300 hover:text-white hover:bg-white/10 transition-colors cursor-pointer"
+                title="Next Ayah / Surah"
+              >
+                <SkipForward size={15} fill="currentColor" />
+              </button>
+            </div>
+
+            {/* Utility Controls */}
+            <div className="flex items-center gap-0.5 shrink-0 border-l border-white/10 pl-1.5">
+              <button
+                type="button"
+                onClick={handleCyclePlaybackSpeed}
+                className="px-1.5 py-1 rounded-md bg-white/5 hover:bg-white/10 text-[10px] font-mono text-slate-200 border border-white/10 transition-colors cursor-pointer tabular-nums"
+                title="Playback Speed"
+              >
+                {audioState.playbackRate || 1}x
+              </button>
+
+              <button
+                type="button"
+                onClick={handleCycleRepeatMode}
+                className={`p-1.5 rounded-lg transition-colors cursor-pointer ${
+                  audioState.repeatMode !== 'none'
+                    ? 'bg-brand-primary/20 text-brand-primary'
+                    : 'text-slate-400 hover:text-white hover:bg-white/5'
+                }`}
+                title={
+                  audioState.repeatMode === 'ayah'
+                    ? 'Repeat Ayah: On'
+                    : audioState.repeatMode === 'surah'
+                      ? 'Repeat Surah: On'
+                      : 'Repeat: Off'
+                }
+              >
+                {audioState.repeatMode === 'ayah' ? <Repeat1 size={14} /> : <Repeat size={14} />}
+              </button>
+
+              <button
+                type="button"
+                onClick={() => {
+                  const targetId = (isPlayingThisSurah && audioState.currentTrack?.number) || playingAyah || ayahs[0]?.number;
+                  if (targetId) {
+                    document.getElementById(`ayah-${targetId}`)?.scrollIntoView({ behavior: 'smooth', block: 'center' });
+                  }
+                }}
+                className="p-1.5 rounded-lg text-slate-400 hover:text-brand-primary hover:bg-white/5 transition-colors cursor-pointer hidden sm:flex"
+                title="Scroll to Active Ayah"
+              >
+                <Crosshair size={14} />
+              </button>
+
+              <button
+                type="button"
+                onClick={() => setIsPlayerMinimized(true)}
+                className="p-1.5 rounded-lg text-slate-400 hover:text-white hover:bg-white/5 transition-colors cursor-pointer"
+                title="Minimize Player"
+              >
+                <ChevronDown size={14} />
+              </button>
+
+              {audioState.currentTrack && (
+                <button
+                  type="button"
+                  onClick={() => {
+                    setShowPlayerReciters(false);
+                    QuranAudioService.stop();
+                  }}
+                  className="p-1.5 rounded-lg text-slate-400 hover:text-rose-400 hover:bg-white/5 transition-colors cursor-pointer"
+                  title="Stop Audio"
+                >
+                  <X size={14} />
+                </button>
+              )}
+            </div>
+          </div>
+
+          {/* Optional Sync Notice if another Surah is currently playing */}
+          {isPlayingOtherSurah && audioState.currentTrack && (
+            <div className="px-3 py-1.5 bg-brand-primary/10 border-t border-white/10 flex items-center justify-between gap-2 text-[11px]">
+              <span className="text-slate-200 truncate">
+                Currently playing <strong className="text-brand-primary">Surah {audioState.currentTrack.surahEnglishName || audioState.currentTrack.surahNumber}</strong>
+              </span>
+              <div className="flex items-center gap-2 shrink-0">
+                <button
+                  type="button"
+                  onClick={handleToggleThisSurahPlayback}
+                  className="px-2 py-0.5 rounded-md bg-brand-primary text-brand-depth font-bold text-[10px] cursor-pointer"
+                >
+                  Play {surah.englishName}
+                </button>
+                {onSelectSurah && (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      const playingS = SURAH_LIST.find(s => s.number === audioState.currentTrack?.surahNumber);
+                      if (playingS) onSelectSurah(playingS);
+                    }}
+                    className="text-brand-primary hover:underline font-bold text-[10px] cursor-pointer"
+                  >
+                    Open
+                  </button>
+                )}
+              </div>
+            </div>
+          )}
+        </motion.div>
+      </div>
+    );
+
+    if (typeof document !== 'undefined' && document.body) {
+      return createPortal(barNode, document.body);
+    }
+    return barNode;
+  };
+
   const [isDownloadingAll, setIsDownloadingAll] = useState(false);
   const [downloadProgress, setDownloadProgress] = useState(0);
 
@@ -629,6 +1037,7 @@ export default function SurahDetail({
             </div>
           ))}
         </div>
+        {renderInSurahAudioBar()}
       </div>
     );
   }
@@ -691,7 +1100,53 @@ export default function SurahDetail({
           </div>
         </div>
 
-        <div className="flex items-center gap-6">
+        <div className="flex items-center gap-2 sm:gap-4 shrink-0">
+          {/* Instant Play/Pause Surah Button right in Header */}
+          <button
+            type="button"
+            onClick={handleToggleThisSurahPlayback}
+            className="min-h-[40px] px-3.5 sm:px-4 py-2 rounded-full bg-brand-primary text-brand-depth font-bold text-xs flex items-center gap-2 shadow-md shadow-brand-primary/25 hover:opacity-95 active:scale-95 transition-all cursor-pointer shrink-0"
+            title={
+              audioState.isPlaying && audioState.currentTrack?.surahNumber === surah.number
+                ? `Pause Surah ${surah.englishName}`
+                : `Play Surah ${surah.englishName}`
+            }
+          >
+            {audioState.isLoading && audioState.currentTrack?.surahNumber === surah.number ? (
+              <Loader2 size={14} className="animate-spin" />
+            ) : audioState.isPlaying && audioState.currentTrack?.surahNumber === surah.number ? (
+              <Pause size={14} fill="currentColor" />
+            ) : (
+              <Play size={14} fill="currentColor" className="ml-0.5" />
+            )}
+            <span className="hidden xs:inline sm:inline">
+              {audioState.isPlaying && audioState.currentTrack?.surahNumber === surah.number ? 'Pause' : 'Listen'}
+            </span>
+          </button>
+
+          {onSelectSurah && (
+            <div className="hidden md:flex items-center gap-1">
+              <button
+                type="button"
+                disabled={!prevSurahObj}
+                onClick={() => prevSurahObj && onSelectSurah(prevSurahObj)}
+                className="w-9 h-9 rounded-full border border-white/15 flex items-center justify-center text-slate-300 hover:text-brand-primary hover:border-brand-primary/40 disabled:opacity-30 transition-colors cursor-pointer"
+                title={prevSurahObj ? `Previous: Surah ${prevSurahObj.englishName}` : 'First Surah'}
+              >
+                <ChevronLeft size={16} />
+              </button>
+              <button
+                type="button"
+                disabled={!nextSurahObj}
+                onClick={() => nextSurahObj && onSelectSurah(nextSurahObj)}
+                className="w-9 h-9 rounded-full border border-white/15 flex items-center justify-center text-slate-300 hover:text-brand-primary hover:border-brand-primary/40 disabled:opacity-30 transition-colors cursor-pointer"
+                title={nextSurahObj ? `Next: Surah ${nextSurahObj.englishName}` : 'Last Surah'}
+              >
+                <ChevronRight size={16} />
+              </button>
+            </div>
+          )}
+
           <div className="text-right hidden sm:block">
             <p className="arabic-text text-3xl md:text-4xl font-bold text-brand-primary leading-tight drop-shadow-[0_0_15px_rgba(212,175,55,0.3)]">{surah.name}</p>
           </div>
@@ -971,192 +1426,8 @@ export default function SurahDetail({
         )}
       </AnimatePresence>
 
-      {/* Compact Sleek Audio Player Bar (Unobstructive) */}
-      {(() => {
-        const isPlayingThisSurah = audioState.currentTrack?.surahNumber === surah.number;
-        const activeReciterObj = RECITERS.find(r => r.id === selectedReciter) || RECITERS[0];
-        const activeReciterShort = activeReciterObj.name.split(' ').slice(-1)[0];
-        const progressPct = isPlayingThisSurah ? Math.max(0, Math.min(100, (audioState.progress || 0) * 100)) : 0;
-        const trackLabel = isPlayingThisSurah && audioState.currentTrack
-          ? (audioState.currentTrack.isFullSurahStream ? `Full Surah` : `Ayah ${audioState.currentTrack.numberInSurah}`)
-          : audioState.currentTrack
-            ? (audioState.currentTrack.isFullSurahStream ? `Surah ${audioState.currentTrack.surahNumber}` : `S${audioState.currentTrack.surahNumber}:A${audioState.currentTrack.numberInSurah}`)
-            : (isFullSurahReciter(selectedReciter) ? `Full Surah` : `Ayah 1`);
-
-        if (isPlayerMinimized) {
-          return (
-            <div className="fixed bottom-[72px] lg:bottom-3 right-3 sm:right-5 z-50">
-              <div className="flex items-center gap-1.5 bg-brand-depth/95 border border-brand-primary/35 rounded-full pl-2 pr-1.5 py-1 shadow-xl backdrop-blur-xl">
-                <button
-                  type="button"
-                  onClick={() => {
-                    if (isPlayingThisSurah && audioState.currentTrack) {
-                      QuranAudioService.togglePlay();
-                    } else {
-                      const toPlay = playingAyah ? ayahs.find(a => a.number === playingAyah) : ayahs[0];
-                      if (toPlay) playAyah(toPlay);
-                    }
-                  }}
-                  className="w-7 h-7 bg-brand-primary text-brand-depth rounded-full flex items-center justify-center cursor-pointer shrink-0"
-                  title={audioState.isPlaying && isPlayingThisSurah ? 'Pause' : 'Play'}
-                >
-                  {audioState.isLoading && isPlayingThisSurah ? (
-                    <Loader2 size={13} className="animate-spin" />
-                  ) : (audioState.isPlaying && isPlayingThisSurah) ? (
-                    <Pause fill="currentColor" size={13} />
-                  ) : (
-                    <Play fill="currentColor" size={13} className="ml-0.5" />
-                  )}
-                </button>
-                <button
-                  type="button"
-                  onClick={() => setIsPlayerMinimized(false)}
-                  className="flex items-center gap-1.5 px-1.5 py-0.5 text-[11px] font-bold text-white cursor-pointer"
-                  title="Expand player"
-                >
-                  <span className="tabular-nums">{trackLabel}</span>
-                  <span className="text-slate-400">·</span>
-                  <span className="text-brand-primary max-w-[72px] truncate">{activeReciterShort}</span>
-                  <ChevronUp size={13} className="text-slate-400" />
-                </button>
-              </div>
-            </div>
-          );
-        }
-
-        return (
-          <div className="fixed bottom-[72px] lg:bottom-3 left-1/2 -translate-x-1/2 z-50 w-[92%] max-w-md">
-            <motion.div
-              initial={{ y: 40, opacity: 0 }}
-              animate={{ y: 0, opacity: 1 }}
-              className="bg-brand-depth/95 border border-white/15 rounded-2xl shadow-2xl backdrop-blur-2xl overflow-hidden"
-            >
-              {/* Crisp 2px Interactive Progress Bar */}
-              <div
-                onClick={(e) => {
-                  if (!isPlayingThisSurah) return;
-                  const rect = e.currentTarget.getBoundingClientRect();
-                  const frac = Math.max(0, Math.min(1, (e.clientX - rect.left) / rect.width));
-                  QuranAudioService.seekProgress(frac);
-                }}
-                className="relative h-1.5 w-full bg-white/10 cursor-pointer"
-                title="Click to seek"
-              >
-                <div
-                  className="h-full bg-gradient-to-r from-amber-400 to-brand-primary transition-[width] duration-200"
-                  style={{ width: `${progressPct}%` }}
-                />
-              </div>
-
-              {/* Single Compact Row */}
-              <div className="px-3 py-1.5 flex items-center justify-between gap-2">
-                {/* Status + Active Reciter Selector Trigger */}
-                <button
-                  type="button"
-                  onClick={() => {
-                    setShowReciters(!showReciters);
-                    window.scrollTo({ top: 0, behavior: 'smooth' });
-                  }}
-                  className="min-w-0 flex items-center gap-2 text-left hover:bg-white/5 rounded-lg px-1.5 py-1 transition-colors cursor-pointer"
-                  title="Change Reciter"
-                >
-                  <Volume2 size={14} className={`shrink-0 ${audioState.isPlaying && isPlayingThisSurah ? 'text-brand-primary' : 'text-slate-400'}`} />
-                  <div className="min-w-0 leading-tight">
-                    <p className="text-[11px] font-bold text-white truncate tabular-nums">
-                      {trackLabel}
-                    </p>
-                    <p className="text-[10px] text-brand-primary/90 font-semibold truncate max-w-[100px] sm:max-w-[130px]">
-                      {activeReciterObj.name}
-                    </p>
-                  </div>
-                </button>
-
-                {/* Compact Playback Controls */}
-                <div className="flex items-center gap-1 sm:gap-1.5 shrink-0">
-                  <button
-                    type="button"
-                    onClick={() => QuranAudioService.playPrevious()}
-                    className="p-1.5 text-slate-400 hover:text-white transition-colors cursor-pointer"
-                    title="Previous Ayah"
-                  >
-                    <SkipBack size={15} fill="currentColor" />
-                  </button>
-
-                  <button
-                    type="button"
-                    onClick={() => {
-                      if (audioState.currentTrack && isPlayingThisSurah) {
-                        QuranAudioService.togglePlay();
-                      } else {
-                        const toPlay = playingAyah ? ayahs.find(a => a.number === playingAyah) : ayahs[0];
-                        if (toPlay) playAyah(toPlay);
-                      }
-                    }}
-                    className="w-8 h-8 bg-brand-primary text-brand-depth rounded-full flex items-center justify-center hover:scale-105 active:scale-95 transition-transform shadow-md shadow-brand-primary/25 cursor-pointer"
-                    title={audioState.isPlaying && isPlayingThisSurah ? 'Pause' : 'Play'}
-                  >
-                    {audioState.isLoading && isPlayingThisSurah ? (
-                      <Loader2 size={15} className="animate-spin" />
-                    ) : (audioState.isPlaying && isPlayingThisSurah) ? (
-                      <Pause fill="currentColor" size={15} />
-                    ) : (
-                      <Play fill="currentColor" size={15} className="ml-0.5" />
-                    )}
-                  </button>
-
-                  <button
-                    type="button"
-                    onClick={() => QuranAudioService.playNext()}
-                    className="p-1.5 text-slate-400 hover:text-white transition-colors cursor-pointer"
-                    title="Next Ayah"
-                  >
-                    <SkipForward size={15} fill="currentColor" />
-                  </button>
-                </div>
-
-                {/* Compact Utility Actions */}
-                <div className="flex items-center gap-0.5 shrink-0 border-l border-white/10 pl-1.5">
-                  <button
-                    type="button"
-                    onClick={() => {
-                      const next = !autoPlay;
-                      setAutoPlay(next);
-                      QuranAudioService.setAutoPlayNext(next);
-                    }}
-                    className={`p-1.5 rounded-lg transition-colors cursor-pointer ${autoPlay ? 'bg-brand-primary/20 text-brand-primary' : 'text-slate-500 hover:text-white'}`}
-                    title={autoPlay ? 'Continuous Auto-Play: On' : 'Continuous Auto-Play: Off'}
-                  >
-                    <Repeat size={14} />
-                  </button>
-
-                  <button
-                    type="button"
-                    onClick={() => {
-                      const targetId = (isPlayingThisSurah && audioState.currentTrack?.number) || playingAyah || ayahs[0]?.number;
-                      if (targetId) {
-                        document.getElementById(`ayah-${targetId}`)?.scrollIntoView({ behavior: 'smooth', block: 'center' });
-                      }
-                    }}
-                    className="p-1.5 rounded-lg text-slate-400 hover:text-brand-primary hover:bg-white/5 transition-colors cursor-pointer"
-                    title="Scroll to Active Ayah"
-                  >
-                    <Crosshair size={14} />
-                  </button>
-
-                  <button
-                    type="button"
-                    onClick={() => setIsPlayerMinimized(true)}
-                    className="p-1.5 rounded-lg text-slate-400 hover:text-white hover:bg-white/5 transition-colors cursor-pointer"
-                    title="Minimize Player"
-                  >
-                    <ChevronDown size={14} />
-                  </button>
-                </div>
-              </div>
-            </motion.div>
-          </div>
-        );
-      })()}
+      {/* Compact Sleek In-Surah Audio Player Bar (Portaled, Light/Dark-safe, Background-Ready) */}
+      {renderInSurahAudioBar()}
     </div>
   );
 }

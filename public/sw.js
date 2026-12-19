@@ -1,5 +1,5 @@
 // Cache Name for offline audio and prayer assets
-const CACHE_NAME = 'sanctuary-athan-v8';
+const CACHE_NAME = 'sanctuary-athan-v9';
 const APP_ICON = '/habibi-logo.png';
 const APP_BADGE = '/habibi-logo.png';
 const ADHAN_ASSETS = [
@@ -9,6 +9,9 @@ const ADHAN_ASSETS = [
 ];
 
 let scheduledTimers = [];
+let swPaceTimer = null;
+const SW_NOTIFICATION_PACE_MS = 10 * 60 * 1000;
+const SW_PACE_META_ID = '__sanctuary_pace_meta__';
 
 // Open IndexedDB for offline alarm persistence in background
 function openAlarmDB() {
@@ -34,6 +37,7 @@ async function replaceAlarmsByType(alarmType, alarms) {
     getAllReq.onsuccess = () => {
       const existing = getAllReq.result || [];
       existing.forEach((entry) => {
+        if (entry.id === SW_PACE_META_ID) return;
         if (entry.type === alarmType && !entry.triggered) {
           store.delete(entry.id);
         }
@@ -104,15 +108,24 @@ function getActionsForType(type) {
       { action: 'open_chat', title: '💬 Open Chat' }
     ];
   }
+  if (type === 'market' || type === 'market_listing' || type === 'market_inquiry') {
+    return [
+      { action: 'open_market', title: '🛍️ Open Halal Suq' },
+      { action: 'open_chat', title: '💬 Open Chat' }
+    ];
+  }
   if (
     type === 'noortalk' ||
     type === 'feed' ||
     type === 'feed_new_post' ||
+    type === 'feed_new_story' ||
     type === 'feed_follow' ||
     type === 'feed_follow_back' ||
     type === 'feed_comment' ||
     type === 'feed_reply' ||
     type === 'post_like' ||
+    type === 'story_like' ||
+    type === 'story_comment' ||
     type === 'community'
   ) {
     return [
@@ -267,6 +280,33 @@ async function scheduleNativeWebTrigger(item) {
   return false;
 }
 
+async function recordSwNotificationShown(ts) {
+  try {
+    const db = await openAlarmDB();
+    const tx = db.transaction('scheduled_alarms', 'readwrite');
+    const store = tx.objectStore('scheduled_alarms');
+    store.put({ id: SW_PACE_META_ID, type: '__meta__', lastShownAt: ts || Date.now() });
+    await new Promise((res) => {
+      tx.oncomplete = () => res(true);
+      tx.onerror = () => res(false);
+    });
+  } catch {}
+}
+
+function scheduleNextSwPaceCheck(delayMs) {
+  try {
+    if (swPaceTimer) {
+      clearTimeout(swPaceTimer);
+      swPaceTimer = null;
+    }
+    const safeDelay = Math.max(1500, Math.min(delayMs, 12 * 60 * 60 * 1000));
+    swPaceTimer = setTimeout(() => {
+      swPaceTimer = null;
+      void checkAndTriggerDueAlarms();
+    }, safeDelay);
+  } catch {}
+}
+
 async function checkAndTriggerDueAlarms() {
   try {
     const db = await openAlarmDB();
@@ -276,7 +316,15 @@ async function checkAndTriggerDueAlarms() {
     request.onsuccess = () => {
       const alarms = request.result || [];
       const now = Date.now();
+      let lastShownAt = 0;
+      const dueAlarms = [];
+
       alarms.forEach((item) => {
+        if (!item) return;
+        if (item.id === SW_PACE_META_ID) {
+          lastShownAt = Number(item.lastShownAt) || 0;
+          return;
+        }
         const itemTime = new Date(item.time).getTime();
         if (!Number.isFinite(itemTime)) return;
 
@@ -286,29 +334,59 @@ async function checkAndTriggerDueAlarms() {
           return;
         }
 
-        // Trigger if due within the last 60 minutes (sleep/wake catch-up) and not yet triggered
+        // Collect due alarms within last 60 minutes that haven't been triggered
         if (itemTime <= now && now - itemTime < 60 * 60 * 1000 && !item.triggered) {
-          item.triggered = true;
-          store.put(item);
-          if (item.type === 'athan') {
-            showAdhanNotification(
-              item.prayer,
-              item.displayTime,
-              item.adhanVoice || 'Makkah Al-Mukarramah',
-              item.id
-            );
-            void notifyClientsAdhanAutoPlay({
-              prayerName: item.prayer,
-              prayerTime: item.displayTime,
-              adhanUrl: item.adhanUrl,
-              adhanId: item.adhanId
-            });
-          } else {
-            const built = buildNotificationOptions(item);
-            self.registration.showNotification(built.title, built.options);
-          }
+          dueAlarms.push({ item, itemTime });
         }
       });
+
+      if (dueAlarms.length === 0) return;
+
+      // Exact prayer Adhan first, then earliest scheduled time
+      dueAlarms.sort((a, b) => {
+        const ra = a.item.type === 'athan' ? 0 : 1;
+        const rb = b.item.type === 'athan' ? 0 : 1;
+        if (ra !== rb) return ra - rb;
+        return a.itemTime - b.itemTime;
+      });
+
+      const nextEntry = dueAlarms[0];
+      const nextItem = nextEntry.item;
+      const isExactPrayer = nextItem.type === 'athan';
+      const elapsed = now - lastShownAt;
+
+      if (!isExactPrayer && lastShownAt > 0 && elapsed < SW_NOTIFICATION_PACE_MS) {
+        // Wait until the 10-minute spacing window elapses before firing the next queued alert
+        scheduleNextSwPaceCheck(SW_NOTIFICATION_PACE_MS - elapsed + 250);
+        return;
+      }
+
+      // Fire ONLY ONE alarm right now, then wait 10 minutes for any remaining due alarms
+      nextItem.triggered = true;
+      store.put(nextItem);
+      store.put({ id: SW_PACE_META_ID, type: '__meta__', lastShownAt: now });
+
+      if (nextItem.type === 'athan') {
+        showAdhanNotification(
+          nextItem.prayer,
+          nextItem.displayTime,
+          nextItem.adhanVoice || 'Makkah Al-Mukarramah',
+          nextItem.id
+        );
+        void notifyClientsAdhanAutoPlay({
+          prayerName: nextItem.prayer,
+          prayerTime: nextItem.displayTime,
+          adhanUrl: nextItem.adhanUrl,
+          adhanId: nextItem.adhanId
+        });
+      } else {
+        const built = buildNotificationOptions(nextItem);
+        self.registration.showNotification(built.title, built.options);
+      }
+
+      if (dueAlarms.length > 1) {
+        scheduleNextSwPaceCheck(SW_NOTIFICATION_PACE_MS + 250);
+      }
     };
   } catch (e) {
     console.warn('Check due alarms failed:', e);
@@ -627,6 +705,7 @@ self.addEventListener('push', (event) => {
   const imageUrl = data.thumbnailUrl || data.image || '';
 
   const isPremiumType = notifType === 'premium';
+  const isMarketType = notifType === 'market' || notifType === 'market_listing' || notifType === 'market_inquiry';
   const isFollowType = notifType === 'feed_follow' || notifType === 'feed_follow_back';
   const isChatRequestType = notifType === 'chat_request' || notifType === 'friend_request';
   const isChatType = notifType === 'chat' || notifType === 'chat_message' || notifType === 'chat_request_accepted';
@@ -635,13 +714,18 @@ self.addEventListener('push', (event) => {
     notifType === 'noortalk' ||
     notifType === 'feed' ||
     notifType === 'feed_new_post' ||
+    notifType === 'feed_new_story' ||
     notifType === 'feed_comment' ||
     notifType === 'feed_reply' ||
-    notifType === 'post_like';
+    notifType === 'post_like' ||
+    notifType === 'story_like' ||
+    notifType === 'story_comment';
   const fallbackActionUrl = isKhatamType
     ? (videoId ? `/#/khatam?video=${encodeURIComponent(videoId)}` : '/#/khatam')
     : isPremiumType
     ? '/#/premium'
+    : isMarketType
+    ? (notifType === 'market_inquiry' ? '/#/chat' : '/#/market')
     : isChatRequestType
     ? '/#/chat?tab=requests'
     : isChatType
@@ -680,7 +764,7 @@ self.addEventListener('push', (event) => {
   event.waitUntil(
     Promise.all([
       self.registration.showNotification(data.title, options),
-      checkAndTriggerDueAlarms(),
+      recordSwNotificationShown(Date.now()),
       (notifType === 'athan' || notifType === 'prayer')
         ? notifyClientsAdhanAutoPlay({
             prayerName: prayerName || 'Prayer',
@@ -758,6 +842,8 @@ self.addEventListener('notificationclick', (event) => {
     targetPath = '/#/chat?tab=requests';
   } else if (action === 'open_chat') {
     targetPath = '/#/chat';
+  } else if (action === 'open_market') {
+    targetPath = '/#/market';
   }
 
   event.waitUntil(

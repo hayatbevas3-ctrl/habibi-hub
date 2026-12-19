@@ -21,6 +21,7 @@ import android.media.PlaybackParams;
 import android.media.session.MediaSession;
 import android.media.session.PlaybackState;
 import android.net.Uri;
+import android.net.wifi.WifiManager;
 import android.os.Build;
 import android.os.Handler;
 import android.os.IBinder;
@@ -32,7 +33,10 @@ import org.json.JSONObject;
 
 import java.util.ArrayList;
 import java.util.HashMap;
+import java.util.HashSet;
 import java.util.List;
+import java.util.Locale;
+import java.util.Set;
 
 public class SanctuaryMediaPlaybackService extends Service {
 
@@ -88,6 +92,36 @@ public class SanctuaryMediaPlaybackService extends Service {
         boolean isFullSurahStream = false;
     }
 
+    private static final int[] SURAH_AYAH_COUNTS = new int[] {
+        7, 286, 200, 176, 120, 165, 206, 75, 129, 109,
+        123, 111, 43, 52, 99, 128, 111, 110, 98, 135,
+        112, 78, 118, 64, 77, 227, 93, 88, 69, 60,
+        34, 30, 73, 54, 45, 83, 182, 88, 75, 85,
+        54, 53, 89, 59, 37, 35, 38, 29, 18, 45,
+        60, 49, 62, 55, 78, 96, 29, 22, 24, 13,
+        14, 11, 11, 18, 12, 12, 30, 52, 52, 44,
+        28, 28, 20, 56, 40, 31, 50, 40, 46, 42,
+        29, 19, 36, 25, 22, 17, 19, 26, 30, 20,
+        15, 21, 11, 8, 8, 19, 5, 8, 8, 11,
+        11, 8, 3, 9, 5, 4, 7, 3, 6, 3,
+        5, 4, 5, 6
+    };
+
+    private static final String[] SURAH_NAMES = new String[] {
+        "Al-Fatihah", "Al-Baqarah", "Al-Imran", "An-Nisa", "Al-Ma'idah", "Al-An'am", "Al-A'raf", "Al-Anfal", "At-Tawbah", "Yunus",
+        "Hud", "Yusuf", "Ar-Ra'd", "Ibrahim", "Al-Hijr", "An-Nahl", "Al-Isra", "Al-Kahf", "Maryam", "Ta-Ha",
+        "Al-Anbiya", "Al-Hajj", "Al-Mu'minun", "An-Nur", "Al-Furqan", "Ash-Shu'ara", "An-Naml", "Al-Qasas", "Al-'Ankabut", "Ar-Rum",
+        "Luqman", "As-Sajdah", "Al-Ahzab", "Saba", "Fatir", "Ya-Sin", "As-Saffat", "Sad", "Az-Zumar", "Ghafir",
+        "Fussilat", "Ash-Shura", "Az-Zukhruf", "Ad-Dukhan", "Al-Jathiyah", "Al-Ahqaf", "Muhammad", "Al-Fath", "Al-Hujurat", "Qaf",
+        "Adh-Dhariyat", "At-Tur", "An-Najm", "Al-Qamar", "Ar-Rahman", "Al-Waqi'ah", "Al-Hadid", "Al-Mujadila", "Al-Hashr", "Al-Mumtahanah",
+        "As-Saff", "Al-Jumu'ah", "Al-Munafiqun", "At-Taghabun", "At-Talaq", "At-Tahrim", "Al-Mulk", "Al-Qalam", "Al-Haqqah", "Al-Ma'arij",
+        "Nuh", "Al-Jinn", "Al-Muzzammil", "Al-Muddaththir", "Al-Qiyamah", "Al-Insan", "Al-Mursalat", "An-Naba", "An-Nazi'at", "Abasa",
+        "At-Takwir", "Al-Infitar", "Al-Mutaffifin", "Al-Inshiqaq", "Al-Buruj", "At-Tariq", "Al-A'la", "Al-Ghashiyah", "Al-Fajr", "Al-Balad",
+        "Ash-Shams", "Al-Layl", "Ad-Duha", "Ash-Sharh", "At-Tin", "Al-'Alaq", "Al-Qadr", "Al-Bayyinah", "Az-Zalzalah", "Al-'Adiyat",
+        "Al-Qari'ah", "At-Takathur", "Al-'Asr", "Al-Humazah", "Al-Fil", "Quraysh", "Al-Ma'un", "Al-Kawthar", "Al-Kafirun", "An-Nasr",
+        "Al-Masad", "Al-Ikhlas", "Al-Falaq", "An-Nas"
+    };
+
     private final Object lock = new Object();
     private final Handler mainHandler = new Handler(Looper.getMainLooper());
     private final List<MediaTrack> playlist = new ArrayList<>();
@@ -101,9 +135,18 @@ public class SanctuaryMediaPlaybackService extends Service {
     private float volume = 1.0f;
     private float playbackSpeed = 1.0f;
 
+    // Native reciter configuration for autonomous 114-surah progression out of the app
+    private String reciterNameCfg = "Sacred Quran Reciter";
+    private String reciterEveryAyahFolder = "";
+    private String reciterCdnSlug = "";
+    private int reciterCdnBitrate = 128;
+    private String reciterFullSurahServer = "";
+    private final Set<Integer> reciterAvailableSurahs = new HashSet<>();
+
     private MediaPlayer mediaPlayer;
     private MediaSession mediaSession;
     private PowerManager.WakeLock wakeLock;
+    private WifiManager.WifiLock wifiLock;
     private AudioManager audioManager;
     private AudioFocusRequest audioFocusRequest;
     private boolean hasAudioFocus = false;
@@ -410,6 +453,30 @@ public class SanctuaryMediaPlaybackService extends Service {
                 autoPlayNext = root.optBoolean("autoPlayNext", autoPlayNext);
                 playbackSpeed = Math.max(0.5f, Math.min(2.0f, (float) root.optDouble("playbackRate", playbackSpeed)));
                 volume = Math.max(0.0f, Math.min(1.0f, (float) root.optDouble("volume", 1.0)));
+
+                reciterNameCfg = root.optString("reciterName", reciterNameCfg);
+                reciterEveryAyahFolder = "";
+                reciterCdnSlug = "";
+                reciterCdnBitrate = 128;
+                reciterFullSurahServer = "";
+                reciterAvailableSurahs.clear();
+                JSONObject rCfg = root.optJSONObject("reciterConfig");
+                if (rCfg != null) {
+                    String rName = rCfg.optString("reciterName", "");
+                    if (!rName.isEmpty()) reciterNameCfg = rName;
+                    reciterEveryAyahFolder = rCfg.optString("everyAyahFolder", "");
+                    reciterCdnSlug = rCfg.optString("cdnSlug", "");
+                    reciterCdnBitrate = rCfg.optInt("cdnBitrate", 128);
+                    reciterFullSurahServer = rCfg.optString("fullSurahServer", "");
+                    JSONArray availArr = rCfg.optJSONArray("availableSurahs");
+                    if (availArr != null) {
+                        for (int a = 0; a < availArr.length(); a++) {
+                            int sNum = availArr.optInt(a, 0);
+                            if (sNum >= 1 && sNum <= 114) reciterAvailableSurahs.add(sNum);
+                        }
+                    }
+                }
+
                 int startIndex = Math.max(0, Math.min(playlist.size() - 1, root.optInt("startIndex", 0)));
                 boolean autoPlay = root.optBoolean("autoPlay", true);
                 playTrackAtIndex(startIndex, autoPlay);
@@ -616,7 +683,10 @@ public class SanctuaryMediaPlaybackService extends Service {
                     playTrackAtIndex(0, true);
                     return;
                 } else {
-                    // End of Surah/Playlist — tell JS so it can auto-load next Surah if online
+                    // End of Surah/Playlist — advance to next Surah natively even when out of the app!
+                    if (advanceToAdjacentSurahLocked(1, true)) {
+                        return;
+                    }
                     MediaTrack track = getCurrentTrack();
                     updateNotificationAndSession(track);
                     broadcastState("playlist_ended");
@@ -634,11 +704,102 @@ public class SanctuaryMediaPlaybackService extends Service {
         }
     }
 
+    private int getSurahGlobalStartAyah(int surahNumber) {
+        int sum = 0;
+        int limit = Math.min(Math.max(1, surahNumber) - 1, SURAH_AYAH_COUNTS.length);
+        for (int i = 0; i < limit; i++) {
+            sum += SURAH_AYAH_COUNTS[i];
+        }
+        return sum + 1;
+    }
+
+    private boolean isSurahAvailableForReciter(int surahNumber) {
+        if (surahNumber < 1 || surahNumber > 114) return false;
+        if (reciterAvailableSurahs.isEmpty()) return true;
+        return reciterAvailableSurahs.contains(surahNumber);
+    }
+
+    private boolean advanceToAdjacentSurahLocked(int direction, boolean startPlaying) {
+        synchronized (lock) {
+            if (!"quran".equals(currentMode)) return false;
+            boolean hasNativeSource =
+                (reciterEveryAyahFolder != null && !reciterEveryAyahFolder.isEmpty()) ||
+                (reciterCdnSlug != null && !reciterCdnSlug.isEmpty()) ||
+                (reciterFullSurahServer != null && !reciterFullSurahServer.isEmpty());
+            if (!hasNativeSource) return false;
+
+            MediaTrack cur = getCurrentTrack();
+            if (cur == null || cur.surahNumber < 1) return false;
+
+            int targetSurah = cur.surahNumber + direction;
+            boolean isFullOnly =
+                (reciterFullSurahServer != null && !reciterFullSurahServer.isEmpty()) &&
+                (reciterEveryAyahFolder == null || reciterEveryAyahFolder.isEmpty()) &&
+                (reciterCdnSlug == null || reciterCdnSlug.isEmpty());
+
+            while (targetSurah >= 1 && targetSurah <= 114 && isFullOnly && !isSurahAvailableForReciter(targetSurah)) {
+                targetSurah += direction;
+            }
+            if (targetSurah < 1 || targetSurah > 114) return false;
+
+            String surahName = SURAH_NAMES[targetSurah - 1];
+            String surahPad = String.format(Locale.US, "%03d", targetSurah);
+            List<MediaTrack> nextList = new ArrayList<>();
+
+            if (isFullOnly) {
+                MediaTrack mt = new MediaTrack();
+                mt.id = String.valueOf(targetSurah);
+                mt.number = getSurahGlobalStartAyah(targetSurah);
+                mt.numberInSurah = 1;
+                mt.surahNumber = targetSurah;
+                mt.title = "Surah " + surahName + " • Full Surah";
+                mt.subtitle = reciterNameCfg;
+                mt.route = "/#/resources?resId=quran";
+                mt.isFullSurahStream = true;
+                mt.urls.add(reciterFullSurahServer + surahPad + ".mp3");
+                nextList.add(mt);
+            } else {
+                int ayahCount = SURAH_AYAH_COUNTS[targetSurah - 1];
+                int globalStart = getSurahGlobalStartAyah(targetSurah);
+                for (int a = 1; a <= ayahCount; a++) {
+                    int globalNum = globalStart + (a - 1);
+                    String ayahPad = String.format(Locale.US, "%03d", a);
+                    MediaTrack mt = new MediaTrack();
+                    mt.id = String.valueOf(globalNum);
+                    mt.number = globalNum;
+                    mt.numberInSurah = a;
+                    mt.surahNumber = targetSurah;
+                    mt.title = "Surah " + surahName + " • Ayah " + a;
+                    mt.subtitle = reciterNameCfg;
+                    mt.route = "/#/resources?resId=quran";
+                    mt.isFullSurahStream = false;
+                    if (reciterEveryAyahFolder != null && !reciterEveryAyahFolder.isEmpty()) {
+                        mt.urls.add("https://everyayah.com/data/" + reciterEveryAyahFolder + "/" + surahPad + ayahPad + ".mp3");
+                    }
+                    if (reciterCdnSlug != null && !reciterCdnSlug.isEmpty()) {
+                        mt.urls.add("https://cdn.islamic.network/quran/audio/" + reciterCdnBitrate + "/" + reciterCdnSlug + "/" + globalNum + ".mp3");
+                    }
+                    if (!mt.urls.isEmpty()) {
+                        nextList.add(mt);
+                    }
+                }
+            }
+
+            if (nextList.isEmpty()) return false;
+            playlist.clear();
+            playlist.addAll(nextList);
+            int targetIdx = (direction < 0 && !isFullOnly) ? (playlist.size() - 1) : 0;
+            playTrackAtIndex(targetIdx, startPlaying);
+            return true;
+        }
+    }
+
     private void resumePlayback() {
         MediaTrack track = getCurrentTrack();
         if (track == null) return;
         requestMediaAudioFocus();
         acquireWakeLock();
+        promoteToForeground(track);
         synchronized (lock) {
             if (mediaPlayer != null && isPrepared) {
                 try {
@@ -679,6 +840,9 @@ public class SanctuaryMediaPlaybackService extends Service {
             }
         }
         if ("quran".equals(currentMode)) {
+            if (advanceToAdjacentSurahLocked(1, forcePlay || isPlaying)) {
+                return;
+            }
             broadcastState("need_next_surah");
         }
     }
@@ -695,7 +859,14 @@ public class SanctuaryMediaPlaybackService extends Service {
             }
             if (currentIndex > 0) {
                 playTrackAtIndex(currentIndex - 1, true);
+                return;
             }
+        }
+        if ("quran".equals(currentMode)) {
+            if (advanceToAdjacentSurahLocked(-1, true)) {
+                return;
+            }
+            broadcastState("need_prev_surah");
         }
     }
 
@@ -984,11 +1155,26 @@ public class SanctuaryMediaPlaybackService extends Service {
 
     private void acquireWakeLock() {
         try {
-            if (wakeLock != null && wakeLock.isHeld()) return;
-            PowerManager pm = (PowerManager) getSystemService(Context.POWER_SERVICE);
-            if (pm != null) {
-                wakeLock = pm.newWakeLock(PowerManager.PARTIAL_WAKE_LOCK, "HabibiSanctuary::MediaPlaybackWakeLock");
-                wakeLock.acquire(4 * 60 * 60 * 1000L);
+            if (wakeLock == null || !wakeLock.isHeld()) {
+                PowerManager pm = (PowerManager) getSystemService(Context.POWER_SERVICE);
+                if (pm != null) {
+                    wakeLock = pm.newWakeLock(PowerManager.PARTIAL_WAKE_LOCK, "HabibiSanctuary::MediaPlaybackWakeLock");
+                    wakeLock.setReferenceCounted(false);
+                    wakeLock.acquire(4 * 60 * 60 * 1000L);
+                }
+            }
+        } catch (Exception ignored) {}
+        try {
+            if (wifiLock == null || !wifiLock.isHeld()) {
+                WifiManager wm = (WifiManager) getApplicationContext().getSystemService(Context.WIFI_SERVICE);
+                if (wm != null) {
+                    int mode = Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q
+                        ? WifiManager.WIFI_MODE_FULL_LOW_LATENCY
+                        : WifiManager.WIFI_MODE_FULL_HIGH_PERF;
+                    wifiLock = wm.createWifiLock(mode, "HabibiSanctuary::MediaWifiLock");
+                    wifiLock.setReferenceCounted(false);
+                    wifiLock.acquire();
+                }
             }
         } catch (Exception ignored) {}
     }
@@ -997,6 +1183,11 @@ public class SanctuaryMediaPlaybackService extends Service {
         try {
             if (wakeLock != null && wakeLock.isHeld()) {
                 wakeLock.release();
+            }
+        } catch (Exception ignored) {}
+        try {
+            if (wifiLock != null && wifiLock.isHeld()) {
+                wifiLock.release();
             }
         } catch (Exception ignored) {}
     }

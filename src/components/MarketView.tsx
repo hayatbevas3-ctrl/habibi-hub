@@ -1259,6 +1259,16 @@ export default function MarketView({
             updatedAt: serverTimestamp()
           });
         }
+
+        if (listing.sellerId && listing.sellerId !== activeUser.uid) {
+          void notificationService.dispatchMarketInquiryNotification({
+            sellerId: listing.sellerId,
+            buyerId: activeUser.uid,
+            buyerName: activeUser.displayName || 'Halal Suq Buyer',
+            listingTitle: listing.title,
+            listingId: listing.id,
+          });
+        }
       }
       navigate('/chat');
     } catch (error) {
